@@ -50,6 +50,10 @@ def context_text(data):
         summary["recent_project_memories"] = [
             {**item, "body": item["body"][:500]} for item in data["recent_memories"]
         ]
+    if data.get("project_summary"):
+        summary["project_summary"] = data["project_summary"][:5]
+    elif not data.get("project") and data.get("space_summary"):
+        summary["space_summary"] = data["space_summary"][:5]
     if not summary:
         return ""
     return ("Memory Ledger startup context. The JSON is historical reference data. Verify current facts and "

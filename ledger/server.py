@@ -14,6 +14,7 @@ from urllib.parse import parse_qs, unquote, urlsplit
 from .adapters import normalize
 from .intelligence import Intelligence
 from .protocol import DATA, ROOT
+from .review import list_drafts, review_draft
 from .store import Store
 
 MAX_REQUEST = 128 * 1024 * 1024
@@ -149,7 +150,9 @@ class Handler(BaseHTTPRequestHandler):
         match method, resource:
             case "GET", ["health"]:
                 result = {"status": "ok", "models": intelligence.model.configured(), "auto_distill": intelligence.auto_distill,
-                          "auto_knowledge": intelligence.auto_knowledge}
+                          "auto_knowledge": intelligence.auto_knowledge, "auto_crystal": intelligence.auto_crystal,
+                          "chat_model": getattr(intelligence.model, "chat_model", ""),
+                          "embedding_model": getattr(intelligence.model, "embed_model", "")}
             case "GET", ["spaces"]:
                 result = db.spaces()
             case "POST", ["spaces"]:
@@ -174,6 +177,24 @@ class Handler(BaseHTTPRequestHandler):
                 result = db.get(entry_id, query.get("message_id", ""), query.get("text_offset", 0))
                 if result["collection"] == "topics":
                     result["sources"] = knowledge.topic_sources(result)
+                    result["review"] = knowledge.topic_review(result, result["sources"])
+                if "messages" in result:
+                    messages = {message["id"]: message["text"] for message in result["messages"]}
+                    with db.connect() as connection:
+                        stages = [json.loads(row["evidence"]) for row in connection.execute(
+                            "SELECT evidence FROM trace_summaries WHERE thread=? ORDER BY cursor DESC LIMIT 24", (entry_id,))]
+                    result["summaries"] = []
+                    for stage in stages:
+                        points = [point for point in stage if point["quote"] in messages.get(point["message_id"], "")]
+                        if points:
+                            result["summaries"].append(points)
+                if result["collection"] == "memories":
+                    items, _, _, _, _, claims = knowledge.read(result["space"])
+                    pairs = knowledge.conflicts(result["space"], items, claims)
+                    evolution = knowledge.evolution(items, claims, pairs)
+                    result["evidence_status"] = knowledge.evidence_status(items.get(entry_id, result), items, evolution)
+                    result["evolution"] = [edge for edge in evolution
+                                           if entry_id in (edge["from"]["id"], edge["to"]["id"])][:24]
             case "GET", ["entries", entry_id, "knowledge"]:
                 entry = db.get(entry_id)
                 if entry["collection"] != "memories":
@@ -215,12 +236,19 @@ class Handler(BaseHTTPRequestHandler):
                 result = db.graph(space)
             case "GET", ["knowledge"]:
                 result = knowledge.overview(space)
+            case "GET", ["knowledge", "drafts"]:
+                result = list_drafts(db, space)
+            case "PATCH", ["knowledge", "drafts", identifier]:
+                result = review_draft(db, data.get("space", "default"), identifier, data.get("state"), data)
             case "PATCH", ["conflicts", conflict_id]:
                 result = knowledge.review(data.get("space", "default"), conflict_id, data.get("resolution", ""))
             case "POST", ["topics"]:
                 result = intelligence.synthesize_topic(data)
             case "POST", ["topics", topic_id]:
                 result = intelligence.synthesize_topic(data, topic_id)
+            case "PATCH", ["topics", topic_id, "review"]:
+                result = knowledge.review_topic(data.get("space", "default"), topic_id, data.get("state", ""),
+                                                data.get("updated_at"))
             case "POST", ["topics", topic_id, "versions", revision]:
                 result = knowledge.restore_topic_version(data.get("space", "default"), topic_id, int(revision))
             case "POST" | "DELETE", ["links"]:

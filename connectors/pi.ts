@@ -120,6 +120,8 @@ export default function memoryLedger(pi) {
     if (startup?.recent_memories?.length) bundle.recent_project_memories = startup.recent_memories.map(item => ({
       ...item, body: item.body.slice(0, 500),
     }));
+    if (startup?.project_summary?.length) bundle.project_summary = startup.project_summary.slice(0, 5);
+    else if (!startup?.project && startup?.space_summary?.length) bundle.space_summary = startup.space_summary.slice(0, 5);
     return { systemPrompt: event.systemPrompt + "\n\n" + guidance +
       (Object.keys(bundle).length ? "\n" + JSON.stringify(bundle) : "") };
   });

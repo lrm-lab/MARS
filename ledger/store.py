@@ -100,6 +100,22 @@ CREATE TABLE IF NOT EXISTS distillation_progress (
  cursor INTEGER NOT NULL, prefix TEXT NOT NULL, completed_stamp TEXT NOT NULL,
  retry_at REAL NOT NULL DEFAULT 0
 );
+CREATE TABLE IF NOT EXISTS trace_summaries (
+ thread TEXT NOT NULL REFERENCES entries(id) ON DELETE CASCADE,
+ cursor INTEGER NOT NULL, evidence TEXT NOT NULL, PRIMARY KEY(thread,cursor)
+);
+CREATE TABLE IF NOT EXISTS distilled_evidence (
+ entry TEXT PRIMARY KEY REFERENCES entries(id) ON DELETE CASCADE,
+ thread TEXT NOT NULL REFERENCES entries(id) ON DELETE CASCADE,
+ signature TEXT NOT NULL, quote TEXT NOT NULL, UNIQUE(thread,signature)
+);
+CREATE TABLE IF NOT EXISTS knowledge_retries (
+ entry TEXT PRIMARY KEY REFERENCES entries(id) ON DELETE CASCADE,
+ stamp TEXT NOT NULL, due INTEGER NOT NULL, failures INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS knowledge_turns (
+ space TEXT PRIMARY KEY REFERENCES spaces(id), checked REAL NOT NULL
+);
 CREATE TABLE IF NOT EXISTS knowledge_profiles (
  entry TEXT PRIMARY KEY REFERENCES entries(id) ON DELETE CASCADE,
  stamp TEXT NOT NULL, metadata TEXT NOT NULL
@@ -114,8 +130,50 @@ CREATE TABLE IF NOT EXISTS topic_sources (
  memory TEXT NOT NULL, stamp TEXT NOT NULL, position INTEGER NOT NULL,
  PRIMARY KEY(topic,memory), UNIQUE(topic,position)
 );
+CREATE TABLE IF NOT EXISTS background_scans (
+ space TEXT PRIMARY KEY REFERENCES spaces(id), generation INTEGER NOT NULL DEFAULT 1,
+ completed INTEGER NOT NULL DEFAULT 0, due INTEGER NOT NULL, scanned INTEGER NOT NULL DEFAULT 0,
+ failures INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS topic_reviews (
+ topic TEXT PRIMARY KEY REFERENCES entries(id) ON DELETE CASCADE,
+ space TEXT NOT NULL REFERENCES spaces(id), cluster TEXT NOT NULL, state TEXT NOT NULL
+ CHECK(state IN ('pending','confirmed','dismissed')), proposed TEXT NOT NULL DEFAULT '[]',
+ UNIQUE(space,cluster)
+);
+CREATE TABLE IF NOT EXISTS project_briefs (
+ space TEXT NOT NULL REFERENCES spaces(id), project TEXT NOT NULL, summary TEXT NOT NULL,
+ PRIMARY KEY(space,project)
+);
+CREATE TABLE IF NOT EXISTS knowledge_drafts (
+ id TEXT PRIMARY KEY, space TEXT NOT NULL REFERENCES spaces(id), kind TEXT NOT NULL,
+ proposal TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'pending' CHECK(state IN ('pending','applied','dismissed'))
+);
+CREATE TABLE IF NOT EXISTS consolidated_memories (
+ duplicate TEXT PRIMARY KEY REFERENCES entries(id) ON DELETE CASCADE,
+ canonical TEXT NOT NULL REFERENCES entries(id) ON DELETE CASCADE, CHECK(duplicate!=canonical)
+);
+CREATE TABLE IF NOT EXISTS suppressed_crystals (
+ space TEXT NOT NULL REFERENCES spaces(id), cluster TEXT NOT NULL, PRIMARY KEY(space,cluster)
+);
 CREATE VIRTUAL TABLE IF NOT EXISTS entry_fts USING fts5(id UNINDEXED, title, body, tags, tokenize='trigram');
 """
+
+def scan_triggers():
+    enqueue = """INSERT INTO background_scans(space,due)
+        SELECT space,unixepoch()+4 FROM ({spaces}) WHERE space IS NOT NULL
+        ON CONFLICT(space) DO UPDATE SET generation=generation+1,due=excluded.due,failures=0;"""
+    for table in ("entries", "knowledge_profiles", "knowledge_resolutions"):
+        for event, versions in (("INSERT", ("NEW",)), ("DELETE", ("OLD",)), ("UPDATE", ("OLD", "NEW"))):
+            if table == "entries":
+                parts = [f"SELECT {version}.space AS space WHERE {version}.collection='memories'" for version in versions]
+            elif table == "knowledge_profiles":
+                parts = [f"SELECT space FROM entries WHERE id={version}.entry" for version in versions]
+            else:
+                parts = [f"SELECT {version}.space AS space" for version in versions]
+            spaces = " UNION ".join(parts)
+            yield f"""CREATE TRIGGER IF NOT EXISTS scan_{table}_{event.lower()} AFTER {event} ON {table}
+                BEGIN {enqueue.format(spaces=spaces)} END;"""
 
 
 class Store:
@@ -126,6 +184,7 @@ class Store:
         with self.connect() as db:
             db.execute("PRAGMA journal_mode=WAL")
             db.executescript(SCHEMA)
+            db.executescript("\n".join(scan_triggers()))
 
     @contextmanager
     def connect(self, write=False):
@@ -284,13 +343,23 @@ class Store:
                 [(entry_id, item[0], ordinal, *item[1:]) for ordinal, item in enumerate(messages.values(), start)])
             if old and base is None:
                 if source == "codex":
+                    message_ids = {}
                     for missing in old_messages:
                         if missing["id"] in messages or not missing["id"].startswith("turn-final-"):
                             continue
                         mapped = [item[0] for item in messages.values() if item[1:3] == (missing["role"], missing["text"])]
                         if len(mapped) == 1:
+                            message_ids[missing["id"]] = mapped[0]
                             db.execute("UPDATE entries SET origin_message=? WHERE origin=? AND origin_message=?",
                                        (mapped[0], entry_id, missing["id"]))
+                    if message_ids:
+                        stages = db.execute("SELECT cursor,evidence FROM trace_summaries WHERE thread=?", (entry_id,)).fetchall()
+                        for stage in stages:
+                            evidence = json.loads(stage["evidence"])
+                            for point in evidence:
+                                point["message_id"] = message_ids.get(point["message_id"], point["message_id"])
+                            db.execute("UPDATE trace_summaries SET evidence=? WHERE thread=? AND cursor=?",
+                                       (json.dumps(evidence, ensure_ascii=False), entry_id, stage["cursor"]))
                 db.execute("""UPDATE entries SET origin_message=NULL WHERE origin=? AND origin_message IS NOT NULL
                     AND NOT EXISTS (SELECT 1 FROM messages WHERE thread=? AND id=entries.origin_message)""", (entry_id, entry_id))
             full_text = (row["text"] for row in self.messages(db, entry_id)) if start else (item[2] for item in messages.values())
@@ -316,6 +385,13 @@ class Store:
                 item["messages"] = self.messages(db, entry_id)
             if item["origin"]:
                 origin = db.execute("SELECT id, title, collection FROM entries WHERE id=?", (item["origin"],)).fetchone()
+                evidence = db.execute("""SELECT m.role,d.quote FROM messages m LEFT JOIN distilled_evidence d
+                    ON d.entry=? AND d.thread=m.thread AND instr(m.text,d.quote)>0
+                    WHERE m.thread=? AND m.id=?""", (entry_id, item["origin"], item["origin_message"])).fetchone()
+                if evidence:
+                    item["origin_role"] = evidence["role"]
+                    if evidence["quote"]:
+                        item["origin_quote"] = evidence["quote"]
                 if origin:
                     item["origin_record"] = dict(origin)
             item["links"] = rows(db.execute("""SELECT entries.id, entries.title, entries.collection, links.relation
@@ -338,6 +414,8 @@ class Store:
             where.append("e.source=?")
             args.append(source)
         if query:
+            where.append("NOT EXISTS (SELECT 1 FROM topic_reviews r WHERE r.topic=e.id AND r.state='dismissed')")
+            where.append("NOT EXISTS (SELECT 1 FROM consolidated_memories d WHERE d.duplicate=e.id)")
             parts = keyword_terms(query, relaxed)
             if relaxed:
                 parts = [term for term in parts if len(term) >= 3]
@@ -365,7 +443,9 @@ class Store:
             from_table = "entries e"
             order = "e.pinned DESC, e.updated_at DESC"
         with self.connect() as db:
-            cursor = db.execute(f"""SELECT {select} FROM {from_table} WHERE {' AND '.join(where)}
+            cursor = db.execute(f"""SELECT {select}, (SELECT state FROM topic_reviews WHERE topic=e.id) AS topic_state
+                , (SELECT count(*) FROM topic_sources s WHERE s.topic=e.id) AS topic_source_count
+                FROM {from_table} WHERE {' AND '.join(where)}
                 ORDER BY {order}, e.id LIMIT ? OFFSET ?""", (*args, limit + 1, offset))
             hits = []
             for row in cursor:
@@ -459,8 +539,12 @@ class Store:
             db.execute("INSERT INTO versions VALUES (?,?,?,?)",
                 (entry_id, version, timestamp, json.dumps(old, ensure_ascii=False)))
         if old:
-            db.execute("""UPDATE entries SET space=?,title=?,body=?,kind=?,tags=?,origin=?,origin_message=?,pinned=?,updated_at=?
-                WHERE id=?""", (*fields, timestamp, entry_id))
+            db.execute("""UPDATE entries SET space=?,title=?,body=?,kind=?,tags=?,origin=?,origin_message=?,pinned=?,updated_at=?,project=?
+                WHERE id=?""", (*fields, timestamp, old["project"] if collection == "threads" else project, entry_id))
+            if old["space"] != space or old["body"] != body:
+                db.execute("DELETE FROM consolidated_memories WHERE duplicate=? OR canonical=?", (entry_id, entry_id))
+            if old["body"] != body or old["origin"] != origin or old["origin_message"] != origin_message:
+                db.execute("DELETE FROM distilled_evidence WHERE entry=?", (entry_id,))
         else:
             db.execute("""INSERT INTO entries(id,collection,source,space,title,body,kind,tags,origin,origin_message,pinned,created_at,updated_at,project)
                 VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)""", (entry_id, collection, source, *fields, timestamp, timestamp, project))
@@ -471,6 +555,8 @@ class Store:
         elif old and old["body"] == body:
             db.execute("UPDATE knowledge_profiles SET stamp=? WHERE entry=? AND stamp=?",
                        (timestamp, entry_id, old["updated_at"]))
+        if old and collection == "topics" and (old["title"] != title or old["body"] != body):
+            db.execute("UPDATE topic_reviews SET state='confirmed' WHERE topic=?", (entry_id,))
         return entry_id
 
     @staticmethod
@@ -484,6 +570,9 @@ class Store:
             old = self.need_entry(db, entry_id)
             if old["collection"] == "threads":
                 db.execute("INSERT OR IGNORE INTO ignored_threads VALUES (?,?)", (old["source"], old["native_id"]))
+            if old["collection"] == "topics":
+                db.execute("""INSERT OR IGNORE INTO suppressed_crystals(space,cluster)
+                    SELECT space,cluster FROM topic_reviews WHERE topic=?""", (entry_id,))
             db.execute("UPDATE entries SET origin_message=NULL WHERE origin=?", (entry_id,))
             db.execute("DELETE FROM entry_fts WHERE id=?", (entry_id,))
             db.execute("DELETE FROM entries WHERE id=?", (entry_id,))
@@ -516,8 +605,11 @@ class Store:
             nodes = rows(db.execute("""SELECT id,title,collection,tags,origin FROM entries
                 WHERE space=? ORDER BY pinned DESC,updated_at DESC LIMIT 80""", (space,)))
             edges = rows(db.execute("""SELECT a,b,relation FROM links JOIN entries ON entries.id=a WHERE entries.space=?""", (space,)))
+            topic_sources = rows(db.execute("""SELECT s.topic AS a,s.memory AS b,'专题证据' AS relation
+                FROM topic_sources s JOIN entries e ON e.id=s.topic WHERE e.space=?""", (space,)))
         lookup = {node["id"] for node in nodes}
-        links = {(item["a"], item["b"]): item for item in edges if item["a"] in lookup and item["b"] in lookup}
+        links = {tuple(sorted((item["a"], item["b"]))): item for item in [*edges, *topic_sources]
+                 if item["a"] in lookup and item["b"] in lookup}
         groups = {}
         for node in nodes:
             for label in json.loads(node["tags"]):
@@ -536,16 +628,26 @@ class Store:
             self.need_space(db, space)
             brief = db.execute("SELECT briefing FROM spaces WHERE id=?", (space,)).fetchone()[0]
             pinned = rows(db.execute("""SELECT id,title,body FROM entries WHERE space=?
-                AND collection='memories' AND pinned=1 ORDER BY updated_at DESC LIMIT 5""", (space,)))
+                AND collection='memories' AND pinned=1 AND NOT EXISTS
+                (SELECT 1 FROM consolidated_memories d WHERE d.duplicate=entries.id) ORDER BY updated_at DESC LIMIT 5""", (space,)))
             threads = rows(db.execute("""SELECT id,title,source FROM entries WHERE space=? AND collection='threads'
                 AND (?='' OR project=?) ORDER BY updated_at DESC LIMIT 4""", (space, project, project)))
             recent = rows(db.execute("""SELECT m.id,m.title,m.body,m.kind,m.origin,m.origin_message FROM entries m
                 JOIN entries t ON t.id=m.origin WHERE m.space=? AND m.collection='memories' AND m.pinned=0
                 AND t.collection='threads' AND t.project=? AND m.kind IN ('decision','procedure','preference')
+                AND NOT EXISTS (SELECT 1 FROM consolidated_memories d WHERE d.duplicate=m.id)
                 ORDER BY m.updated_at DESC LIMIT 4""", (space, project))) if project else []
+            summary = db.execute("SELECT summary FROM project_briefs WHERE space=? AND project=?", (space, project)).fetchone()
+            projects = rows(db.execute("SELECT project,summary FROM project_briefs WHERE space=? ORDER BY project LIMIT 40", (space,)))
+        space_summary = []
+        for row in projects:
+            space_summary.extend({**item, "project": row["project"]} for item in json.loads(row["summary"]))
+        space_summary.sort(key=lambda item: item.get("updated_at", ""), reverse=True)
         matches = self.search(space, query=query, limit=5)["items"] if query else []
-        return {"space": space, "briefing": brief, "pinned": pinned, "recent_threads": threads,
-                "recent_memories": recent, "matches": matches}
+        return {"space": space, "project": project, "briefing": brief, "pinned": pinned, "recent_threads": threads,
+                "recent_memories": recent, "project_summary": json.loads(summary[0]) if summary else [],
+                "space_summary": space_summary[:6], "projects": [row["project"] for row in projects if row["project"]],
+                "matches": matches}
 
     def export(self):
         with self.connect() as db:
@@ -559,7 +661,14 @@ class Store:
                 "ignored_threads": rows(db.execute("SELECT * FROM ignored_threads")),
                 "knowledge_profiles": rows(db.execute("SELECT * FROM knowledge_profiles")),
                 "knowledge_resolutions": rows(db.execute("SELECT * FROM knowledge_resolutions")),
-                "topic_sources": rows(db.execute("SELECT * FROM topic_sources"))}
+                "topic_sources": rows(db.execute("SELECT * FROM topic_sources")),
+                "topic_reviews": rows(db.execute("SELECT * FROM topic_reviews")),
+                "trace_summaries": rows(db.execute("SELECT * FROM trace_summaries")),
+                "distilled_evidence": rows(db.execute("SELECT * FROM distilled_evidence")),
+                "distillation_progress": rows(db.execute("SELECT * FROM distillation_progress")),
+                "knowledge_drafts": rows(db.execute("SELECT * FROM knowledge_drafts")),
+                "consolidated_memories": rows(db.execute("SELECT * FROM consolidated_memories")),
+                "suppressed_crystals": rows(db.execute("SELECT * FROM suppressed_crystals"))}
 
     def restore(self, payload, mode="strict"):
         if mode not in ("strict", "merge"):
@@ -577,9 +686,18 @@ class Store:
             "knowledge_profiles": ("entry", "stamp", "metadata"),
             "knowledge_resolutions": ("id", "space", "older", "newer", "resolution"),
             "topic_sources": ("topic", "memory", "stamp", "position"),
+            "topic_reviews": ("topic", "space", "cluster", "state", "proposed"),
+            "trace_summaries": ("thread", "cursor", "evidence"),
+            "distilled_evidence": ("entry", "thread", "signature", "quote"),
+            "distillation_progress": ("thread", "cursor", "prefix", "completed_stamp", "retry_at"),
+            "knowledge_drafts": ("id", "space", "kind", "proposal", "state"),
+            "consolidated_memories": ("duplicate", "canonical"),
+            "suppressed_crystals": ("space", "cluster"),
         }
         payload = {**payload}
-        for optional in ("knowledge_profiles", "knowledge_resolutions", "topic_sources"):
+        for optional in ("knowledge_profiles", "knowledge_resolutions", "topic_sources", "topic_reviews",
+                         "trace_summaries", "distilled_evidence", "distillation_progress", "knowledge_drafts", "consolidated_memories",
+                         "suppressed_crystals"):
             payload.setdefault(optional, [])
         if any(not isinstance(payload.get(table), list) for table in columns):
             raise ValueError("Backup is missing a collection")
@@ -617,15 +735,32 @@ class Store:
                             ).fetchone():
                                 item["origin_message"] = None
                         inserted.add(item["id"])
-                    if table in ("messages", "versions", "knowledge_profiles", "topic_sources"):
-                        parent = "thread" if table == "messages" else "entry"
+                    if table in ("messages", "versions", "knowledge_profiles", "topic_sources", "topic_reviews",
+                                 "trace_summaries", "distilled_evidence", "distillation_progress"):
+                        parent = "thread" if table in ("messages", "trace_summaries", "distillation_progress") else "entry"
                         if table == "topic_sources":
                             parent = "topic"
                             item["memory"] = remapped.get(item["memory"], item["memory"])
+                        if table == "topic_reviews":
+                            parent = "topic"
+                            proposed = json.loads(item["proposed"])
+                            if not isinstance(proposed, list) or any(not isinstance(identifier, str) for identifier in proposed):
+                                raise ValueError("Invalid proposed topic sources")
+                            item["proposed"] = json.dumps([remapped.get(identifier, identifier) for identifier in proposed])
                         if item[parent] in skipped:
                             continue
+                        if table == "distilled_evidence":
+                            item["thread"] = remapped.get(item["thread"], item["thread"])
                     if table == "knowledge_resolutions" and (item["older"] in remapped or item["newer"] in remapped):
                         continue
+                    if table == "consolidated_memories":
+                        item = {key: remapped.get(value, value) for key, value in item.items()}
+                        if item["duplicate"] == item["canonical"]:
+                            continue
+                    if table == "knowledge_drafts" and remapped:
+                        proposal = json.loads(item["proposal"])
+                        if any(source["id"] in skipped for source in proposal["sources"]):
+                            continue
                     if table == "links":
                         item["a"], item["b"] = sorted((remapped.get(item["a"], item["a"]), remapped.get(item["b"], item["b"])))
                         if item["a"] == item["b"]:

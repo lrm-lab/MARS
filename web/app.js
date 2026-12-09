@@ -135,6 +135,8 @@ function appendItems(list, items, route) {
       timestamp(item.updated_at),
       item.kind && item.source ? tag(labels[item.source] || item.source) : null,
       item.pinned ? tag("置顶") : null,
+      item.topic_state ? tag({ pending: "待审核", confirmed: "已确认", dismissed: "已忽略" }[item.topic_state], item.topic_state === "pending" ? "library" : "") : null,
+      item.topic_source_count ? tag(`${item.topic_source_count} 条来源`) : null,
       item.graph_match ? tag(item.graph_match.relation ? `${item.graph_match.via} · ${item.graph_match.relation} · ${item.graph_match.entity}` : `实体 ${item.graph_match.entity}`, "entity") : null,
       item.conflicts?.some(pair => pair.resolution === "open") ? tag("有待核对的值", "library") : null,
       ...item.tags.slice(0, 3).map(label => tag(label)));
@@ -417,6 +419,16 @@ async function topicEditor(options = {}) {
 }
 
 function topicContent(item) {
+  const review = item.review;
+  const status = review?.automatic ? h("div", "subsection", h("p", "record-meta",
+    { pending: "自动发现 · 待审核", confirmed: "已确认", dismissed: "已忽略" }[review.state],
+    review.stale ? " · 证据有变化，现有版本已保留" : ""),
+    ...Object.entries({ confirmed: "确认专题", dismissed: "忽略专题", pending: "恢复审核" })
+      .filter(([state]) => state !== review.state).map(([state, label]) => button(label, async () => {
+        await api(`topics/${encodeURIComponent(item.id)}/review`, { method: "PATCH",
+          data: { space, state, updated_at: item.updated_at } });
+        await render(true);
+      }))) : null;
   const sources = new Map(item.sources.map(source => [source.number, source]));
   const lines = item.body.split("\n").filter(line => line.trim()).map(line => {
     if (/^#{1,4} /.test(line)) return h("h3", "", line.replace(/^#+ /, ""));
@@ -427,7 +439,7 @@ function topicContent(item) {
     });
     return h("p", "prose", ...parts);
   });
-  return h("section", "topic-content", ...lines, h("h3", "", "支持来源"), ...item.sources.map(source => h("div", "source-row",
+  return h("section", "topic-content", status, ...lines, h("h3", "", "支持来源"), ...item.sources.map(source => h("div", "source-row",
     source.id ? anchor(`[${source.number}] ${source.title}`, itemHref(source)) : h("span", "", `[${source.number}] 来源已删除`),
     source.status === "changed" ? tag("已更新，待重新综合", "library") : null)));
 }
@@ -442,11 +454,25 @@ async function contextPage() {
   }, "primary");
   const pinned = h("ul", "list", ...ctx.pinned.map(item => h("li", "",
     anchor(item.title, "#memories/" + encodeURIComponent(item.id), "record"))));
+  const project = optionsList([["", "当前空间"], ...ctx.projects.map(path => [path, path])], "", "选择项目");
+  const summary = h("div", "stack");
+  function showSummary(items) {
+    summary.replaceChildren(...(items.length ? items.map(item => h("div", "source-row",
+      h("div", "", anchor(item.title, itemHref(item)), h("p", "prose", item.body),
+        item.open_conflicts.length ? tag("待核对", "library") : null))) : [empty("后台处理当前空间的记忆后会更新。")]));
+  }
+  showSummary(ctx.space_summary);
+  project.addEventListener("change", async () => {
+    const selected = project.value;
+    const data = selected ? await request("context", { project: selected }) : ctx;
+    if (selected === project.value) showSummary(selected ? data.project_summary : data.space_summary);
+  });
   return h("div", "", heading("启动简报", activeSpace?.name),
     h("div", "stack",
       h("section", "card", h("h2", "", "当前工作"),
         h("p", "prose", "Pi 和 Codex 开启新会话时会收到这份简报。"),
         field("目标、优先事项与偏好", briefing), save),
+      h("section", "card", h("h2", "", "后台工作摘要"), project, summary),
       h("section", "card", h("h2", "", "置顶记忆"), ctx.pinned.length ? pinned : empty("在长期记忆的详情中置顶一条记录。"))));
 }
 
@@ -544,14 +570,15 @@ async function settings() {
       h("section", "card", h("div", "panel-head", h("h2", "", "导入与导出"), h("div", "actions", button("导入对话", transcriptEditor), download)),
         field("选择 Memory Ledger JSON 备份", file), field("恢复方式", mode), restore),
       h("section", "card", h("h2", "", "模型连接"),
-        h("p", "prose", "语义检索：" + (models.semantic ? "已配置" : "仅关键词") + " · 知识问答：" + (models.chat ? "已配置" : "待配置")),
-        h("p", "prose", "自动提炼：" + (models.auto_distill ? "已启用" : "关闭") + " · 自动知识分析：" + (models.auto_knowledge ? "已启用" : "关闭")),
+        h("p", "prose", "检索模式 " + (models.semantic ? "关键词、图关系与向量" : "关键词与图关系") + " · 知识问答 " + (models.chat ? "已配置" : "待配置")),
+        h("p", "prose", "聊天模型 " + (models.chat_model || "未配置") + " · 嵌入模型 " + (models.embedding_model || "未配置")),
+        h("p", "prose", "自动提炼 " + (models.auto_distill ? "已启用" : "关闭") + " · 自动知识分析 " + (models.auto_knowledge ? "已启用" : "关闭") + " · 自动专题 " + (models.auto_crystal ? "已启用" : "关闭")),
         h("p", "description", "配置聊天模型后，可用 LEDGER_AUTO_DISTILL=1 后台提炼对话，用 LEDGER_AUTO_KNOWLEDGE=1 分析实体关系和属性。"))));
 
 }
 
 async function graph() {
-  const [data, knowledge] = await Promise.all([request("graph"), request("knowledge")]);
+  const [data, knowledge, drafts] = await Promise.all([request("graph"), request("knowledge"), request("knowledge/drafts")]);
   const virtual = new Map(knowledge.entities.slice(0, 28).map(entity => [entity.key, {
     id: "entity:" + entity.key, title: entity.name, collection: "entity",
   }]));
@@ -567,6 +594,10 @@ async function graph() {
     if (virtual.has(edge.subject_key) && virtual.has(edge.object_key)) {
       data.edges.push({ a: virtual.get(edge.subject_key).id, b: virtual.get(edge.object_key).id, relation: edge.relation });
     }
+  }
+  for (const edge of knowledge.evolution) {
+    if (visible.has(edge.from.id) && visible.has(edge.to.id))
+      data.edges.push({ a: edge.from.id, b: edge.to.id, relation: evolutionLabels[edge.type] });
   }
   const canvas = h("canvas", "graph");
   canvas.setAttribute("role", "img");
@@ -588,7 +619,47 @@ async function graph() {
   const topics = h("section", "card", h("h2", "", "可综合的专题"));
   topics.append(...(knowledge.suggestions.length ? knowledge.suggestions.map(item => h("div", "source-row", h("strong", "", item.title),
     button(`综合 ${item.sources.length} 条证据`, () => topicEditor(item)))) : [empty("同一实体拥有三条独立记忆后，会出现在这里。") ]));
-  return h("div", "", heading("知识图谱", data.nodes.length + " 个节点 · " + data.edges.length + " 条关联"), h("div", "stack", panel, relationships, conflicts, topics));
+  const evolution = h("section", "card", h("h2", "", "知识演进"), ...(knowledge.evolution.length
+    ? knowledge.evolution.map(evolutionRow) : [empty("有证据支持的变更、补充、印证和分歧会显示在这里。")]));
+  const communities = knowledge.communities.length ? h("section", "card", h("h2", "", "实体群组"),
+    ...knowledge.communities.map(group => h("div", "source-row", h("div", "actions",
+      ...group.entities.map(entity => button(entity.name, () => openGraphNode({ title: entity.name, collection: "entity" }), "ghost"))),
+      h("small", "", group.evidence_count + " 条关联记忆")))) : null;
+  const suggestions = h("section", "card", h("h2", "", "后台审核"), ...(drafts.length
+    ? drafts.map(draftPanel) : [empty("当前没有待整理的反复做法、规则或重复记录。")]));
+  return h("div", "", heading("知识图谱", data.nodes.length + " 个节点 · " + data.edges.length + " 条关联"),
+    h("div", "stack", panel, communities, relationships, conflicts, evolution, topics, suggestions));
+}
+
+const evolutionLabels = { replaces: "替代", enriches: "补充", confirms: "印证", challenges: "有分歧" };
+
+function evolutionRow(edge) {
+  return h("div", "source-row", anchor(edge.from.title, itemHref(edge.from)),
+    tag(evolutionLabels[edge.type], "entity"), anchor(edge.to.title, itemHref(edge.to)));
+}
+
+function draftPanel(draft) {
+  const kinds = { skill: "操作流程", rule: "常用规则", insight: "关联见解", duplicate_memory: "重复记忆",
+    duplicate_label: "重复标签", memory_type: "记忆分类" };
+  const states = { pending: "待处理", applied: "已采纳", dismissed: "已忽略" };
+  const change = async (state, fields = {}) => {
+    const result = await api("knowledge/drafts/" + draft.id, { method: "PATCH",
+      data: { space, revision: draft.revision, state, ...fields } });
+    if (result.result) showRoute("memories", result.result);
+    else await render(true);
+  };
+  const accept = () => {
+    if (!["rule", "skill", "insight"].includes(draft.kind)) return change("applied");
+    const title = input("title", draft.title, { required: true });
+    const body = input("body", draft.body, { required: true, multiline: true });
+    return openEditor(kinds[draft.kind], [field("标题", title), field("内容", body)], () =>
+      change("applied", { title: title.value, body: body.value }));
+  };
+  return h("details", "subsection", h("summary", "", draft.title + " · " + kinds[draft.kind] + " · " + states[draft.state]),
+    h("p", "prose", draft.body), h("ul", "list", ...draft.sources.slice(0, 24).map(source =>
+      h("li", "", anchor(source.title, itemHref(source))))),
+    draft.state === "pending" ? h("div", "actions", button("采纳", accept), button("忽略", () => change("dismissed"))) : null,
+    draft.state === "dismissed" ? button("恢复审核", () => change("pending")) : null);
 }
 
 function openGraphNode(node) {
@@ -739,7 +810,9 @@ async function showDetail(id, messageId = "") {
         await knowledgeEditor(item);
       }));
     }
-    if (item.collection === "topics") actions.append(button("重新综合", () => topicEditor(item)));
+    if (item.collection === "topics") actions.append(button("重新综合", () => topicEditor({
+      ...item, sources: item.review?.proposed?.length ? item.review.proposed : item.sources,
+    })));
     if (item.collection === "threads") {
       const source = { id: item.id, title: item.title };
       actions.append(button("提炼记忆", () => entryEditor({ kind: "insight", title: item.title }, source)));
@@ -758,8 +831,13 @@ async function showDetail(id, messageId = "") {
     if (item.project) details.append(h("p", "record-meta clip", item.project));
     if (item.origin) details.append(h("p", "record-meta",
       anchor("查看来源", itemHref({ ...(item.origin_record || { collection: "threads", id: item.origin }),
-        message_id: item.origin_message })), item.origin_message ? " · 已指定原始消息" : ""));
+        message_id: item.origin_message })), item.origin_role ? (item.origin_role === "user" ? " · 用户原文" : " · Agent 原文")
+          : item.origin_message ? " · 已指定原始消息" : ""));
+    if (item.origin_quote) details.append(h("blockquote", "prose", item.origin_quote));
     if (item.messages) {
+      if (item.summaries?.length) details.append(h("section", "subsection", h("h3", "", "阶段摘要"),
+        ...item.summaries.map(stage => h("ul", "list", ...stage.map(point => h("li", "source-row",
+          h("div", "", h("p", "prose", point.text), anchor("查看原始消息", itemHref({ ...item, message_id: point.message_id })))))))));
       const list = h("div", "");
       const pagination = h("div", "actions");
       const selectPage = offset => {
@@ -781,6 +859,15 @@ async function showDetail(id, messageId = "") {
       details.append(list, pagination);
     } else if (item.collection === "topics") details.append(topicContent(item));
     else details.append(h("p", "prose", item.body));
+    if (item.evolution?.length) {
+      details.append(h("section", "subsection", h("h3", "", "知识演进"), ...item.evolution.map(evolutionRow)));
+    }
+    if (item.evidence_status) {
+      const status = item.evidence_status;
+      details.append(h("div", "record-meta", tag(`${status.source_count} 条独立支持来源`),
+        timestamp(status.evidence_time), status.superseded ? tag("含已被替代的内容", "library") : null,
+        status.disputed ? tag("存在待核对分歧", "library") : null));
+    }
     if (item.links.length) {
       details.append(h("section", "subsection", h("h3", "", "已建立的关联"), ...item.links.map(link =>
         h("div", "relation", anchor(link.title, itemHref(link)), tag(link.relation), button("移除", async () => {
@@ -880,7 +967,7 @@ window.addEventListener("keydown", event => {
 
 try {
   const [health] = await Promise.all([api("health"), refreshSpaces()]);
-  models = { ...health.models, auto_distill: health.auto_distill, auto_knowledge: health.auto_knowledge };
+  models = { ...health, ...health.models };
   document.querySelector("#server-status").textContent = "记忆服务在线";
   document.querySelector("#indicator").classList.add("ok");
   await render();

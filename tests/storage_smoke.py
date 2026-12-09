@@ -83,6 +83,7 @@ def evidence_and_distillation(root, provider):
             pass
         memory = store.search("work", "memories")["items"][0]
         assert memory["origin_message"] == "d" and memory["project"] == "/project"
+        assert store.get(memory["id"])["origin_quote"] in "Decided: keep the original calibration."
         assert store.context("work", "/project")["recent_memories"][0]["id"] == memory["id"]
         assert not store.context("work", "/unrelated")["recent_memories"]
         ai = restart_distillation(ai, store)

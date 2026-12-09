@@ -1,20 +1,26 @@
-# coforge-unified-agent-memory
+# MARS
 
-## Memory Ledger
+**Memory Across Runs and Systems**
 
-一个使用 SQLite 的本地 Agent 记忆库。让 Pi、Codex 和浏览器访问同一个工作空间，保存可回查的对话和来源明确的长期记忆。
+![MARS 将不同 harness 中的 Agent 和不同运行会话连接到同一个记忆库](assets/mars-cover.png)
+
+MARS 是一个基于 SQLite 的本地统一记忆库。Agent 保存的对话、决策、偏好和流程可以在后续会话里找回，也可以由同一工作空间里的其他 Agent 继续使用。每条带来源的长期记忆都能点回原始对话。
+
+- **跨会话**。同一个 Agent 新开会话时，可以读取启动简报和近期项目决策。
+- **跨 Agent、跨 harness**。Pi 和 Codex 已有原生连接器，共用同一套搜索、读取和写入工具。其他 harness 可以通过采集 API 或 stdio MCP 接入。
+- **统一记忆**。浏览器和 Agent 访问同一个工作空间，可以查原文、核对新旧决策的分歧，并把多条带来源的记忆综合为专题。
 
 ## 运行
 
 需要 Python 3.10 或更新版本，并且 Python 自带的 SQLite 支持 FTS5 与 trigram 分词。网页使用原生 HTML、CSS 和 JavaScript，服务不需要安装 Python 或前端依赖。
 
 ```bash
-git clone https://github.com/lrm-lab/coforge-unified-agent-memory.git
-cd coforge-unified-agent-memory
+git clone https://github.com/lrm-lab/MARS.git
+cd MARS
 python3 -m ledger.server
 ```
 
-默认监听本机，浏览器打开 [Memory Ledger](http://127.0.0.1:14243/)。内网部署时，用 `--host` 传入服务器自己的 IPv4 地址，其他设备从该地址访问 14243 端口。内网访问默认使用用户名 `ledger` 和数据目录中的 `web-access-token` 登录。使用 `--no-browser-login` 时，能够连到该服务的设备可以直接读写网页里的记忆。
+默认监听本机，浏览器打开 [MARS](http://127.0.0.1:14243/)。内网部署时，用 `--host` 传入服务器自己的 IPv4 地址，其他设备从该地址访问 14243 端口。内网访问默认使用用户名 `ledger` 和数据目录中的 `web-access-token` 登录。使用 `--no-browser-login` 时，能够连到该服务的设备可以直接读写网页里的记忆。
 
 数据库和凭证默认保存在 `~/.local/share/memory-ledger/`。连接器使用单独的 `access-token`，并从数据目录的 `endpoint` 文件发现服务地址。独立测试可用 `--data` 更换服务数据目录，连接器使用对应的 `LEDGER_DATA`。
 
@@ -22,7 +28,7 @@ python3 -m ledger.server
 
 ### Pi
 
-将路径交给 Pi 的扩展加载器。下列命令只运行 Memory Ledger 扩展，适合第一次验证。
+将路径交给 Pi 的扩展加载器。下列命令只运行 MARS 扩展，适合第一次验证。
 
 ```bash
 pi --no-extensions -e "$PWD/connectors/pi.ts"
@@ -41,7 +47,7 @@ python3 -m ledger codex-hooks
 codex mcp add memory-ledger -- python3 "$PWD/connectors/codex_mcp.py"
 ```
 
-使用 `python3 -m ledger codex-hooks --home /path/to/codex-home` 可以生成隔离配置。重启 Codex，在 `/hooks` 审核 Memory Ledger 的命令。记忆库运行时，`SessionStart` 注入简报，`UserPromptSubmit` 根据续接语句提示去查历史，`Stop` 和 `SessionEnd` 更新同一个会话记录。MCP 和 Pi 使用相同的工具名：`ledger_search`、`ledger_read`、`ledger_remember`、`ledger_working_memory` 和 `ledger_synthesize`。原先的 MCP 短名仍可调用。
+使用 `python3 -m ledger codex-hooks --home /path/to/codex-home` 可以生成隔离配置。重启 Codex，在 `/hooks` 审核 MARS 的命令。记忆库运行时，`SessionStart` 注入简报，`UserPromptSubmit` 根据续接语句提示去查历史，`Stop` 和 `SessionEnd` 更新同一个会话记录。MCP 和 Pi 使用相同的工具名：`ledger_search`、`ledger_read`、`ledger_remember`、`ledger_working_memory` 和 `ledger_synthesize`。原先的 MCP 短名仍可调用。
 
 Codex 的 `[mcp_servers.memory-ledger]` 支持 `default_tools_approval_mode = "writes"`，允许搜索和读取直通，并保留对显式写记忆工具的审核。Hooks 有独立的信任设置。配置项见 [Codex 配置参考](https://learn.chatgpt.com/docs/config-file/config-reference)。
 

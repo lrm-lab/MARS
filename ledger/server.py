@@ -1,0 +1,278 @@
+import argparse
+import base64
+import hmac
+import ipaddress
+import json
+import logging
+import os
+import secrets
+import sqlite3
+import tempfile
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, unquote, urlsplit
+
+from .adapters import normalize
+from .intelligence import Intelligence
+from .protocol import DATA, ROOT
+from .store import Store
+
+MAX_REQUEST = 128 * 1024 * 1024
+STATIC = {"/": ("index.html", "text/html; charset=utf-8"),
+          "/app.js": ("app.js", "text/javascript; charset=utf-8"),
+          "/style.css": ("style.css", "text/css; charset=utf-8")}
+
+
+def load_token(directory, name="access-token"):
+    path = directory / name
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if not path.exists():
+        with tempfile.NamedTemporaryFile(dir=directory) as temp:
+            temp.write((secrets.token_urlsafe(32) + "\n").encode())
+            temp.flush()
+            try:
+                os.link(temp.name, path)
+            except FileExistsError:
+                pass
+    return path.read_text().strip()
+
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, format, *args):
+        if self.server.verbose:
+            # Keep search terms, path parameters and credentials out of logs.
+            logging.info("%s %s", self.command, urlsplit(self.path).path)
+
+    def result(self, status, data, mime="application/json; charset=utf-8", headers=None):
+        body = data if isinstance(data, bytes) else json.dumps(data, ensure_ascii=False).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", mime)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("Content-Security-Policy",
+                         "default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'")
+        for key, value in (headers or {}).items():
+            self.send_header(key, value)
+        self.end_headers()
+        try:
+            self.wfile.write(body)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+
+    def browser_allowed(self):
+        host = self.headers.get("Host", "")
+        # Also allow loopback port-forwarding in which the client-facing and server ports differ.
+        hostname = urlsplit("//" + host).hostname
+        origin = self.headers.get("Origin")
+        return (hostname in self.server.allowed_hosts
+                and (not origin or origin == "http://" + host)
+                and (self.headers.get("Sec-Fetch-Site") != "cross-site" or
+                     (self.command == "GET" and self.path == "/" and self.headers.get("Sec-Fetch-Mode") == "navigate")))
+
+    def browser_login(self):
+        if not self.server.web_token:
+            return True
+        authorization = self.headers.get("Authorization", "")
+        if not authorization.startswith("Basic "):
+            return False
+        try:
+            credentials = base64.b64decode(authorization[6:], validate=True)
+        except ValueError:
+            return False
+        return hmac.compare_digest(credentials, b"ledger:" + self.server.web_token.encode())
+
+    def authenticated(self):
+        bearer = self.headers.get("Authorization", "").removeprefix("Bearer ")
+        if bearer and hmac.compare_digest(bearer.encode(), self.server.token.encode()):
+            return True
+        browser = self.headers.get("X-Ledger-Session", "")
+        return (self.browser_login() if self.server.web_token else False) or bool(
+            browser and hmac.compare_digest(browser.encode(), self.server.browser_token.encode()))
+
+    def login_required(self):
+        return self.result(401, {"error": "Sign in with user ledger and this server's web access token"},
+                           headers={"WWW-Authenticate": 'Basic realm="Memory Ledger", charset="UTF-8"'})
+
+    def read_data(self):
+        size = int(self.headers.get("Content-Length", "0"))
+        if size < 0 or size > MAX_REQUEST:
+            raise ValueError("Request exceeds the size limit")
+        if size and self.headers.get_content_type() != "application/json":
+            raise ValueError("Expected application/json")
+        data = json.loads(self.rfile.read(size)) if size else {}
+        if not isinstance(data, dict):
+            raise ValueError("Expected a JSON object")
+        return data
+
+    def dispatch(self):
+        url = urlsplit(self.path)
+        path = url.path
+        method = self.command
+        try:
+            if not self.browser_allowed():
+                return self.result(403, {"error": "Open Memory Ledger using its local address"})
+            if method == "GET" and path in STATIC:
+                if not self.browser_login():
+                    return self.login_required()
+                filename, mime = STATIC[path]
+                body = (ROOT / "web" / filename).read_bytes()
+                if path == "/":
+                    browser_token = "" if self.server.web_token else self.server.browser_token
+                    body = body.replace(b"__LEDGER_BROWSER_SESSION__", browser_token.encode())
+                return self.result(200, body, mime)
+            if not path.startswith("/api/"):
+                return self.result(404, {"error": "Page not found"})
+            if not self.authenticated():
+                if self.server.web_token:
+                    return self.login_required()
+                return self.result(401, {"error": "Open the Memory Ledger home page or supply the local connector credential"})
+            query = {key: values[-1] for key, values in parse_qs(url.query).items()}
+            resource = [unquote(part) for part in path[5:].split("/")]
+            data = self.read_data() if method in ("POST", "PATCH", "DELETE") else {}
+            response, headers = self.route(method, resource, query, data)
+            return self.result(200, response, headers=headers)
+        except KeyError as error:
+            return self.result(404, {"error": str(error.args[0])})
+        except (ValueError, TypeError, sqlite3.IntegrityError) as error:
+            return self.result(400, {"error": str(error)})
+        except (OSError, sqlite3.DatabaseError):
+            logging.exception("Memory Ledger request failed")
+            return self.result(503, {"error": "Local database is temporarily unavailable"})
+
+    def route(self, method, resource, query, data):
+        db = self.server.store
+        intelligence = self.server.intelligence
+        knowledge = intelligence.knowledge
+        space = query.get("space", "default")
+        headers = None
+        match method, resource:
+            case "GET", ["health"]:
+                result = {"status": "ok", "models": intelligence.model.configured(), "auto_distill": intelligence.auto_distill,
+                          "auto_knowledge": intelligence.auto_knowledge}
+            case "GET", ["spaces"]:
+                result = db.spaces()
+            case "POST", ["spaces"]:
+                result = db.save_space(data)
+            case "PATCH", ["spaces", space_id]:
+                result = db.save_space(data, space_id)
+            case "GET", ["stats"]:
+                result = db.stats(space)
+            case "GET", ["context"]:
+                result = db.context(space, query.get("project", ""), query.get("q", ""))
+                if result["recent_memories"] or result["pinned"]:
+                    items, _, _, _, _, claims = knowledge.read(space)
+                    pairs = knowledge.conflicts(space, items, claims)
+                    for memory in result["recent_memories"] + result["pinned"]:
+                        flags = [pair for pair in pairs if memory["id"] in (pair["older"]["id"], pair["newer"]["id"])][:3]
+                        if flags:
+                            memory["conflicts"] = flags
+            case "GET", ["search"]:
+                result = intelligence.search(space, query.get("collection", ""), query.get("q", ""),
+                                   query.get("source", ""), query.get("limit", 50), query.get("offset", 0), query.get("mode", ""))
+            case "GET", ["entries", entry_id]:
+                result = db.get(entry_id, query.get("message_id", ""), query.get("text_offset", 0))
+                if result["collection"] == "topics":
+                    result["sources"] = knowledge.topic_sources(result)
+            case "GET", ["entries", entry_id, "knowledge"]:
+                entry = db.get(entry_id)
+                if entry["collection"] != "memories":
+                    raise ValueError("Choose a long-term memory")
+                result = knowledge.profile(entry)
+            case "PATCH", ["entries", entry_id, "knowledge"]:
+                result = knowledge.save_profile(entry_id, data)
+            case "POST", ["entries", entry_id, "analyze"]:
+                result = intelligence.analyze_memory(entry_id)
+            case "GET", ["entries", entry_id, "versions"]:
+                result = db.versions(entry_id)
+            case "POST", ["entries"]:
+                result = db.save(data)
+            case "PATCH", ["entries", entry_id]:
+                result = db.save(data, entry_id)
+            case "DELETE", ["entries", entry_id]:
+                db.delete(entry_id)
+                result = {"deleted": True}
+            case "POST", ["ask"]:
+                result = intelligence.ask(data.get("space", "default"), data.get("question", ""))
+            case "POST", ["distill", entry_id]:
+                result = self.server.intelligence.distill(entry_id, data.get("message_id", ""))
+            case "POST", ["import-transcript"]:
+                raw = data.get("content", "")
+                if not isinstance(raw, str):
+                    raise ValueError("Expected a JSONL transcript")
+                snapshot = normalize(raw.splitlines(), data.get("source"), data.get("space", "default"), 0)
+                if data.get("apply"):
+                    result = db.capture(snapshot)
+                else:
+                    result = {"source": snapshot["source"], "count": len(snapshot["messages"]),
+                              "eligible": {item["role"] for item in snapshot["messages"]} == {"user", "assistant"}}
+            case "POST", ["capture"]:
+                result = db.capture(data)
+            case "POST", ["connectors", source]:
+                db.activity(source)
+                result = {"ok": True}
+            case "GET", ["graph"]:
+                result = db.graph(space)
+            case "GET", ["knowledge"]:
+                result = knowledge.overview(space)
+            case "PATCH", ["conflicts", conflict_id]:
+                result = knowledge.review(data.get("space", "default"), conflict_id, data.get("resolution", ""))
+            case "POST", ["topics"]:
+                result = intelligence.synthesize_topic(data)
+            case "POST", ["topics", topic_id]:
+                result = intelligence.synthesize_topic(data, topic_id)
+            case "POST", ["topics", topic_id, "versions", revision]:
+                result = knowledge.restore_topic_version(data.get("space", "default"), topic_id, int(revision))
+            case "POST" | "DELETE", ["links"]:
+                result = db.link(data, remove=method == "DELETE")
+            case "GET", ["export"]:
+                result = db.export()
+                headers = {"Content-Disposition": "attachment; filename=memory-ledger-backup.json"}
+            case "POST", ["restore"]:
+                result = db.restore(data, query.get("mode", "strict"))
+            case _:
+                raise KeyError("API endpoint not found")
+        return result, headers
+
+    do_GET = do_POST = do_PATCH = do_DELETE = dispatch
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Run the local Memory Ledger server")
+    parser.add_argument("--port", type=int, default=14243)
+    parser.add_argument("--host", default="127.0.0.1", help="IPv4 address to listen on")
+    parser.add_argument("--no-browser-login", action="store_true", help="Let browsers on the listening network open the web interface directly")
+    parser.add_argument("--data", type=type(DATA), default=DATA)
+    parser.add_argument("--verbose", action="store_true")
+    args = parser.parse_args()
+    try:
+        address = ipaddress.IPv4Address(args.host)
+        if address.is_unspecified or address.is_multicast:
+            raise ValueError
+    except ValueError:
+        parser.error("--host must be a specific IPv4 address")
+    logging.basicConfig(level=logging.INFO)
+    store = Store(args.data / "ledger.db")
+    with ThreadingHTTPServer((args.host, args.port), Handler) as server:
+        server.store = store
+        server.token = load_token(args.data)
+        server.browser_token = secrets.token_urlsafe(32)
+        server.web_token = load_token(args.data, "web-access-token") if not (address.is_loopback or args.no_browser_login) else ""
+        server.allowed_hosts = {args.host} | ({"localhost", "127.0.0.1", "::1"} if address.is_loopback else set())
+        server.intelligence = Intelligence(store)
+        server.verbose = args.verbose
+        endpoint = f"http://{args.host}:{server.server_port}"
+        with tempfile.NamedTemporaryFile(mode="w", dir=args.data, delete=False) as file:
+            file.write(endpoint + "\n")
+        os.replace(file.name, args.data / "endpoint")
+        print(f"Memory Ledger  {endpoint}", flush=True)
+        try:
+            server.serve_forever()
+        except KeyboardInterrupt:
+            pass
+        finally:
+            server.intelligence.stop.set()
+
+
+if __name__ == "__main__":
+    main()

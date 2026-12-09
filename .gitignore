@@ -1,0 +1,10 @@
+__pycache__/
+*.pyc
+.venv/
+*.db*
+.env
+.env.*
+access-token
+web-access-token
+endpoint
+*.sqlite*

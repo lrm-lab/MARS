@@ -1,0 +1,334 @@
+"""Exercise both installed agent binaries using isolated homes and a local inference fixture."""
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+TOOLS = {"ledger_search", "ledger_read", "ledger_remember", "ledger_working_memory", "ledger_synthesize"}
+sys.path.insert(0, str(ROOT))
+from ledger.__main__ import configure_codex
+
+
+def find_hits(value):
+    if isinstance(value, str):
+        try:
+            return find_hits(json.loads(value))
+        except ValueError:
+            return []
+    if isinstance(value, dict):
+        if isinstance(value.get("items"), list):
+            return value["items"]
+        value = value.values()
+    elif not isinstance(value, list):
+        return []
+    return [item for part in value for item in find_hits(part)]
+
+
+def recall_action(tool_outputs, source, query, collection="memories"):
+    if not tool_outputs:
+        return "ledger_search", {"query": query, "collection": collection, "source": source}
+    if len(tool_outputs) == 1:
+        candidate = next(item for item in find_hits(tool_outputs[0]) if item["source"] == source)
+        return "ledger_read", {"id": candidate["origin"] or candidate["id"],
+                               "message_id": candidate["origin_message"] or candidate.get("message_id", "")}
+    return None
+
+
+class InferenceFixture(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def do_POST(self):
+        payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        if self.path.endswith("/chat/completions") and not payload.get("stream"):
+            self.server.distillation_release.wait(20)
+            data = json.loads(payload["messages"][-1]["content"])
+            candidates = []
+            for part in data["evidence_passages"]:
+                for marker in ("PI_LEDGER_TEST_REPLY", "CODEX_LEDGER_TEST_REPLY"):
+                    if part["role"] == "assistant" and part["text"].startswith(marker):
+                        candidates.append({"title": marker, "kind": "decision", "body": part["text"],
+                                           "quote": part["text"], "evidence": part["number"], "tags": ["fixture"]})
+            body = json.dumps({"choices": [{"message": {"content": json.dumps(candidates[:3])}}]}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        self.server.requests.append(payload)
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.end_headers()
+        model = payload.get("model", "fixture")
+        if self.path.endswith("/chat/completions"):
+            base = {"object": "chat.completion.chunk", "id": "chatcmpl_test", "created": 1, "model": model}
+            messages = payload["messages"]
+            outputs = [message for message in messages if message["role"] == "tool"]
+            cross = any(message["role"] == "user" and "PI_RECALL_CODEX" in json.dumps(message) for message in messages)
+            explicit = any(message["role"] == "user" and "PI_EXPLICIT_SAVE" in json.dumps(message) for message in messages)
+            if explicit:
+                call = None if outputs else ("ledger_remember", {"title": "Copper rehearsal", "body": "Leave 19 minutes between rehearsal and opening.", "kind": "decision"})
+            elif cross:
+                call = recall_action(outputs, "codex", "CODEX_LEDGER_TEST_REPLY")
+            else:
+                call = None if outputs else ("ledger_search", {"query": "LEDGER_STARTUP_TOKEN"})
+            if call:
+                action = {"index": 0, "id": f"call_pi_{len(outputs)}", "type": "function",
+                          "function": {"name": call[0], "arguments": json.dumps(call[1])}}
+                delta = {"role": "assistant", "tool_calls": [action]}
+                finish_reason = "tool_calls"
+            else:
+                if cross:
+                    assert "Keep spool records for seventeen days" in json.dumps(outputs[-1]), outputs[-1]
+                reply = "PI_EXPLICIT_SAVED" if explicit else "PI_RECALL_VERIFIED" if cross else "PI_LEDGER_TEST_REPLY. Retain calibration at 48000 Hz."
+                delta = {"role": "assistant", "content": reply}
+                finish_reason = "stop"
+            events = [
+                {**base, "choices": [{"index": 0, "delta": delta, "finish_reason": None}]},
+                {**base, "choices": [{"index": 0, "delta": {}, "finish_reason": finish_reason}],
+                 "usage": {"prompt_tokens": 15, "completion_tokens": 3, "total_tokens": 18}},
+                "[DONE]",
+            ]
+        else:
+            inputs = payload.get("input", [])
+            outputs = [item for item in inputs if item.get("type") == "function_call_output"]
+            prompts = " ".join(json.dumps(item) for item in inputs if item.get("role") == "user")
+            raw = "CODEX_RAW_PI" in prompts
+            explicit = "CODEX_EXPLICIT_PI" in prompts
+            cross = "CODEX_RECALL_PI" in prompts or raw or explicit
+            query = "Copper rehearsal" if explicit else "PI_LEDGER_TEST_REPLY"
+            call = recall_action(outputs, "pi", query, "threads" if raw else "memories") if cross else None
+            if call:
+                definitions = payload["tools"]
+                tool = next((tool for tool in definitions if tool.get("name", "").endswith(call[0])), None)
+                namespace = None
+                if tool is None:
+                    for group in definitions:
+                        if group.get("type") == "namespace":
+                            tool = next((nested for nested in group.get("tools", []) if nested.get("name") == call[0]), None)
+                            if tool:
+                                namespace = group["name"]
+                                break
+                assert tool, [(definition.get("type"), definition.get("name")) for definition in definitions]
+                suffix = str(len(outputs))
+                item = {"type": "function_call", "id": "fc_ledger_" + suffix, "call_id": "call_ledger_" + suffix,
+                        "name": tool["name"], "arguments": json.dumps(call[1]), "status": "completed"}
+                if namespace:
+                    item["namespace"] = namespace
+                events = [
+                    {"type": "response.created", "response": {"id": "resp_ledger_" + suffix}},
+                    {"type": "response.output_item.added", "output_index": 0, "item": {**item, "arguments": "", "status": "in_progress"}},
+                    {"type": "response.output_item.done", "output_index": 0, "item": item},
+                    {"type": "response.completed", "response": {"id": "resp_ledger_" + suffix, "output": [item]}},
+                ]
+                self.write_events(events)
+                return
+            if cross:
+                expected = "Leave 19 minutes between rehearsal and opening" if explicit else "Retain calibration at 48000 Hz"
+                assert expected in json.dumps(outputs[-1]), outputs[-1]
+            output = "CODEX_LEDGER_TEST_REPLY. Keep spool records for seventeen days."
+            part = {"type": "output_text", "text": output, "annotations": []}
+            message = {"type": "message", "role": "assistant", "id": "msg_ledger_test", "phase": "final_answer",
+                       "status": "completed", "content": [part]}
+            response = {"id": "resp_ledger_test", "object": "response", "created_at": 1, "status": "completed",
+                        "model": model, "output": [message], "parallel_tool_calls": False, "tools": [],
+                        "text": {"format": {"type": "text"}}, "tool_choice": "auto",
+                        "usage": {"input_tokens": 20, "output_tokens": 3, "total_tokens": 23,
+                                  "input_tokens_details": {"cached_tokens": 0},
+                                  "output_tokens_details": {"reasoning_tokens": 0}}}
+            events = [
+                {"type": "response.created", "response": {**response, "status": "in_progress", "output": []}},
+                {"type": "response.output_item.added", "output_index": 0, "item": {**message, "status": "in_progress", "content": []}},
+                {"type": "response.content_part.added", "output_index": 0, "item_id": message["id"],
+                 "content_index": 0, "part": {**part, "text": ""}},
+                {"type": "response.output_text.delta", "output_index": 0, "item_id": message["id"], "content_index": 0, "delta": output},
+                {"type": "response.output_text.done", "output_index": 0, "item_id": message["id"], "content_index": 0, "text": output},
+                {"type": "response.content_part.done", "output_index": 0, "item_id": message["id"], "content_index": 0, "part": part},
+                {"type": "response.output_item.done", "output_index": 0, "item": message},
+                {"type": "response.completed", "response": response},
+            ]
+        self.write_events(events)
+
+    def write_events(self, events):
+        for seq, event in enumerate(events):
+            if isinstance(event, dict) and "type" in event:
+                event["sequence_number"] = seq
+            self.wfile.write(("data: " + (event if isinstance(event, str) else json.dumps(event)) + "\n\n").encode())
+
+
+def cli(args, env, cwd):
+    result = subprocess.run(args, env=env, cwd=cwd, text=True, capture_output=True, timeout=35)
+    if result.returncode:
+        raise AssertionError(f"{args[0]} exit {result.returncode}: {result.stderr[-5500:]} {result.stdout[-2000:]}")
+    return result.stdout
+
+
+def endpoint(ledger, token, route, data=None, method=None):
+    req = urllib.request.Request(ledger + "/api/" + route, method=method,
+        headers={"Authorization": "Bearer " + token, "Content-Type": "application/json"},
+        data=json.dumps(data).encode() if data is not None else None)
+    with urllib.request.urlopen(req, timeout=5) as response:
+        return json.load(response)
+
+
+def await_memory(url, token, source, marker):
+    for _ in range(100):
+        hits = endpoint(url, token, f"search?collection=memories&source={source}&q={marker}")["items"]
+        if hits:
+            assert len(hits) == 1 and hits[0]["origin_message"], hits
+            return hits[0]
+        time.sleep(.15)
+    raise AssertionError(f"No automatic memory for {source}")
+
+
+def main(which):
+    with tempfile.TemporaryDirectory(prefix="ledger-native-test-") as scratch, \
+            ThreadingHTTPServer(("127.0.0.1", 0), InferenceFixture) as provider:
+        provider.requests = []
+        provider.distillation_release = threading.Event()
+        if which != "all":
+            provider.distillation_release.set()
+        model_url = f"http://127.0.0.1:{provider.server_port}/v1"
+        threading.Thread(target=provider.serve_forever, daemon=True).start()
+        root = Path(scratch)
+        offline = which == "offline"
+        env = {**os.environ, "LEDGER_DATA": str(root / "data"), "PI_CODING_AGENT_DIR": str(root / "pi"),
+               "CODEX_HOME": str(root / "codex"), "LEDGER_FIXTURE_KEY": "local-test", "LEDGER_AUTO_DISTILL": "0" if offline else "1",
+               "LEDGER_AI_URL": model_url, "LEDGER_CHAT_MODEL": "" if offline else "ledger-fixture", "LEDGER_EMBED_MODEL": ""}
+        app = subprocess.Popen([sys.executable, "-m", "ledger.server", "--port", "0"], cwd=ROOT, env=env,
+                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        try:
+            app_url = app.stdout.readline().strip().split()[-1]
+            env["LEDGER_URL"] = app_url
+            token = (root / "data/access-token").read_text().strip()
+            endpoint(app_url, token, "entries", {"title": "LEDGER_STARTUP_TOKEN", "body": "Verify fixture startup context.", "pinned": True})
+            (root / "pi").mkdir()
+            (root / "pi/models.json").write_text(json.dumps({"providers": {"ledger-fixture": {
+                "baseUrl": model_url, "apiKey": "local-test", "api": "openai-completions",
+                "models": [{"id": "ledger-fixture", "name": "Fixture", "contextWindow": 32768, "maxTokens": 2048}]
+            }}}))
+            pi_args = ["pi", "--offline", "--no-extensions", "--extension", str(ROOT / "connectors/pi.ts"),
+                       "--provider", "ledger-fixture", "--model", "ledger-fixture", "-p"]
+            if which in ("all", "pi", "offline"):
+                output = cli([*pi_args, "PI_LEDGER_TEST_PROMPT\nImportant project decision: retain the calibration at 48000 Hz."], env, root)
+                assert "PI_LEDGER_TEST_REPLY" in output, output
+                assert "LEDGER_STARTUP_TOKEN" in json.dumps(provider.requests[-1])
+                assert TOOLS <= {tool["function"]["name"] for tool in provider.requests[-1]["tools"]}
+                tools = [message for message in provider.requests[-1]["messages"] if message["role"] == "tool"]
+                assert tools and "LEDGER_STARTUP_TOKEN" in json.dumps(tools) and "Memory Ledger:" not in json.dumps(tools), tools
+                hits = endpoint(app_url, token, "search?source=pi&collection=threads&q=PI_LEDGER_TEST_REPLY")["items"]
+                assert len(hits) == 1, hits
+                if which == "pi":
+                    await_memory(app_url, token, "pi", "PI_LEDGER_TEST_REPLY")
+                print("Pi native startup injection, registered tools and capture passed", flush=True)
+            codex = root / "codex"
+            configure_codex(codex)
+            (codex / "config.toml").write_text(f'''
+model = "gpt-5.4"
+model_provider = "fixture"
+web_search = "disabled"
+approval_policy = "never"
+[features]
+hooks = true
+memories = false
+[model_providers.fixture]
+name = "Fixture"
+base_url = "{model_url}"
+env_key = "LEDGER_FIXTURE_KEY"
+request_max_retries = 0
+stream_max_retries = 0
+[mcp_servers.memory-ledger]
+command = {json.dumps(sys.executable)}
+args = [{json.dumps(str(ROOT / "connectors/codex_mcp.py"))}]
+startup_timeout_sec = 5
+default_tools_approval_mode = "writes"
+[mcp_servers.memory-ledger.env]
+LEDGER_URL = "{app_url}"
+LEDGER_DATA = {json.dumps(env["LEDGER_DATA"])}
+''')
+            if which in ("all", "codex", "offline"):
+                codex_args = ["codex", "exec", "--skip-git-repo-check", "--dangerously-bypass-hook-trust",
+                              "--sandbox", "read-only", "--color", "never"]
+                if which == "all":
+                    first = len(provider.requests)
+                    cli([*codex_args, "CODEX_RAW_PI"], {**env, "LEDGER_CAPTURE": "0"}, root)
+                    assert "Retain calibration at 48000 Hz" not in json.dumps(provider.requests[first])
+                    assert "Retain calibration at 48000 Hz" in json.dumps(provider.requests[-1])
+                    print("Pi → Codex before distillation completes: original conversation is already searchable", flush=True)
+                    provider.distillation_release.set()
+                    await_memory(app_url, token, "pi", "PI_LEDGER_TEST_REPLY")
+                prompt = "CODEX_RAW_PI" if offline else "CODEX_LEDGER_TEST_PROMPT" + (" CODEX_RECALL_PI" if which == "all" else "")
+                first = len(provider.requests)
+                output = cli([*codex_args, prompt], env, root)
+                assert "CODEX_LEDGER_TEST_REPLY" in output, output
+                assert "LEDGER_STARTUP_TOKEN" in json.dumps(provider.requests[-1])
+                if which == "all":
+                    initial = provider.requests[first]
+                    assert not any(item.get("type") == "function_call_output" for item in initial["input"])
+                    assert "recent_project_memories" in json.dumps(initial) and "Retain calibration at 48000 Hz" in json.dumps(initial)
+                    print("Pi → fresh Codex, same project: value present before the first tool call", flush=True)
+                if offline:
+                    assert "Retain calibration at 48000 Hz" not in json.dumps(provider.requests[first])
+                    assert "Retain calibration at 48000 Hz" in json.dumps(provider.requests[-1])
+                    print("Pi → fresh Codex, Ledger model off: raw search and read recover the value absent from startup", flush=True)
+                hits = endpoint(app_url, token, "search?source=codex&collection=threads&q=CODEX_LEDGER_TEST_REPLY")["items"]
+                assert len(hits) == 1, hits
+                calls = [
+                    {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-11-25"}},
+                    {"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
+                    {"jsonrpc": "2.0", "id": 3, "method": "tools/call",
+                     "params": {"name": "ledger_search", "arguments": {"collection": "threads",
+                         "source": "pi" if which != "codex" else "codex",
+                         "query": "PI_LEDGER_TEST_REPLY" if which != "codex" else "CODEX_LEDGER_TEST_REPLY"}}},
+                ]
+                calls.append({**calls[-1], "id": 4, "params": {**calls[-1]["params"], "name": "search"}})
+                mcp = subprocess.run([sys.executable, str(ROOT / "connectors/codex_mcp.py")], env=env,
+                    capture_output=True, input="".join(json.dumps(call) + "\n" for call in calls), text=True, timeout=8, check=True)
+                messages = [json.loads(line) for line in mcp.stdout.splitlines()]
+                assert {tool["name"] for tool in messages[1]["result"]["tools"]} == TOOLS
+                assert len(json.loads(messages[2]["result"]["content"][0]["text"])["items"]) == 1
+                assert messages[2]["result"] == messages[3]["result"]
+                if not offline:
+                    await_memory(app_url, token, "codex", "CODEX_LEDGER_TEST_REPLY")
+                print("Codex native hook startup, transcript capture and MCP retrieval passed", flush=True)
+                if which == "all":
+                    assert "PI_RECALL_VERIFIED" in cli([*pi_args, "PI_RECALL_CODEX"], env, root)
+                    assert "Keep spool records for seventeen days" in json.dumps(provider.requests[-1])
+                    print("Pi → Codex and Codex → Pi: distill, search and read exact source passed", flush=True)
+                    other = root / "other-project"
+                    other.mkdir()
+                    first = len(provider.requests)
+                    cli([*codex_args, "CODEX_RECALL_PI"], {**env, "LEDGER_CAPTURE": "0"}, other)
+                    assert "Retain calibration at 48000 Hz" not in json.dumps(provider.requests[first])
+                    assert "Retain calibration at 48000 Hz" in json.dumps(provider.requests[-1])
+                    print("Pi → fresh Codex, another project: value recovered via common Space search", flush=True)
+                if offline:
+                    assert "PI_EXPLICIT_SAVED" in cli([*pi_args, "PI_EXPLICIT_SAVE Please remember the rehearsal gap."], env, root)
+                    memories = endpoint(app_url, token, "search?collection=memories&source=pi&q=Copper%20rehearsal")["items"]
+                    assert len(memories) == 1 and not memories[0]["origin"]
+                    first = len(provider.requests)
+                    cli([*codex_args, "CODEX_EXPLICIT_PI"], {**env, "LEDGER_CAPTURE": "0"}, root)
+                    assert "Leave 19 minutes" not in json.dumps(provider.requests[first])
+                    endpoint(app_url, token, "entries/" + memories[0]["id"], {"pinned": True}, method="PATCH")
+                    first = len(provider.requests)
+                    cli([*codex_args, "CODEX_EXPLICIT_PI"], {**env, "LEDGER_CAPTURE": "0"}, root)
+                    assert "Leave 19 minutes" in json.dumps(provider.requests[first])
+                    print("Pi explicit remember with model off: searchable immediately, injected at startup after pinning", flush=True)
+        finally:
+            provider.distillation_release.set()
+            app.terminate()
+            _, logs = app.communicate(timeout=5)
+            if sys.exc_info()[0] and logs:
+                print(logs, file=sys.stderr)
+            provider.shutdown()
+
+
+if __name__ == "__main__":
+    main(sys.argv[1] if len(sys.argv) > 1 else "all")

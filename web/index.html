@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="ledger-session" content="__LEDGER_BROWSER_SESSION__">
+  <meta name="color-scheme" content="light">
+  <title>Memory Ledger</title>
+  <link rel="stylesheet" href="/style.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <div class="layout">
+    <aside class="sidebar">
+      <a href="#overview" class="brand" aria-label="Memory Ledger 总览"><span class="logo" aria-hidden="true"><i></i><i></i><i></i></span><strong>Memory Ledger</strong></a>
+      <label class="space-picker">
+        <span>工作空间</span>
+        <select id="space" aria-label="工作空间"></select>
+      </label>
+      <nav aria-label="主导航">
+        <a href="#overview" data-view="overview"><span aria-hidden="true">▦</span>总览</a>
+        <a href="#memories" data-view="memories"><span aria-hidden="true">◇</span>长期记忆</a>
+        <a href="#topics" data-view="topics"><span aria-hidden="true">▣</span>专题</a>
+        <a href="#threads" data-view="threads"><span aria-hidden="true">▤</span>对话记录</a>
+        <a href="#library" data-view="library"><span aria-hidden="true">▥</span>资料库</a>
+        <a href="#graph" data-view="graph"><span aria-hidden="true">⌘</span>知识图谱</a>
+        <a href="#ask" data-view="ask"><span aria-hidden="true">◈</span>知识问答</a>
+        <a href="#context" data-view="context"><span aria-hidden="true">◫</span>启动简报</a>
+        <a href="#settings" data-view="settings"><span aria-hidden="true">⚙</span>连接与备份</a>
+      </nav>
+      <div class="sidebar-foot"><span id="indicator" class="status-dot"></span><span id="server-status">正在连接</span></div>
+    </aside>
+    <main>
+      <header class="topbar">
+        <form id="search-form" role="search">
+          <span class="magnifier" aria-hidden="true"></span>
+          <input id="search" type="search" autocomplete="off" placeholder="搜索记忆、实体、对话和专题" aria-label="搜索全部记录">
+          <kbd>/</kbd>
+        </form>
+        <button id="create" class="primary">＋ 新建记忆</button>
+      </header>
+      <div id="workspace" class="workspace">
+        <div id="content" aria-live="polite"></div>
+        <aside id="detail" class="detail" aria-label="记录详情" hidden></aside>
+      </div>
+    </main>
+  </div>
+  <dialog id="editor">
+    <form id="edit-form">
+      <div class="panel-head"><h2 id="editor-title"></h2><button type="button" class="close ghost" aria-label="取消编辑">×</button></div>
+      <div id="edit-fields" class="edit-fields"></div>
+      <p id="form-error" class="error" role="alert"></p>
+      <div class="dialog-actions"><button type="button" class="close secondary">取消</button><button class="primary" type="submit">保存</button></div>
+    </form>
+  </dialog>
+  <div id="toast" role="status" hidden></div>
+</body>
+</html>

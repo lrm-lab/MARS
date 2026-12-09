@@ -1,0 +1,891 @@
+const content = document.querySelector("#content");
+const workspace = document.querySelector("#workspace");
+const detail = document.querySelector("#detail");
+const spacePicker = document.querySelector("#space");
+const editor = document.querySelector("#editor");
+const fields = document.querySelector("#edit-fields");
+const searchInput = document.querySelector("#search");
+const pageSize = 40;
+const access = document.querySelector('meta[name="ledger-session"]').content;
+
+const labels = {
+  overview: "总览", memories: "长期记忆", topics: "专题", entity: "实体", threads: "对话记录", library: "资料库", graph: "知识图谱",
+  context: "启动简报", ask: "知识问答", settings: "连接与备份", search: "搜索", pi: "Pi", codex: "Codex",
+  decision: "决策", procedure: "流程", preference: "偏好", fact: "事实", insight: "见解",
+};
+const kindIds = ["decision", "procedure", "preference", "fact", "insight"];
+const collections = ["memories", "topics", "threads", "library"];
+const dateFormat = new Intl.DateTimeFormat("zh-CN", { dateStyle: "medium", timeStyle: "short" });
+let space = new URLSearchParams(location.search).get("space") || localStorage.getItem("ledger-space") || "default";
+let spaces = [];
+let view = "overview";
+let selected = "";
+let filter = "";
+let query = "";
+let generation = 0;
+let detailGeneration = 0;
+let editorSave;
+let graphObserver;
+let toastTimer;
+let detailOffset = 0;
+let models = { chat: false, semantic: false };
+let semanticSearch = true;
+
+async function api(path, options = {}) {
+  const settings = { headers: { "X-Ledger-Session": access } };
+  if (options.method) settings.method = options.method;
+  if (options.data) {
+    settings.headers["Content-Type"] = "application/json";
+    settings.body = JSON.stringify(options.data);
+  }
+  const reply = await fetch("/api/" + path, settings);
+  const payload = await reply.json();
+  if (!reply.ok) throw new Error(payload.error || "请求失败");
+  return payload;
+}
+
+function request(path, params = {}) {
+  return api(path + "?" + new URLSearchParams({ space, ...params }));
+}
+
+function h(tag, className, ...children) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  node.append(...children.filter(child => child !== null && child !== undefined));
+  return node;
+}
+
+function button(text, onClick, className = "secondary") {
+  const node = h("button", className, text);
+  node.type = "button";
+  node.addEventListener("click", async () => {
+    try { await onClick(); } catch (error) { toast(error.message); }
+  });
+  return node;
+}
+
+function anchor(text, href, className = "") {
+  const node = h("a", className, text);
+  node.href = href;
+  return node;
+}
+
+function timestamp(value) {
+  const date = new Date(value);
+  return value && !Number.isNaN(date.getTime()) ? dateFormat.format(date) : "";
+}
+
+function tag(text, type = "tag") {
+  return h("span", "badge " + type, text);
+}
+
+function toast(text) {
+  const node = document.querySelector("#toast");
+  node.textContent = text;
+  node.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { node.hidden = true; }, 3800);
+}
+
+function heading(title, description, action) {
+  return h("div", "page-head", h("div", "", h("h1", "", title),
+    description ? h("p", "description", description) : null), action);
+}
+
+function empty(text, action) {
+  return h("div", "empty", h("p", "", text), action);
+}
+
+function showRoute(next, id = "") {
+  const target = "#" + next + (id ? "/" + encodeURIComponent(id) : "");
+  if (location.hash === target) render(true);
+  else location.hash = target;
+}
+
+function itemHref(item) {
+  return "#" + item.collection + "/" + encodeURIComponent(item.id) +
+    (item.message_id ? "/" + encodeURIComponent(item.message_id) : "");
+}
+
+function spaceHref(id, hash = location.hash) {
+  const url = new URL(location.href);
+  url.searchParams.set("space", id);
+  url.hash = hash;
+  return url.href;
+}
+
+function selectSpace(id) {
+  space = id;
+  localStorage.setItem("ledger-space", id);
+  history.replaceState(history.state, "", spaceHref(id));
+  spacePicker.value = id;
+}
+
+function itemList(items, route) {
+  const list = h("ul", "list");
+  appendItems(list, items, route);
+  return list;
+}
+
+function appendItems(list, items, route) {
+  for (const item of items) {
+    const meta = h("div", "record-meta",
+      tag(labels[item.kind] || labels[item.source] || item.source || labels[item.collection],
+        item.source === "pi" ? "pi" : item.collection),
+      timestamp(item.updated_at),
+      item.kind && item.source ? tag(labels[item.source] || item.source) : null,
+      item.pinned ? tag("置顶") : null,
+      item.graph_match ? tag(item.graph_match.relation ? `${item.graph_match.via} · ${item.graph_match.relation} · ${item.graph_match.entity}` : `实体 ${item.graph_match.entity}`, "entity") : null,
+      item.conflicts?.some(pair => pair.resolution === "open") ? tag("有待核对的值", "library") : null,
+      ...item.tags.slice(0, 3).map(label => tag(label)));
+    const link = anchor(h("div", "record-title", item.title), itemHref({ ...item, collection: route || item.collection }),
+      "record" + (item.id === selected ? " active" : ""));
+    link.append(meta);
+    if (item.excerpt) link.append(h("p", "", item.excerpt));
+    list.append(h("li", "", link));
+  }
+}
+
+function sourceRows(stats) {
+  const rows = h("div", "");
+  const keys = [...new Set(["pi", "codex", ...stats.sources.map(item => item.source), ...stats.connectors.map(item => item.source)])];
+  for (const key of keys) {
+    const c = stats.connectors.find(item => item.source === key);
+    const n = stats.sources.find(item => item.source === key)?.count || 0;
+    rows.append(h("div", "source-row", h("strong", "", labels[key] || key),
+      h("small", "", c ? n + " 条对话 · " + timestamp(c.last_seen) : n ? n + " 条已导入对话" : "等待接入")));
+  }
+  return rows;
+}
+
+async function overview() {
+  const [stats, feed, ctx, directory] = await Promise.all([request("stats"), request("search", { limit: 8 }), request("context"), api("spaces")]);
+  const metrics = h("div", "metrics");
+  for (const collection of collections) {
+    metrics.append(anchor(h("span", "", labels[collection]), "#" + collection, "metric"));
+    metrics.lastChild.append(h("strong", "", stats.counts[collection].toLocaleString("zh-CN")));
+  }
+  const stream = h("section", "card", h("div", "panel-head", h("h2", "", "近期记录"),
+    button("刷新", () => render(), "ghost")), feed.items.length ? itemList(feed.items) :
+    empty("接入 Pi 或 Codex 后，会话会出现在这里。", anchor("查看接入方式", "#settings")));
+  const status = h("section", "card", h("div", "panel-head", h("h2", "", "连接器"), anchor("管理", "#settings")),
+    sourceRows(stats));
+  const briefing = h("section", "card", h("div", "panel-head", h("h2", "", "启动简报"), anchor("编辑", "#context")),
+    ctx.briefing ? h("p", "prose clip", ctx.briefing.slice(0, 370)) : empty("为这个空间记录当前目标和偏好。"));
+  const populated = directory.filter(item => item.id !== space && item.entry_count > 0);
+  const otherSpaces = populated.length ? h("section", "card", h("h2", "", "其他有记录的工作空间"),
+    ...populated.map(item => h("div", "source-row", anchor(item.name, spaceHref(item.id, "#overview")),
+      h("small", "", `${item.entry_count} 条记录`)))) : null;
+  return h("div", "", heading("总览", spaces.find(item => item.id === space)?.name), metrics,
+    h("div", "stack", otherSpaces, h("div", "duo", stream, h("div", "stack", status, briefing))));
+}
+
+function optionsList(values, selectedValue, title) {
+  const select = h("select", "");
+  select.setAttribute("aria-label", title);
+  for (const [value, label] of values) select.append(new Option(label, value));
+  select.value = selectedValue;
+  return select;
+}
+
+async function records() {
+  const collection = view === "search" ? "" : view;
+  const params = { collection, q: view === "search" ? query : "", source: view === "threads" ? filter : "", limit: pageSize, mode: semanticSearch ? "hybrid" : "" };
+  const [result, stats] = await Promise.all([request("search", params), view === "threads" ? request("stats") : Promise.resolve(null)]);
+  const description = {
+    memories: "保存下来的决策、偏好和操作流程。",
+    topics: "综合多条独立记忆，可逐条回查来源。",
+    threads: "来自已接入工具和历史导入的会话。",
+    library: "放在同一个索引里的文档和笔记。",
+    search: query ? "查询 « " + query + " »" : "输入关键词检索当前空间。",
+  };
+  const action = collection === "library" ? button("＋ 添加资料", () => entryEditor({ collection }), "primary") :
+    collection === "topics" ? button("＋ 综合专题", () => topicEditor(), "primary") : null;
+  const controls = h("div", "controls");
+  if (stats) {
+    const sources = [...new Set(["pi", "codex", ...stats.sources.map(item => item.source)])];
+    const source = optionsList([["", "所有来源"], ...sources.map(item => [item, labels[item] || item])], filter, "筛选来源");
+    source.addEventListener("change", () => { filter = source.value; render(); });
+    controls.append(source);
+  }
+  if (view === "search") {
+    const type = optionsList([["", "全部类型"], ...collections.map(item => [item, labels[item]])], "", "筛选记录类型");
+    type.addEventListener("change", async () => {
+      params.collection = type.value;
+      await loadPage(0);
+    });
+    controls.append(type);
+    if (models.semantic) {
+      const mode = optionsList([["hybrid", "关键词、实体与语义"], ["", "关键词与实体"]], params.mode, "检索模式");
+      mode.addEventListener("change", async () => {
+        semanticSearch = Boolean(mode.value);
+        params.mode = mode.value;
+        await loadPage(0);
+      });
+      controls.append(mode);
+    }
+  }
+  const list = itemList(result.items, view === "search" ? "search" : "");
+  const blank = empty("这里暂时没有匹配的记录。");
+  blank.hidden = Boolean(result.items.length);
+  if (result.semantic_unavailable) controls.append(h("small", "error", "语义模型暂不可用，已显示关键词和实体结果。"));
+  let next = result.next_offset;
+  let pageRequest = 0;
+  const more = button("加载更多", () => loadPage(next), "secondary more");
+  more.hidden = next === null;
+  async function loadPage(offset) {
+    const token = ++pageRequest;
+    const later = await request("search", { ...params, offset });
+    if (token !== pageRequest) return;
+    next = later.next_offset;
+    if (offset === 0) list.replaceChildren();
+    appendItems(list, later.items, view === "search" ? "search" : "");
+    blank.hidden = Boolean(list.childElementCount);
+    more.hidden = next === null;
+  }
+  return h("div", "", heading(labels[view], description[view], action), controls, h("section", "card", list, blank, more));
+}
+
+function field(label, input) {
+  return h("label", "field", h("span", "", label), input);
+}
+
+function input(name, value, opts = {}) {
+  const input = h(opts.multiline ? "textarea" : "input", "");
+  input.name = name;
+  input.value = value || "";
+  input.required = Boolean(opts.required);
+  if (opts.placeholder) input.placeholder = opts.placeholder;
+  return input;
+}
+
+function openEditor(title, children, save) {
+  document.querySelector("#editor-title").textContent = title;
+  document.querySelector("#form-error").textContent = "";
+  fields.replaceChildren(...children);
+  editorSave = save;
+  editor.showModal();
+}
+
+async function refreshSpaces() {
+  spaces = await api("spaces");
+  spacePicker.replaceChildren(...spaces.map(item => new Option(item.name, item.id)));
+  if (!spaces.some(item => item.id === space)) selectSpace("default");
+  else spacePicker.value = space;
+}
+
+function spaceEditor(current) {
+  const id = input("id", current?.id, { required: true, placeholder: "work" });
+  id.pattern = "[a-z0-9][a-z0-9_\x2d]{0,39}";
+  const name = input("name", current?.name, { required: true });
+  openEditor(current ? "编辑空间" : "创建空间", [current ? null : field("空间 ID", id), field("名称", name)].filter(Boolean),
+    async () => {
+      const result = await api(current ? "spaces/" + encodeURIComponent(current.id) : "spaces", {
+        method: current ? "PATCH" : "POST", data: current ? { name: name.value } : { id: id.value, name: name.value },
+      });
+      selectSpace(result.id);
+      await refreshSpaces();
+      await render();
+    });
+}
+
+function entryEditor(item = {}, source = null) {
+  const collection = item.collection || "memories";
+  const title = input("title", item.title, { required: true });
+  const body = input("body", item.body, { required: true, multiline: true });
+  const tags = input("tags", item.tags?.join(", "), { placeholder: "数据库, 发布" });
+  const kind = optionsList(kindIds.map(kind => [kind, labels[kind]]), item.kind || "fact", "记忆类型");
+  const target = optionsList(spaces.map(item => [item.id, item.name]), item.space || space, "归属空间");
+  const pinned = h("input", "");
+  pinned.type = "checkbox";
+  pinned.checked = Boolean(item.pinned);
+  const elements = [field("标题", title)];
+  if (collection === "library" && !item.id) {
+    const file = h("input", "");
+    file.type = "file";
+    file.accept = ".md,.txt,.json,.csv,.tsv,.log,text/*";
+    file.addEventListener("change", async () => {
+      const chosen = file.files[0];
+      if (!chosen) return;
+      if (chosen.size > 1_600_000) { toast("文本文件过大"); return; }
+      body.value = await chosen.text();
+      if (!title.value) title.value = chosen.name;
+    });
+    elements.push(field("导入文本文件（可选）", file));
+  }
+  if (collection !== "threads") elements.push(field("正文", body));
+  if (collection === "memories") elements.push(field("类型", kind));
+  elements.push(field("标签（逗号分隔）", tags));
+  if (item.id && !item.origin && collection !== "topics") elements.push(field("归属空间", target));
+  if (source) elements.push(h("p", "description", "来源 · " + source.title));
+  if (collection === "memories") elements.push(h("label", "inline-field", pinned, "置顶到启动简报"));
+  openEditor(item.id ? "编辑记录" : collection === "library" ? "添加资料" : "新建记忆", elements, async () => {
+    const labels = tags.value.split(/[,，]/).map(value => value.trim()).filter(Boolean);
+    const data = { collection, title: title.value, space: target.value, tags: labels, pinned: pinned.checked };
+    if (collection !== "threads") data.body = body.value;
+    if (collection === "memories") data.kind = kind.value;
+    if (source) {
+      data.origin = source.id;
+      if (source.messageId) data.origin_message = source.messageId;
+    }
+    const saved = await api(item.id ? "entries/" + encodeURIComponent(item.id) : "entries", { method: item.id ? "PATCH" : "POST", data });
+    toast("记录已保存");
+    if (saved.space !== space) {
+      selectSpace(saved.space);
+    }
+    showRoute(saved.collection, saved.id);
+  });
+}
+
+async function knowledgeEditor(item) {
+  const path = "entries/" + encodeURIComponent(item.id) + "/knowledge";
+  const profile = await api(path);
+  const current = profile.explicit || { entities: [], claims: [], relations: [] };
+  const lines = (list, keys) => list.map(row => keys.map(key => Array.isArray(row[key]) ? row[key].join(", ") : row[key] || "")
+    .join(" | ").trim()).join("\n");
+  const entityInput = input("entities", lines(current.entities, ["name", "aliases"]), { multiline: true, placeholder: "PostgreSQL | Postgres, PG" });
+  const relationKeys = ["subject", "relation", "object", "quote"];
+  const claimKeys = ["entity", "property", "value", "scope", "quote"];
+  const relationInput = input("relations", lines(current.relations, relationKeys), { multiline: true, placeholder: "订单库 | 使用 | PostgreSQL" });
+  const claimInput = input("claims", lines(current.claims, claimKeys), { multiline: true, placeholder: "Redis | TTL | 10 分钟 | 生产" });
+  function parse(value, keys) {
+    return value.split("\n").map(line => line.trim()).filter(Boolean).map(line => {
+      const columns = line.split("|");
+      return Object.fromEntries(keys.map((key, index) => [key, (index === keys.length - 1 ? columns.slice(index).join("|") : columns[index] || "").trim()]));
+    });
+  }
+  const observed = profile.inferred;
+  const inference = observed.claims.length || observed.relations.length ? h("p", "description",
+    `从正文识别到 ${observed.claims.length} 条属性和 ${observed.relations.length} 条关系。`) : null;
+  openEditor("编辑实体与关系", [inference, field("实体名称 | 别名（逗号分隔）", entityInput),
+    field("主体 | 关系 | 客体 | 引文（可选）", relationInput), field("实体 | 属性 | 值 | 范围 | 引文（后两项可选）", claimInput)], async () => {
+    const entities = parse(entityInput.value, ["name", "aliases"]).map(entry => ({
+      ...entry, aliases: entry.aliases.split(/[,，]/).map(alias => alias.trim()).filter(Boolean),
+    }));
+    await api(path, { method: "PATCH", data: { entities, relations: parse(relationInput.value, relationKeys), claims: parse(claimInput.value, claimKeys) } });
+    toast("知识关系已保存");
+    await render(true);
+  });
+}
+
+async function topicEditor(options = {}) {
+  const title = input("title", options.title || "", { required: true });
+  const filterInput = input("source-query", "", { placeholder: "查找当前空间的长期记忆" });
+  const checked = new Set((options.sources || []).map(item => typeof item === "string" ? item : item.id).filter(Boolean));
+  const candidates = h("div", "topic-picker");
+  const count = h("p", "description");
+  const shown = new Map();
+  for (const id of checked) {
+    const matching = (options.sources || []).find(item => item.id === id);
+    if (matching) shown.set(id, matching);
+  }
+  for (const id of checked) {
+    if (!shown.has(id)) {
+      const item = await api("entries/" + encodeURIComponent(id));
+      shown.set(id, item);
+    }
+  }
+  let version = 0;
+  async function listSources() {
+    const run = ++version;
+    const response = await request("search", { collection: "memories", q: filterInput.value.trim(), limit: 45 });
+    if (run !== version) return;
+    for (const item of response.items) shown.set(item.id, item);
+    const selected = [...checked].map(id => shown.get(id)).filter(Boolean);
+    const visible = [...selected, ...response.items.filter(item => !checked.has(item.id))];
+    count.textContent = `已选 ${checked.size} 条，至少选择 3 条独立记忆。`;
+    candidates.replaceChildren(...visible.map(item => {
+      const check = h("input", "");
+      check.type = "checkbox";
+      check.checked = checked.has(item.id);
+      check.addEventListener("change", () => {
+        if (check.checked) checked.add(item.id);
+        else checked.delete(item.id);
+        count.textContent = `已选 ${checked.size} 条，至少选择 3 条独立记忆。`;
+      });
+      return h("label", "inline-field", check, item.title, item.source ? tag(labels[item.source] || item.source) : null);
+    }));
+  }
+  filterInput.addEventListener("input", () => listSources().catch(error => toast(error.message)));
+  await listSources();
+  openEditor(options.id ? "重新综合专题" : "综合专题", [field("专题标题", title), field("查找记忆", filterInput), count, candidates], async () => {
+    const topic = await api(options.id ? "topics/" + encodeURIComponent(options.id) : "topics", { method: "POST",
+      data: { space, title: title.value, sources: [...checked] } });
+    toast("专题已保存");
+    showRoute("topics", topic.id);
+  });
+}
+
+function topicContent(item) {
+  const sources = new Map(item.sources.map(source => [source.number, source]));
+  const lines = item.body.split("\n").filter(line => line.trim()).map(line => {
+    if (/^#{1,4} /.test(line)) return h("h3", "", line.replace(/^#+ /, ""));
+    const parts = line.split(/(\[\d+\])/g).map(part => {
+      const number = /^\[(\d+)\]$/.exec(part);
+      const source = number && sources.get(Number(number[1]));
+      return source?.id ? anchor(part, itemHref(source)) : part;
+    });
+    return h("p", "prose", ...parts);
+  });
+  return h("section", "topic-content", ...lines, h("h3", "", "支持来源"), ...item.sources.map(source => h("div", "source-row",
+    source.id ? anchor(`[${source.number}] ${source.title}`, itemHref(source)) : h("span", "", `[${source.number}] 来源已删除`),
+    source.status === "changed" ? tag("已更新，待重新综合", "library") : null)));
+}
+
+async function contextPage() {
+  const [ctx, activeSpace] = await Promise.all([request("context"), Promise.resolve(spaces.find(item => item.id === space))]);
+  const briefing = input("briefing", ctx.briefing, { multiline: true });
+  briefing.id = "working-briefing";
+  const save = button("保存简报", async () => {
+    await api("spaces/" + encodeURIComponent(space), { method: "PATCH", data: { briefing: briefing.value } });
+    toast("启动简报已保存");
+  }, "primary");
+  const pinned = h("ul", "list", ...ctx.pinned.map(item => h("li", "",
+    anchor(item.title, "#memories/" + encodeURIComponent(item.id), "record"))));
+  return h("div", "", heading("启动简报", activeSpace?.name),
+    h("div", "stack",
+      h("section", "card", h("h2", "", "当前工作"),
+        h("p", "prose", "Pi 和 Codex 开启新会话时会收到这份简报。"),
+        field("目标、优先事项与偏好", briefing), save),
+      h("section", "card", h("h2", "", "置顶记忆"), ctx.pinned.length ? pinned : empty("在长期记忆的详情中置顶一条记录。"))));
+}
+
+function askPage() {
+  const question = input("question", "", { multiline: true, required: true, placeholder: "我们为什么选择这个缓存策略？" });
+  question.maxLength = 1000;
+  const output = h("div", "subsection");
+  output.setAttribute("aria-live", "polite");
+  const submit = h("button", "primary", "提问");
+  submit.type = "submit";
+  const form = h("form", "card", field("向当前空间提问", question), submit, output);
+  submit.disabled = !models.chat;
+  if (!models.chat) output.append(h("p", "description", "在服务端配置问答模型后可用。"),
+    anchor("查看模型接入方式", "#settings"));
+  form.addEventListener("submit", async event => {
+    event.preventDefault();
+    if (!question.value.trim()) return;
+    submit.disabled = true;
+    output.replaceChildren(h("p", "description", "正在检索并整理来源…"));
+    try {
+      const result = await api("ask", { method: "POST", data: { space, question: question.value.trim() } });
+      if (!result.sources.length) output.replaceChildren(empty("当前空间没有找到相关记录。"));
+      else output.replaceChildren(h("p", "prose", result.answer), h("h3", "", "来源"),
+        ...result.sources.map(source => h("div", "source-row",
+          anchor("[" + source.number + "] " + source.title, itemHref(source)), tag(labels[source.collection], source.collection))));
+    } catch (error) { output.replaceChildren(h("p", "error", error.message)); }
+    finally { submit.disabled = false; }
+  });
+  return h("div", "", heading("知识问答", "用当前空间的记录回答问题，附上可点开的来源。"), form);
+}
+
+function transcriptEditor() {
+  const type = optionsList([["pi", "Pi"], ["codex", "Codex"]], "pi", "对话来源");
+  const file = h("input", "");
+  file.type = "file";
+  file.accept = ".jsonl";
+  file.required = true;
+  const info = h("p", "description");
+  let approved = null;
+  const preview = button("预览导入", async () => {
+    const chosen = file.files[0];
+    if (!chosen) { info.textContent = "请选择 JSONL 会话文件。"; return; }
+    if (chosen.size > 28 * 1024 * 1024) { info.textContent = "大型会话请使用命令行导入器。"; return; }
+    const source = type.value;
+    const data = { content: await chosen.text(), source, space };
+    const response = await api("import-transcript", { method: "POST", data });
+    approved = response.eligible ? { chosen, source, data } : null;
+    info.textContent = "找到 " + response.count + " 条消息。" + (approved ? " 点击保存以导入。" : " 至少需要一问一答。");
+  });
+  openEditor("导入对话", [field("来源", type), field("会话文件", file), preview, info], async () => {
+    if (!approved || approved.chosen !== file.files[0] || approved.source !== type.value) {
+      throw new Error("请先预览当前选择的会话");
+    }
+    const result = await api("import-transcript", { method: "POST", data: { ...approved.data, apply: true } });
+    toast(result.saved ? "会话已导入" : "库中已有相同或更新的会话");
+    showRoute("threads", result.id || "");
+  });
+}
+
+async function settings() {
+  const stats = await request("stats");
+  const file = h("input", "");
+  file.type = "file";
+  file.accept = ".json,application/json";
+  const mode = optionsList([["merge", "合并，保留现有记录"], ["strict", "完整恢复（建议用于新库）"]], "merge", "恢复方式");
+  const restore = button("恢复备份", async () => {
+    const chosen = file.files[0];
+    if (!chosen) { toast("请先选择备份文件"); return; }
+    if (!confirm("把此备份导入当前本机库？")) return;
+    const data = JSON.parse(await chosen.text());
+    const result = await api("restore?mode=" + encodeURIComponent(mode.value), { method: "POST", data });
+    await refreshSpaces();
+    toast("已恢复 " + result.entries + " 条记录，跳过 " + result.skipped_entries + " 条");
+    await render();
+  });
+  const download = button("导出备份", async () => {
+    const data = await api("export");
+    const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: "application/json" }));
+    const link = anchor("导出备份", url);
+    link.download = "memory-ledger-backup.json";
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  });
+  return h("div", "", heading("连接与备份", "管理本机连接、空间和数据迁移。"),
+    h("div", "stack",
+      h("section", "card", h("div", "panel-head", h("h2", "", "Agent 接入")), sourceRows(stats),
+        h("p", "prose", "在项目目录用独立扩展启动 Pi："), h("pre", "command", "pi -e ./connectors/pi.ts"),
+        h("p", "prose", "生成 Codex hooks，并按输出添加 MCP。运行后在 Codex 的 /hooks 里审核这些 hook。"),
+        h("pre", "command", "python3 -m ledger codex-hooks"),
+        h("p", "prose", "已有的 Pi 和 Codex JSONL 会话可以先预览，再用 --apply 导入。"),
+        h("pre", "command", "python3 -m ledger import-history pi --limit 20\npython3 -m ledger import-history codex --limit 20")),
+      h("section", "card", h("div", "panel-head", h("h2", "", "工作空间"), button("＋ 新空间", () => spaceEditor())),
+        ...spaces.map(item => h("div", "source-row", h("span", "", item.name + " · " + item.id),
+          button("编辑", () => spaceEditor(item), "ghost")))),
+      h("section", "card", h("div", "panel-head", h("h2", "", "导入与导出"), h("div", "actions", button("导入对话", transcriptEditor), download)),
+        field("选择 Memory Ledger JSON 备份", file), field("恢复方式", mode), restore),
+      h("section", "card", h("h2", "", "模型连接"),
+        h("p", "prose", "语义检索：" + (models.semantic ? "已配置" : "仅关键词") + " · 知识问答：" + (models.chat ? "已配置" : "待配置")),
+        h("p", "prose", "自动提炼：" + (models.auto_distill ? "已启用" : "关闭") + " · 自动知识分析：" + (models.auto_knowledge ? "已启用" : "关闭")),
+        h("p", "description", "配置聊天模型后，可用 LEDGER_AUTO_DISTILL=1 后台提炼对话，用 LEDGER_AUTO_KNOWLEDGE=1 分析实体关系和属性。"))));
+
+}
+
+async function graph() {
+  const [data, knowledge] = await Promise.all([request("graph"), request("knowledge")]);
+  const virtual = new Map(knowledge.entities.slice(0, 28).map(entity => [entity.key, {
+    id: "entity:" + entity.key, title: entity.name, collection: "entity",
+  }]));
+  const visible = new Set(data.nodes.map(node => node.id));
+  for (const entity of knowledge.entities.slice(0, 28)) {
+    const node = virtual.get(entity.key);
+    data.nodes.push(node);
+    for (const memory of entity.memories) {
+      if (visible.has(memory.id)) data.edges.push({ a: node.id, b: memory.id, relation: "提及" });
+    }
+  }
+  for (const edge of knowledge.relations) {
+    if (virtual.has(edge.subject_key) && virtual.has(edge.object_key)) {
+      data.edges.push({ a: virtual.get(edge.subject_key).id, b: virtual.get(edge.object_key).id, relation: edge.relation });
+    }
+  }
+  const canvas = h("canvas", "graph");
+  canvas.setAttribute("role", "img");
+  canvas.setAttribute("aria-label", "当前空间的知识图谱。图下方可用键盘打开记录。");
+  const choices = optionsList([["", "打开一条图谱记录"], ...data.nodes.map(node => [node.id, node.title])], "", "打开一条图谱记录");
+  choices.addEventListener("change", () => {
+    const item = data.nodes.find(node => node.id === choices.value);
+    if (item) openGraphNode(item);
+  });
+  const panel = h("section", "card graph-layout", h("div", "graph-legend", ...[...collections, "entity"].map(item => tag(labels[item], item))),
+    data.nodes.length ? canvas : empty("新增带来源或标签的记录后，关联会显示在这里。"), data.nodes.length ? choices : null);
+  if (data.nodes.length) requestAnimationFrame(() => { if (canvas.isConnected) paintGraph(canvas, data); });
+  const relationships = h("section", "card", h("h2", "", "实体关系"));
+  relationships.append(...(knowledge.relations.length ? knowledge.relations.map(edge => h("p", "relation",
+    h("span", "", `${edge.subject} → ${edge.relation} → ${edge.object}`), anchor("查看证据", itemHref({ id: edge.entry, collection: "memories" })))) :
+    [empty("在长期记忆中添加关系后，可从一个实体找到与它相连的记忆。") ]));
+  const conflicts = h("section", "card", h("h2", "", "记忆分歧"));
+  conflicts.append(...(knowledge.conflicts.length ? knowledge.conflicts.map(conflictPanel) : [empty("当前空间没有检测到分歧。") ]));
+  const topics = h("section", "card", h("h2", "", "可综合的专题"));
+  topics.append(...(knowledge.suggestions.length ? knowledge.suggestions.map(item => h("div", "source-row", h("strong", "", item.title),
+    button(`综合 ${item.sources.length} 条证据`, () => topicEditor(item)))) : [empty("同一实体拥有三条独立记忆后，会出现在这里。") ]));
+  return h("div", "", heading("知识图谱", data.nodes.length + " 个节点 · " + data.edges.length + " 条关联"), h("div", "stack", panel, relationships, conflicts, topics));
+}
+
+function openGraphNode(node) {
+  if (node.collection !== "entity") return showRoute("graph", node.id);
+  query = node.title;
+  searchInput.value = query;
+  showRoute("search");
+}
+
+function conflictPanel(pair) {
+  const statuses = [["open", "待核对"], ["newer_current", "采用较新记忆"], ["older_current", "保留较早记忆"],
+    ["separate_contexts", "分别适用于不同情况"]];
+  const resolution = optionsList(statuses, pair.resolution, "处理方式");
+  return h("article", "knowledge-item", h("strong", "", `${pair.entity} · ${pair.property}`),
+    pair.scope ? h("p", "record-meta", pair.scope) : null,
+    ...[["较早", pair.older], ["较新", pair.newer]].map(([label, part]) => h("p", "prose",
+      `${label}记录 · ${part.value} · `, anchor(part.title, itemHref(part)))),
+    h("div", "actions", resolution, button("保存判断", async () => {
+      await api("conflicts/" + pair.id, { method: "PATCH", data: { space, resolution: resolution.value } });
+      toast("已保存分歧判断");
+      await render(true);
+    })));
+}
+
+function paintGraph(canvas, data) {
+  graphObserver?.disconnect();
+  const palette = { memories: "#087468", threads: "#536dac", library: "#b8792d", topics: "#7759a2", entity: "#365c72" };
+  const points = new Map();
+  let focus = null;
+  let connected = new Set();
+  function draw() {
+    const width = canvas.clientWidth || 600;
+    const height = canvas.clientHeight || 410;
+    const ratio = window.devicePixelRatio || 1;
+    canvas.width = width * ratio;
+    canvas.height = height * ratio;
+    const ctx = canvas.getContext("2d");
+    ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
+    points.clear();
+    const columns = Math.max(2, Math.min(10, Math.floor(width / 70), Math.ceil(Math.sqrt(data.nodes.length * width / height))));
+    const countRows = Math.ceil(data.nodes.length / columns);
+    const fieldX = (width - 46) / Math.max(columns, 1);
+    const fieldY = (height - 32) / Math.max(countRows, 1);
+    for (const [index, node] of data.nodes.entries()) {
+      const col = index % columns;
+      const row = Math.floor(index / columns);
+      const radius = data.nodes.length > 35 ? 7 : 10;
+      const x = 23 + fieldX * (col + .5) + Math.sin(index * 17) * fieldX * .12;
+      const y = 16 + fieldY * (row + .5) + Math.sin(index * 23) * fieldY * .12;
+      points.set(node.id, { ...node, x, y, radius });
+    }
+    for (const edge of data.edges) {
+      const a = points.get(edge.a), b = points.get(edge.b);
+      if (!a || !b) continue;
+      const highlighted = !focus || focus === a.id || focus === b.id;
+      ctx.strokeStyle = highlighted ? "#9db0bf" : "#dfe7ed";
+      ctx.beginPath();
+      ctx.moveTo(a.x, a.y);
+      ctx.lineTo(b.x, b.y);
+      ctx.stroke();
+    }
+    for (const point of points.values()) {
+      ctx.fillStyle = !focus || point.id === focus || connected.has(point.id) ? palette[point.collection] : "#b7c3cf";
+      ctx.beginPath();
+      ctx.arc(point.x, point.y, point.radius, 0, 2 * Math.PI);
+      ctx.fill();
+      if (data.nodes.length < 18 || point.id === focus) {
+        ctx.fillStyle = "#243a4b";
+        ctx.textAlign = "center";
+        ctx.font = "12px system-ui";
+        ctx.fillText(point.title.slice(0, focus === point.id ? 28 : 12), point.x, point.y + 25, Math.min(fieldX, 150));
+      }
+    }
+  }
+  function pointAt(event) {
+    const rect = canvas.getBoundingClientRect();
+    return [...points.values()].find(node => Math.hypot(event.clientX - rect.left - node.x, event.clientY - rect.top - node.y) < node.radius + 6);
+  }
+  canvas.addEventListener("pointermove", event => {
+    const point = pointAt(event);
+    if ((point?.id || null) === focus) return;
+    focus = point?.id || null;
+    canvas.title = point?.title || "";
+    connected = new Set(data.edges.filter(edge => edge.a === focus || edge.b === focus)
+      .map(edge => edge.a === focus ? edge.b : edge.a));
+    draw();
+  });
+  canvas.addEventListener("pointerleave", () => { focus = null; draw(); });
+  canvas.addEventListener("click", event => { const point = pointAt(event); if (point) openGraphNode(point); });
+  graphObserver = new ResizeObserver(draw);
+  graphObserver.observe(canvas);
+  draw();
+}
+
+function linkEditor(item) {
+  const search = input("query", "", { placeholder: "输入关键词" });
+  const results = optionsList([["", "选择一条记录"]], "", "关联对象");
+  const relationship = input("relationship", "related", { required: true });
+  let version = 0;
+  search.addEventListener("input", async () => {
+    const index = ++version;
+    try {
+      const result = await request("search", { q: search.value, limit: 12 });
+      if (index !== version) return;
+      results.replaceChildren(new Option("选择一条记录", ""), ...result.items.filter(hit => hit.id !== item.id)
+        .map(hit => new Option(hit.title, hit.id)));
+    } catch (error) { document.querySelector("#form-error").textContent = error.message; }
+  });
+  openEditor("添加关联", [field("搜索当前空间", search), field("关联对象", results), field("关系", relationship)], async () => {
+    if (!results.value) throw new Error("请先选择一条记录");
+    await api("links", { method: "POST", data: { a: item.id, b: results.value, relation: relationship.value } });
+    await render(true);
+  });
+  search.dispatchEvent(new Event("input"));
+}
+
+async function showDetail(id, messageId = "") {
+  const run = ++detailGeneration;
+  if (!id) {
+    detail.hidden = true;
+    workspace.classList.remove("split");
+    return;
+  }
+  detail.hidden = false;
+  workspace.classList.add("split");
+  const close = button("×", () => showRoute(view), "ghost");
+  close.setAttribute("aria-label", "关闭详情");
+  detail.replaceChildren(h("div", "panel-head", h("h2", "", "加载详情"), close));
+  try {
+    const item = await api("entries/" + encodeURIComponent(id));
+    if (run !== detailGeneration) return;
+    if (item.space !== space) throw new Error("这条记录属于其他工作空间");
+    const details = h("div", "", h("div", "panel-head", h("h2", "", item.title), close),
+      h("div", "record-meta", tag(labels[item.kind] || labels[item.source] || item.source || labels[item.collection], item.collection),
+        timestamp(item.updated_at), ...item.tags.map(text => tag(text))));
+    const actions = h("div", "actions",
+      button("编辑", () => entryEditor(item)),
+      button("关联", () => linkEditor(item)));
+    if (item.collection === "memories") {
+      actions.append(button(item.pinned ? "取消置顶" : "置顶", async () => {
+        await api("entries/" + encodeURIComponent(id), { method: "PATCH", data: { pinned: !item.pinned } });
+        await render(true);
+      }));
+      actions.append(button("实体与关系", () => knowledgeEditor(item)));
+      if (models.chat) actions.append(button("分析知识", async () => {
+        await api("entries/" + encodeURIComponent(id) + "/analyze", { method: "POST", data: {} });
+        toast("分析已保存");
+        await knowledgeEditor(item);
+      }));
+    }
+    if (item.collection === "topics") actions.append(button("重新综合", () => topicEditor(item)));
+    if (item.collection === "threads") {
+      const source = { id: item.id, title: item.title };
+      actions.append(button("提炼记忆", () => entryEditor({ kind: "insight", title: item.title }, source)));
+      if (models.chat) actions.append(button("生成记忆草稿", async () => {
+        const draft = await api("distill/" + encodeURIComponent(item.id), { method: "POST", data: {} });
+        entryEditor({ kind: "insight", title: item.title, body: draft.body }, source);
+      }));
+    }
+    actions.append(button("删除", async () => {
+      if (!confirm("删除《" + item.title + "》？")) return;
+      await api("entries/" + encodeURIComponent(item.id), { method: "DELETE" });
+      showRoute(view);
+      toast("记录已删除");
+    }, "ghost danger"));
+    details.append(actions);
+    if (item.project) details.append(h("p", "record-meta clip", item.project));
+    if (item.origin) details.append(h("p", "record-meta",
+      anchor("查看来源", itemHref({ ...(item.origin_record || { collection: "threads", id: item.origin }),
+        message_id: item.origin_message })), item.origin_message ? " · 已指定原始消息" : ""));
+    if (item.messages) {
+      const list = h("div", "");
+      const pagination = h("div", "actions");
+      const selectPage = offset => {
+        detailOffset = offset;
+        const portion = item.messages.slice(offset, offset + 30);
+        list.replaceChildren(...portion.map(message => h("article", "message " + message.role + (message.id === messageId ? " cited" : ""),
+          h("header", "", h("strong", "", message.role === "user" ? "用户" : labels[item.source] || item.source),
+            timestamp(message.time),
+            button("提炼", () => entryEditor({ kind: "insight", title: item.title, body: message.text.slice(0, 400000) },
+              { id: item.id, title: item.title, messageId: message.id }), "ghost")),
+          h("p", "prose", message.text))));
+        pagination.replaceChildren(h("span", "record-meta", (offset + 1) + "–" + (offset + portion.length) + " / " + item.messages.length),
+          ...[offset > 0 ? button("上一页", () => selectPage(Math.max(0, offset - 30))) : null,
+            offset + 30 < item.messages.length ? button("下一页", () => selectPage(offset + 30)) : null].filter(Boolean));
+      };
+      const cited = messageId ? item.messages.findIndex(message => message.id === messageId) : -1;
+      selectPage(cited >= 0 ? Math.floor(cited / 30) * 30 :
+        Math.min(detailOffset, Math.floor(Math.max(0, item.messages.length - 1) / 30) * 30));
+      details.append(list, pagination);
+    } else if (item.collection === "topics") details.append(topicContent(item));
+    else details.append(h("p", "prose", item.body));
+    if (item.links.length) {
+      details.append(h("section", "subsection", h("h3", "", "已建立的关联"), ...item.links.map(link =>
+        h("div", "relation", anchor(link.title, itemHref(link)), tag(link.relation), button("移除", async () => {
+          await api("links", { method: "DELETE", data: { a: item.id, b: link.id } });
+          await render(true);
+        }, "ghost")))));
+    }
+    if (item.collection === "memories" || item.collection === "topics") {
+      const versionsSection = h("section", "subsection", h("h3", "", "版本记录"));
+      const versionsList = h("div", "");
+      versionsSection.append(button("查看版本", async () => {
+        const versions = await api("entries/" + encodeURIComponent(id) + "/versions");
+        versionsList.replaceChildren(...(versions.length ? versions.map(version => {
+          const panel = h("details", "subsection");
+          panel.append(h("summary", "", timestamp(version.change_time) + " · " + version.snapshot.title),
+            h("p", "prose", version.snapshot.body));
+          if (item.collection === "topics") {
+            const sources = version.snapshot.sources || [];
+            if (sources.length) panel.append(h("div", "actions", ...sources.map(source =>
+              anchor(`来源 [${source.position + 1}]`, itemHref({ id: source.memory, collection: "memories" }))),
+              button("恢复此版本及来源", async () => {
+                await api(`topics/${encodeURIComponent(item.id)}/versions/${version.revision}`, { method: "POST", data: { space } });
+                await render(true);
+              })));
+          } else {
+            panel.append(button("采用这个版本的内容", () => entryEditor({ ...item, title: version.snapshot.title,
+              body: version.snapshot.body, tags: version.snapshot.tags, kind: version.snapshot.kind })));
+          }
+          return panel;
+        }) : [empty("这条记忆还没有历史版本。")]));
+      }, "ghost"), versionsList);
+      details.append(versionsSection);
+    }
+    detail.replaceChildren(details);
+    if (messageId) detail.querySelector(".message.cited")?.scrollIntoView({ block: "nearest" });
+  } catch (error) {
+    if (run === detailGeneration) detail.replaceChildren(h("div", "panel-head", h("h2", "", error.message), close));
+  }
+}
+
+async function render(keepSelection = false) {
+  const run = ++generation;
+  const [next, id = "", messageId = ""] = location.hash.slice(1).split("/");
+  const normalized = labels[next] && ["overview", "search", "graph", "context", "ask", "settings", ...collections].includes(next) ? next : "overview";
+  if (normalized !== view) filter = "";
+  view = normalized;
+  const currentId = decodeURIComponent(id);
+  if (selected !== currentId) detailOffset = 0;
+  selected = currentId;
+  for (const link of document.querySelectorAll("[data-view]")) {
+    link.classList.toggle("active", link.dataset.view === view);
+    if (link.dataset.view === view) link.setAttribute("aria-current", "page");
+    else link.removeAttribute("aria-current");
+  }
+  if (!keepSelection) graphObserver?.disconnect();
+  if (!selected) showDetail("");
+  try {
+    const renderer = { overview, graph, context: contextPage, ask: askPage, settings }[view] || records;
+    const page = await renderer();
+    if (run !== generation) return;
+    content.replaceChildren(page);
+    if (selected) await showDetail(selected, decodeURIComponent(messageId));
+  } catch (error) {
+    if (run === generation) content.replaceChildren(heading("服务暂不可用"), empty(error.message, button("重试", () => render())));
+  }
+}
+
+document.querySelector("#edit-form").addEventListener("submit", async event => {
+  event.preventDefault();
+  const submit = event.submitter || event.currentTarget.querySelector("button[type=submit]");
+  const error = document.querySelector("#form-error");
+  error.textContent = "";
+  submit.disabled = true;
+  try {
+    await editorSave();
+    editor.close();
+  } catch (failure) { error.textContent = failure.message; }
+  finally { submit.disabled = false; }
+});
+for (const close of editor.querySelectorAll(".close")) close.addEventListener("click", () => editor.close());
+document.querySelector("#create").addEventListener("click", () => entryEditor());
+document.querySelector("#search-form").addEventListener("submit", event => {
+  event.preventDefault();
+  query = searchInput.value.trim();
+  showRoute("search");
+});
+spacePicker.addEventListener("change", () => {
+  selectSpace(spacePicker.value);
+  showRoute(view);
+});
+window.addEventListener("hashchange", () => render());
+window.addEventListener("keydown", event => {
+  if (editor.open || /INPUT|TEXTAREA|SELECT/.test(event.target.tagName)) return;
+  if (event.key === "/") { event.preventDefault(); searchInput.focus(); }
+  if (event.key === "Escape" && selected) showRoute(view);
+});
+
+try {
+  const [health] = await Promise.all([api("health"), refreshSpaces()]);
+  models = { ...health.models, auto_distill: health.auto_distill, auto_knowledge: health.auto_knowledge };
+  document.querySelector("#server-status").textContent = "记忆服务在线";
+  document.querySelector("#indicator").classList.add("ok");
+  await render();
+} catch (error) {
+  document.querySelector("#server-status").textContent = "服务未连接";
+  document.querySelector("#indicator").classList.add("fail");
+  content.replaceChildren(heading("无法连接本机服务"), empty(error.message, button("重试", () => location.reload())));
+}

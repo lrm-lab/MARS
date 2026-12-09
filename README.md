@@ -1,1 +1,135 @@
 # coforge-unified-agent-memory
+
+## Memory Ledger
+
+一个使用 SQLite 的本地 Agent 记忆库。让 Pi、Codex 和浏览器访问同一个工作空间，保存可回查的对话和来源明确的长期记忆。
+
+## 运行
+
+需要 Python 3.10 或更新版本，并且 Python 自带的 SQLite 支持 FTS5 与 trigram 分词。网页使用原生 HTML、CSS 和 JavaScript，服务不需要安装 Python 或前端依赖。
+
+```bash
+git clone https://github.com/lrm-lab/coforge-unified-agent-memory.git
+cd coforge-unified-agent-memory
+python3 -m ledger.server
+```
+
+默认监听本机，浏览器打开 [Memory Ledger](http://127.0.0.1:14243/)。内网部署时，用 `--host` 传入服务器自己的 IPv4 地址，其他设备从该地址访问 14243 端口。内网访问默认使用用户名 `ledger` 和数据目录中的 `web-access-token` 登录。使用 `--no-browser-login` 时，能够连到该服务的设备可以直接读写网页里的记忆。
+
+数据库和凭证默认保存在 `~/.local/share/memory-ledger/`。连接器使用单独的 `access-token`，并从数据目录的 `endpoint` 文件发现服务地址。独立测试可用 `--data` 更换服务数据目录，连接器使用对应的 `LEDGER_DATA`。
+
+## 接入 Agents
+
+### Pi
+
+将路径交给 Pi 的扩展加载器。下列命令只运行 Memory Ledger 扩展，适合第一次验证。
+
+```bash
+pi --no-extensions -e "$PWD/connectors/pi.ts"
+```
+
+要与已有的 Pi 扩展一起加载，去掉 `--no-extensions`。长期使用可以把扩展文件链接到当前 Pi 的扩展目录。沿用两套带自动保存的插件时，两边会各自保存对话。
+
+打开新 Pi 会话时读取启动简报、置顶记忆和当前项目的近期决策。回合结束时同步当前分支里用户和助手的文字，也会在切换、压缩或关闭前补同步。连续回合使用服务端确认过的增量，检查点冲突时重试完整快照。Pi 提供 `ledger_search`、`ledger_read`、`ledger_remember`、`ledger_working_memory` 和 `ledger_synthesize` 工具。
+
+### Codex
+
+在这个目录执行安装器。它向目标 Codex 配置目录的 `hooks.json` 合并本项目的四个 hook，并打印注册 MCP 的命令。
+
+```bash
+python3 -m ledger codex-hooks
+codex mcp add memory-ledger -- python3 "$PWD/connectors/codex_mcp.py"
+```
+
+使用 `python3 -m ledger codex-hooks --home /path/to/codex-home` 可以生成隔离配置。重启 Codex，在 `/hooks` 审核 Memory Ledger 的命令。记忆库运行时，`SessionStart` 注入简报，`UserPromptSubmit` 根据续接语句提示去查历史，`Stop` 和 `SessionEnd` 更新同一个会话记录。MCP 和 Pi 使用相同的工具名：`ledger_search`、`ledger_read`、`ledger_remember`、`ledger_working_memory` 和 `ledger_synthesize`。原先的 MCP 短名仍可调用。
+
+Codex 的 `[mcp_servers.memory-ledger]` 支持 `default_tools_approval_mode = "writes"`，允许搜索和读取直通，并保留对显式写记忆工具的审核。Hooks 有独立的信任设置。配置项见 [Codex 配置参考](https://learn.chatgpt.com/docs/config-file/config-reference)。
+
+Codex 内置 Memories 由 Codex 自己配置。若切换工作空间，启动客户端时设置 `LEDGER_SPACE` 为网页显示的 Space ID。临时隐私会话可以在启动客户端时设置 `LEDGER_CAPTURE=0` 来停用本项目的自动采集。
+
+### 已有会话
+
+命令行默认只预览最近的会话，添加 `--apply` 才写库。可传一个或多个 JSONL 路径，`--limit 0` 表示处理选定范围内的全部文件。
+
+```bash
+python3 -m ledger import-history pi --limit 20
+python3 -m ledger import-history codex --limit 20 --apply
+```
+
+网页的「连接与备份」也接受一个 Pi 或 Codex JSONL 文件，先预览再导入。会话以来源和原生会话 ID 去重。命令行导入与实时采集共用一套索引。删除会话后，该会话的标记会阻止运行中的连接器重新导入。不同编辑器的会话格式由各自适配器解析。
+
+## 日常使用
+
+- 「对话记录」按来源筛选，打开后可以翻页读原文，或从整条会话、某条消息提炼出长期记忆。
+- 「长期记忆」支持分类、标签、置顶、编辑和恢复历史内容。记忆可附实体、别名、实体关系和属性值。来源关系、手工关联和实体边都可在「知识图谱」中查看。
+- 「专题」从至少三条独立记忆综合出带编号引用的长期参考。点击编号可打开记忆，再回查原会话。来源内容或分歧判断变化时，专题会标记相关来源待更新，重新综合会保留历史版本。
+- 「资料库」支持手写内容与 Markdown、文本、CSV、JSON 等文本资料。顶部搜索覆盖当前 Space 的记忆、对话原文和资料。
+- 「启动简报」按 Space 管理。连接器在启动时读取简报、置顶记忆，以及当前项目最近的决策、偏好、流程和对话标题。项目按采集时的工作目录匹配。
+- 「连接与备份」可以导出 JSON、合并到现有库或恢复到新库。导出包含 Space、会话、消息、记忆版本、资料、关联和删除标记。凭证和可重建的检索索引由服务单独管理。
+
+### 语义检索和知识问答
+
+默认使用 SQLite 关键词索引。完整关键词匹配为空时，搜索会尝试匹配独立词和中文片段。若要开启语义检索、带来源的问答或网页中的提炼草稿，可以为服务进程配一个兼容 OpenAI JSON 接口的推理端点。只配置嵌入模型即可使用语义检索，只配置对话模型也可以基于关键词结果问答。可以选择本地推理服务，也可以显式选择自己的远程服务。
+
+```bash
+export LEDGER_AI_URL=http://127.0.0.1:11434/v1
+export LEDGER_EMBED_MODEL=你的嵌入模型名
+export LEDGER_CHAT_MODEL=你的对话模型名
+python3 -m ledger.server
+```
+
+需要鉴权的接口从服务进程读取 `LEDGER_AI_KEY`。语义索引在后台对文本分段，覆盖完整消息和资料正文，更新时复用已有片段的向量。Pi 和 Codex 的 `ledger_search` 会合并语义与关键词结果，可以用 `source` 或 `collection` 缩小范围。命中对话片段时，可将结果中的 `id`、`message_id` 和 `text_offset` 传给 `ledger_read`，也可以在网页打开对应消息。配置远程模型时，用于索引、问答或提炼的文本会发送到该端点。
+
+模型名包含 `Qwen3-Embedding` 时，查询会带上该模型建议的检索指令格式。可以用 `LEDGER_EMBED_QUERY_PREFIX` 为兼容端点指定自己的查询前缀，或用空字符串关闭前缀。正文索引保持原文分段。格式见 [Qwen3 Embedding 示例](https://github.com/QwenLM/Qwen3-Embedding/blob/main/README.md)。
+
+### 自动提炼长期记忆
+
+配置 `LEDGER_CHAT_MODEL` 后，在服务进程设置 `LEDGER_AUTO_DISTILL=1` 并重启。后台会扫描已采集或导入的对话，为有原文证据的决策、偏好、事实、流程和经验生成独立记忆。每条记忆链接到支持它的消息。服务会核对模型提供的引文，保存成功的记忆和进度一起提交。服务重启后，会从已处理的位置继续，模型故障时会重试。启用时，已有库也会进入处理范围。
+
+首次试用可使用独立 `LEDGER_DATA`，用 Pi 保存一条实际决定，再用同一 Space 的 Codex 搜索并打开来源消息，或反过来验证。后台提炼要求模型响应，关键词搜索和手动保存可离线工作。
+
+### 实体关系、分歧和专题
+
+在任一长期记忆里打开「实体与关系」，可登记实体别名、关系和有范围的属性。正文也支持可直接识别的格式，例如 `Redis | TTL = 10 分钟` 和 `订单服务 -> 使用 -> Redis`。常见的中英文单句属性表述也可参与比对。实体或别名命中后，检索会沿着一跳关系找到相关记忆和专题，并展示命中路径。
+
+「知识图谱」会列出同一 Space 和适用范围内对同一实体属性给出不同值的证据。可以确认较新或较早的记录、标记适用于不同情况，也可以留待核对。两个来源都可以回查。标签能形成实体，三个独立来源共享同一实体时会建议综合专题。也可以在「专题」手选来源，或让 Agent 调用 `ledger_synthesize`。
+
+配置 `LEDGER_CHAT_MODEL` 后，可以在记忆详情点击「分析知识」，也可设置 `LEDGER_AUTO_KNOWLEDGE=1` 让后台分析记忆并核对原文引文。配置聊天模型时，专题正文由模型综合并校验引用编号。没有模型时，专题依据已提取的属性、关系和分歧生成可回查的结构化内容。
+
+## 接入更多工具
+
+Pi 和 Codex 走同一个采集 API。以后给 Raft、Multica、CoForge 或其他工具写适配器时，只需把宿主会话转换成下面的格式。宿主对话格式或 hook 变化的处理集中在 `ledger/adapters.py` 和 `connectors/`。
+
+向 `POST /api/capture` 发送 JSON。连接器从自己的数据目录读取 `access-token` 文件，放在 `Authorization: Bearer …` 请求头。完整快照的 `revision` 要单调递增。没有原生自增版本时可用会话文件的微秒级修改时间。重试时沿用相同消息 ID。连续追加可发送新增消息，并把上次确认的 `revision`、`count`、`checkpoint` 分别作为 `base_revision`、`base_count`、`base_checkpoint`。服务返回 `checkpoint mismatch` 时重试完整快照。新增来源使用不同的 `source` 标识。可向 `POST /api/connectors/{source}` 发送空对象记录连接状态。
+
+```json
+{
+  "source": "another-agent",
+  "native_id": "native-thread-123",
+  "space": "default",
+  "project": "/home/me/project",
+  "revision": 1,
+  "messages": [
+    {"id": "u1", "role": "user", "text": "保存什么？", "time": ""},
+    {"id": "a1", "role": "assistant", "text": "保存持久的项目决策。", "time": ""}
+  ]
+}
+```
+
+搜索用 `GET /api/search?space=default&q=数据库`，读原文用 `GET /api/entries/{id}`，获取启动简报用 `GET /api/context?space=default`，写长期记忆用 `POST /api/entries`。同机器连入的任何支持 stdio MCP 的客户端也可以直接运行 `python3 connectors/codex_mcp.py`，MCP 工具与 Codex 共用。
+
+首版提供本地单用户核心流程。移动客户端、托管云、团队权限、第三方原生连接器和专用二进制文档解析属于后续工作。
+
+## 验证
+
+```bash
+python3 -m compileall -q ledger connectors tests
+python3 tests/storage_smoke.py
+python3 tests/knowledge_smoke.py
+python3 tests/connectors_smoke.py
+node --check web/app.js
+```
+
+连接器测试在临时目录使用真实 Pi 和 Codex CLI，双向验证启动上下文、自动提炼、检索与读取来源。推理使用确定性的本机测试端点。浏览器端测试由 `tests/web_smoke.mjs` 执行，需要 Playwright 和 Chromium。可以用 `LEDGER_PLAYWRIGHT` 指定 Playwright 安装目录，用 `LEDGER_CHROMIUM` 指定 Chromium 可执行文件，用 `LEDGER_TEST_HOST` 验证内网监听和浏览器登录。
+
+接口行为参考 [Pi 扩展文档](https://docs.pi.dev/latest/extensions) 和 [Codex Hook 文档](https://learn.chatgpt.com/docs/hooks)。

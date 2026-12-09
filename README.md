@@ -145,6 +145,7 @@ Pi 和 Codex 走同一个采集 API。以后给 Raft、Multica、CoForge 或其�
 python3 -m compileall -q ledger connectors tests
 python3 tests/storage_smoke.py
 python3 tests/knowledge_smoke.py
+python3 tests/background_smoke.py
 python3 tests/connectors_smoke.py
 node --check web/app.js
 ```

@@ -21,8 +21,10 @@ def discover(items, names, mentions, relations, claims, evolution):
         if len(key) < 2:
             continue
         for identifier in identifiers:
-            for scope in scopes.get((key, identifier), {""}):
-                candidates[(key, items[identifier]["project"], scope)].add(identifier)
+            project = items[identifier]["project"]
+            candidates[(key, project, "")].add(identifier)
+            for scope in scopes.get((key, identifier), ()):
+                candidates[(key, project, scope)].add(identifier)
     # Follow grounded relations within a project and scope. Two common tags
     # alone do not establish an edge between entities.
     for edge in relations:
@@ -47,8 +49,9 @@ def discover(items, names, mentions, relations, claims, evolution):
         cluster = hashlib.sha256(json.dumps([key, project, scope]).encode()).hexdigest()
         title = names[key] + (f" · {scope}" if scope else "")
         output.append({"cluster": cluster, "title": title[:240], "sources": sources,
+                       "scope": scope,
                        "origins": {items[source]["origin"] or source for source in sources}})
-    return sorted(output, key=lambda candidate: (-len(candidate["sources"]), candidate["cluster"]))
+    return sorted(output, key=lambda candidate: (-len(candidate["sources"]), bool(candidate["scope"]), candidate["cluster"]))
 
 
 def project_summaries(items, claims, conflicts):

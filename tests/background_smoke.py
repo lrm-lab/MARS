@@ -57,7 +57,9 @@ def main():
         add(store, "2", "codex", "Pager", "Aster Relay -> alerts -> Watch Team")
         run(ai)
         assert store.search(collection="topics")["items"] == []
-        add(store, "3", "pi", "Traffic", "Aster Relay | traffic cap = 9")
+        scoped = add(store, "3", "pi", "Traffic", "Aster Relay | traffic cap = 9")
+        ai.knowledge.save_profile(scoped["id"], {"claims": [{"entity": "Aster Relay", "property": "traffic cap",
+            "value": "9", "scope": "weekends", "quote": "Aster Relay | traffic cap = 9"}]})
         run(ai)
         topic, = store.search(collection="topics")["items"]
         topic_id = topic["id"]

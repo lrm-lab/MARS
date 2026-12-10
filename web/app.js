@@ -217,6 +217,12 @@ async function records() {
       await loadPage(0);
     });
     controls.append(type);
+    const history = optionsList([["0", "现行记忆"], ["1", "包含历史记忆"]], "0", "检索历史");
+    history.addEventListener("change", async () => {
+      params.include_history = history.value;
+      await loadPage(0);
+    });
+    controls.append(history);
     if (models.semantic) {
       const mode = optionsList([["hybrid", "关键词、实体与语义"], ["", "关键词与实体"]], params.mode, "检索模式");
       mode.addEventListener("change", async () => {
@@ -390,7 +396,7 @@ async function topicEditor(options = {}) {
   let version = 0;
   async function listSources() {
     const run = ++version;
-    const response = await request("search", { collection: "memories", q: filterInput.value.trim(), limit: 45 });
+    const response = await request("search", { collection: "memories", q: filterInput.value.trim(), limit: 45, include_history: 1 });
     if (run !== version) return;
     for (const item of response.items) shown.set(item.id, item);
     const selected = [...checked].map(id => shown.get(id)).filter(Boolean);

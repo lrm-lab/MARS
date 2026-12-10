@@ -18,8 +18,8 @@ KNOWLEDGE = {"type": "object", "properties": {
     )
 }, "additionalProperties": False}
 TOOLS = {
-    "ledger_search": ("Search memories, threads and library notes. Hits can include a source message_id and text_offset.",
-                      {"query": TEXT, "collection": TEXT, "source": TEXT}, ["query"]),
+    "ledger_search": ("Search memories, threads and library notes. Hits can include message_id and text_offset. Set include_history to find superseded evidence.",
+                      {"query": TEXT, "collection": TEXT, "source": TEXT, "include_history": {"type": "boolean"}}, ["query"]),
     "ledger_read": ("Read a memory, library note, or exact conversation passage. Pass message_id and text_offset from a search hit.",
                     {"id": TEXT, "offset": {"type": "integer", "minimum": 0}, "message_id": TEXT,
                      "text_offset": {"type": "integer", "minimum": 0}}, ["id"]),
@@ -54,7 +54,7 @@ def run_tool(name, args):
     if name == "ledger_search":
         return call("search?" + urlencode({"q": args["query"], "space": SPACE, "limit": 12,
                                            "collection": args.get("collection", ""), "source": args.get("source", ""),
-                                           "mode": "hybrid"}), timeout=14)
+                                           "mode": "hybrid", "include_history": "1" if args.get("include_history") else "0"}), timeout=14)
     if name == "ledger_working_memory":
         return call("context?" + urlencode({"space": SPACE, "project": args.get("project", "")}))
     if name == "ledger_remember":

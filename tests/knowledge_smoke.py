@@ -122,6 +122,21 @@ def main():
         else:
             raise AssertionError("An incomplete topic was accepted")
         check(len(store.search("work", "topics")["items"]) == 2, "Failed synthesis changed saved topics")
+
+        mixed = remember("RelayA still uses 45 seconds", "RelayA | debounce = 45 seconds\nRelayB | debounce = 20 seconds")
+        corroboration = remember("Earlier RelayA corroboration", "RelayA | debounce = 45 秒")
+        revised = remember("Revised RelayA", "RelayA | debounce = 75 seconds")
+        conflict = next(pair for pair in ai.knowledge.overview("work")["conflicts"]
+                        if pair["older"]["id"] == mixed["id"] and pair["newer"]["id"] == revised["id"])
+        ai.knowledge.review("work", conflict["id"], "newer_current")
+        recall = ai.search("work", "memories", "RelayB", "", 10, 0, "keyword")["items"]
+        retained = next(hit for hit in recall if hit["id"] == mixed["id"])
+        assert "20 seconds" in retained["excerpt"] and "45 seconds" not in retained["title"] + retained["excerpt"]
+        assert corroboration["id"] not in {hit["id"] for hit in ai.search("work", "memories", "RelayA", "", 10, 0, "")["items"]}
+        later = remember("Reopened RelayA setting", "RelayA | debounce = 45 sec")
+        hits = ai.search("work", "memories", "RelayA", "", 10, 0, "")["items"]
+        assert any(hit["id"] == later["id"] and any(pair["resolution"] == "open" for pair in hit["conflicts"])
+                   for hit in hits)
     print("Knowledge passed: alias and relation recall, conflict scope and review, source-backed topics, stale citations, backups, model validation")
 
 

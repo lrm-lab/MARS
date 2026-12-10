@@ -14,8 +14,8 @@ from collections import Counter, defaultdict
 from datetime import datetime, timezone
 from itertools import islice
 
-from .background import Background
-from .knowledge import Knowledge, direct_profile, normalize
+from .background import Background, project_summaries
+from .knowledge import Knowledge, direct_profile, normalize, recall_request, superseded_claims
 from .store import KINDS, string, tags
 
 
@@ -23,12 +23,6 @@ class ModelError(ValueError):
     pass
 
 
-RECALL_REQUEST = re.compile(
-    r"(?i)不含新事实|只读.{0,20}回查|(?:只|仅).{0,20}(?:依据|根据|使用).{0,20}(?:项目简报|启动简报|共享记忆|已有记忆)"
-    r"|(?:查询|检索|回顾|复述|找出).{0,30}(?:共享记忆|项目简报|启动简报)"
-    r"|\b(?:according to|from|using) (?:the )?(?:project briefing|startup briefing|working memory|shared memory|"
-    r"stored memories|memory ledger)\b|\bwhat did we (?:previously )?(?:decide|record|remember)\b"
-)
 RECALL_RESPONSE = re.compile(
     r"(?i)\bledger_(?:read|search|working_memory)\b|(?:根据|读取|查询|检索|复述|已通过).{0,65}"
     r"(?:memory ledger|共享记忆)|来源会话.{0,70}[0-9a-f]{8}\b"
@@ -278,7 +272,7 @@ class Intelligence:
         recall_messages, recall_requested = set(), False
         for message in entry.get("messages", ()):
             if message["role"] == "user":
-                recall_requested = bool(RECALL_REQUEST.search(message["text"]))
+                recall_requested = recall_request(message["text"])
             if recall_requested:
                 recall_messages.add(message["id"])
         evidence = [{"number": n, "role": part["role"], "text": part["excerpt"],
@@ -337,26 +331,48 @@ class Intelligence:
         except (ValueError, TypeError, KeyError) as error:
             raise ModelError("Distillation returned invalid memory candidates") from error
 
-    def search(self, space, collection, query, source, limit, offset, mode):
+    def context(self, space, project="", query=""):
+        echoes, recall_threads = self.knowledge.recall_echoes(space)
+        items, _, _, _, _, claims = self.knowledge.read(space, active_only=True, exclude=echoes)
+        conflicts = self.knowledge.conflicts(space, items, claims)
+        superseded = superseded_claims(items, claims, conflicts)
+        exclude = self.knowledge.recall_exclusions(space, items, conflicts, superseded, echoes, recall_threads)
+        result = self.store.context(space, project, query, exclude=exclude)
+        if result["space_summary"] or self.auto_crystal:
+            summaries = project_summaries(items, claims, conflicts)
+            result["project_summary"] = summaries.get(project, [])
+            space_summary = [{**item, "project": path} for path, entries in summaries.items() for item in entries]
+            result["space_summary"] = sorted(space_summary, key=lambda item: item["updated_at"], reverse=True)[:6]
+            result["projects"] = sorted(path for path in summaries if path)[:40]
+        conflicts = [pair for pair in conflicts if pair["resolution"] == "open"
+                     and not any(pair[side]["id"] in superseded for side in ("older", "newer"))]
+        for memory in result["recent_memories"] + result["pinned"]:
+            flags = [pair for pair in conflicts if memory["id"] in (pair["older"]["id"], pair["newer"]["id"])][:3]
+            if flags:
+                memory["conflicts"] = flags
+        return result
+
+    def search(self, space, collection, query, source, limit, offset, mode, *, include_history=False):
         if not query:
             return self.keyword_search(space, collection, query, source, limit, offset)
         query = string(query, "search", 400)
         limit, offset = min(200, max(1, int(limit))), max(0, int(offset))
-        graph, conflicts, evolution = self.knowledge.search(space, collection, query, source)
+        graph, conflicts, evolution, excluded = self.knowledge.search(
+            space, collection, query, source, include_history=include_history)
         ranked = []
         semantic_unavailable = False
         if mode == "hybrid" and self.model.configured()["semantic"]:
             try:
                 vector, = self.model.embed([getattr(self.model, "query_prefix", "") + query])
                 with self.store.connect() as db:
-                    ranked = self.semantic_matches(db, vector, space, collection, source)
+                    ranked = self.semantic_matches(db, vector, space, collection, source, exclude=excluded)
             except ModelError:
                 semantic_unavailable = True
         if not ranked and not graph:
-            result = self.keyword_search(space, collection, query, source, limit, offset)
+            result = self.keyword_search(space, collection, query, source, limit, offset, exclude=excluded)
             self.attach_knowledge(result["items"], conflicts, evolution)
             return {**result, **({"semantic_unavailable": True} if semantic_unavailable else {})}
-        matches = self.keyword_search(space, collection, query, source, 200, 0, evidence=False)
+        matches = self.keyword_search(space, collection, query, source, 200, 0, evidence=False, exclude=excluded)
         combined = {}
         keyword_weight = .65 if matches["relaxed"] else 1.3
         for group, weight in (([item for _, item in ranked[:200]], 1), (matches["items"], keyword_weight), (graph, .75)):
@@ -474,7 +490,10 @@ class Intelligence:
         if (len({item["origin"] or item["id"] for item in sources}) != len(sources) or len(sources) < 3
                 or len({normalize(item["body"]) for item in sources}) != len(sources)):
             raise ValueError("Choose at least three independent memories from distinct conversations or notes")
-        items, _, _, _, relations, claims = self.knowledge.read(space)
+        echoes, _ = self.knowledge.recall_echoes(space)
+        if echoes.intersection(source_ids):
+            raise ValueError("Choose original evidence for the topic; recall-only recaps are available in history")
+        items, _, _, _, relations, claims = self.knowledge.read(space, exclude=echoes)
         with self.store.connect() as db:
             for item in sources:
                 profile = db.execute("SELECT metadata FROM knowledge_profiles WHERE entry=? AND stamp=?",
@@ -531,15 +550,16 @@ class Intelligence:
         parts.append("### 来源摘录\n" + "\n".join(f"[{row['number']}] {row['title']}\n{row['body'][:460]}" for row in evidence))
         return "\n\n".join(parts)
 
-    def semantic_matches(self, db, vector, space, collection, source):
+    def semantic_matches(self, db, vector, space, collection, source, *, exclude=()):
         ranked = []
         for row in db.execute("""SELECT e.*, c.vectors, r.state AS topic_state FROM embedding_cache c
             JOIN entries e ON c.entry=e.id AND c.stamp=e.updated_at
             LEFT JOIN topic_reviews r ON r.topic=e.id
             WHERE c.model=? AND e.space=? AND (?='' OR e.collection=?) AND (?='' OR e.source=?)
             AND NOT EXISTS (SELECT 1 FROM topic_reviews r WHERE r.topic=e.id AND r.state='dismissed')
-            AND NOT EXISTS (SELECT 1 FROM consolidated_memories d WHERE d.duplicate=e.id)""",
-            (self.model.index_key, space, collection, collection, source, source)):
+            AND NOT EXISTS (SELECT 1 FROM consolidated_memories d WHERE d.duplicate=e.id)
+            AND e.id NOT IN (SELECT value FROM json_each(?))""",
+            (self.model.index_key, space, collection, collection, source, source, json.dumps(sorted(exclude)))):
             best, score = None, .25
             for passage in json.loads(row["vectors"])["passages"]:
                 candidate = passage.pop("vector")
@@ -557,11 +577,12 @@ class Intelligence:
         ranked.sort(key=lambda pair: (-pair[0], pair[1]["id"]))
         return ranked
 
-    def keyword_search(self, space, collection, query, source, limit, offset, evidence=True):
-        result = self.store.search(space, collection, query, source, limit, offset)
+    def keyword_search(self, space, collection, query, source, limit, offset, evidence=True, *, exclude=()):
+        result = self.store.search(space, collection, query, source, limit, offset, exclude=exclude)
         relaxed = False
-        if query and not result["items"] and (not int(offset) or not self.store.search(space, collection, query, source, 1)["items"]):
-            result = self.store.search(space, collection, query, source, limit, offset, relaxed=True)
+        if query and not result["items"] and (not int(offset) or
+                not self.store.search(space, collection, query, source, 1, exclude=exclude)["items"]):
+            result = self.store.search(space, collection, query, source, limit, offset, relaxed=True, exclude=exclude)
             relaxed = True
         if query and evidence:
             self.store.keyword_evidence(result["items"], query, relaxed)
@@ -572,7 +593,7 @@ class Intelligence:
         hits = self.search(space, "", question[:400], "", 8, 0, "hybrid")["items"]
         if not hits:
             return {"answer": "", "sources": []}
-        conflicts = {pair["id"]: pair for hit in hits for pair in hit.get("conflicts", [])}
+        conflicts = {pair["id"]: pair for hit in hits for pair in hit.get("conflicts", []) if pair["resolution"] == "open"}
         known = {hit["id"] for hit in hits}
         for pair in list(conflicts.values())[:4]:
             for side in ("older", "newer"):

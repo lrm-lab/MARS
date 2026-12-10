@@ -149,6 +149,9 @@ try {
   await search.press("Enter");
   await page.getByRole("link", { name: /^缓存配置参考/ }).waitFor();
   await page.getByRole("link", { name: /^缓存上线核对/ }).waitFor();
+  assert.equal(await page.getByRole("link", { name: /^缓存旧决策/ }).count(), 0);
+  await page.getByLabel("检索历史").selectOption("1");
+  await page.getByRole("link", { name: /^缓存旧决策/ }).waitFor();
   const fresh = await browser.newPage({ httpCredentials });
   await fresh.goto(url + "/#overview");
   await fresh.getByRole("heading", { name: "其他有记录的工作空间" }).waitFor();

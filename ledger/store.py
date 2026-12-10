@@ -399,7 +399,7 @@ class Store:
                 WHERE a=? OR b=? ORDER BY entries.title""", (entry_id, entry_id, entry_id)))
             return item
 
-    def search(self, space="default", collection="", query="", source="", limit=50, offset=0, relaxed=False):
+    def search(self, space="default", collection="", query="", source="", limit=50, offset=0, relaxed=False, *, exclude=()):
         if collection and collection not in COLLECTIONS:
             raise ValueError("Unknown collection")
         query = string(query, "search", 400)
@@ -413,6 +413,9 @@ class Store:
         if source:
             where.append("e.source=?")
             args.append(source)
+        if exclude:
+            where.append("e.id NOT IN (SELECT value FROM json_each(?))")
+            args.append(json.dumps(sorted(exclude)))
         if query:
             where.append("NOT EXISTS (SELECT 1 FROM topic_reviews r WHERE r.topic=e.id AND r.state='dismissed')")
             where.append("NOT EXISTS (SELECT 1 FROM consolidated_memories d WHERE d.duplicate=e.id)")
@@ -623,27 +626,31 @@ class Store:
                 links.setdefault((a,b), {"a": a, "b": b, "relation": label})
         return {"nodes": nodes, "edges": list(links.values())}
 
-    def context(self, space, project="", query=""):
+    def context(self, space, project="", query="", *, exclude=()):
+        excluded = json.dumps(sorted(exclude))
         with self.connect() as db:
             self.need_space(db, space)
             brief = db.execute("SELECT briefing FROM spaces WHERE id=?", (space,)).fetchone()[0]
             pinned = rows(db.execute("""SELECT id,title,body FROM entries WHERE space=?
                 AND collection='memories' AND pinned=1 AND NOT EXISTS
-                (SELECT 1 FROM consolidated_memories d WHERE d.duplicate=entries.id) ORDER BY updated_at DESC LIMIT 5""", (space,)))
+                (SELECT 1 FROM consolidated_memories d WHERE d.duplicate=entries.id)
+                AND id NOT IN (SELECT value FROM json_each(?)) ORDER BY updated_at DESC LIMIT 5""", (space, excluded)))
             threads = rows(db.execute("""SELECT id,title,source FROM entries WHERE space=? AND collection='threads'
-                AND (?='' OR project=?) ORDER BY updated_at DESC LIMIT 4""", (space, project, project)))
+                AND (?='' OR project=?) AND id NOT IN (SELECT value FROM json_each(?))
+                ORDER BY updated_at DESC LIMIT 4""", (space, project, project, excluded)))
             recent = rows(db.execute("""SELECT m.id,m.title,m.body,m.kind,m.origin,m.origin_message FROM entries m
                 JOIN entries t ON t.id=m.origin WHERE m.space=? AND m.collection='memories' AND m.pinned=0
                 AND t.collection='threads' AND t.project=? AND m.kind IN ('decision','procedure','preference')
                 AND NOT EXISTS (SELECT 1 FROM consolidated_memories d WHERE d.duplicate=m.id)
-                ORDER BY m.updated_at DESC LIMIT 4""", (space, project))) if project else []
+                AND m.id NOT IN (SELECT value FROM json_each(?))
+                ORDER BY m.updated_at DESC LIMIT 4""", (space, project, excluded))) if project else []
             summary = db.execute("SELECT summary FROM project_briefs WHERE space=? AND project=?", (space, project)).fetchone()
             projects = rows(db.execute("SELECT project,summary FROM project_briefs WHERE space=? ORDER BY project LIMIT 40", (space,)))
         space_summary = []
         for row in projects:
             space_summary.extend({**item, "project": row["project"]} for item in json.loads(row["summary"]))
         space_summary.sort(key=lambda item: item.get("updated_at", ""), reverse=True)
-        matches = self.search(space, query=query, limit=5)["items"] if query else []
+        matches = self.search(space, query=query, limit=5, exclude=exclude)["items"] if query else []
         return {"space": space, "project": project, "briefing": brief, "pinned": pinned, "recent_threads": threads,
                 "recent_memories": recent, "project_summary": json.loads(summary[0]) if summary else [],
                 "space_summary": space_summary[:6], "projects": [row["project"] for row in projects if row["project"]],

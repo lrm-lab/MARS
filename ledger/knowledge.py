@@ -8,6 +8,26 @@ from decimal import Decimal
 from itertools import combinations, product
 
 
+RECALL_REQUEST = re.compile(
+    r"(?i)不含新事实|只读.{0,20}回查|(?:只|仅).{0,20}(?:依据|根据|使用).{0,20}(?:项目简报|启动简报|共享记忆|已有记忆)"
+    r"|(?:查询|检索|回顾|复述|找出).{0,30}(?:共享记忆|项目简报|启动简报)"
+    r"|\b(?:according to|from|using) (?:the )?(?:project briefing|startup briefing|working memory|shared memory|"
+    r"stored memories|memory ledger)\b|\bwhat did we (?:previously )?(?:decide|record|remember)\b"
+)
+READONLY_RECAP = re.compile(r"(?:从|通过|用)\s*(?:共享记忆|已有记忆|历史记忆).{0,16}(?:复述|回查|回顾|查证)")
+RECALL_SOURCE = re.compile(
+    r"(?i)项目简报|启动简报|共享记忆|已有记忆|历史记忆|memory[ -]ledger|ledger_(?:search|read|working_memory)"
+    r"|project briefing|startup briefing|working memory|shared memory|stored memories"
+)
+READONLY_SCOPE = re.compile(r"(?i)不含新事实|只读|(?:只|仅).{0,20}(?:依据|根据|使用)|\bread[ -]only\b|\bonly\b")
+
+
+def recall_request(text, *, require_readonly=False):
+    if require_readonly and not (RECALL_SOURCE.search(text) and READONLY_SCOPE.search(text)):
+        return False
+    return bool(RECALL_REQUEST.search(text) or ("只读" in text and READONLY_RECAP.search(text)))
+
+
 def normalize(value):
     return " ".join(unicodedata.normalize("NFKC", value).casefold().split())
 
@@ -94,6 +114,40 @@ def evidence_order(item):
     return 0, item["id"]
 
 
+def claim_key(claim, item):
+    return (claim["entity_key"], normalize(claim["property"]), normalize(claim["scope"] or item["project"]))
+
+
+def superseded_claims(items, claims, conflicts):
+    cutoffs = {}
+    for pair in conflicts:
+        resolution = pair["resolution"]
+        if resolution not in ("older_current", "newer_current"):
+            continue
+        loser = pair["newer" if resolution == "older_current" else "older"]
+        key = (pair["entity_key"], normalize(pair["property"]), pair["scope"], equal_value(loser["value"]))
+        cutoff = evidence_order(items[pair["newer"]["id"]])
+        cutoffs[key] = max(cutoff, cutoffs.get(key, cutoff))
+    superseded = defaultdict(set)
+    for claim in claims:
+        item = items[claim["entry"]]
+        key = (*claim_key(claim, item), equal_value(claim["value"]))
+        if key in cutoffs and evidence_order(item) <= cutoffs[key]:
+            superseded[item["id"]].add(key)
+    return superseded
+
+
+def current_statements(items, claims, superseded):
+    statements = defaultdict(list)
+    for claim in claims:
+        identifier = claim["entry"]
+        key = (*claim_key(claim, items[identifier]), equal_value(claim["value"]))
+        if key not in superseded.get(identifier, ()) and claim["quote"]:
+            scope = f" ({claim['scope']})" if claim["scope"] else ""
+            statements[identifier].append(f"{claim['entity']} · {claim['property']} = {claim['value']}{scope}")
+    return {identifier: " · ".join(dict.fromkeys(lines)) for identifier, lines in statements.items()}
+
+
 def independent(items, identifiers):
     chosen, origins, bodies = [], set(), set()
     for identifier in sorted(identifiers, key=lambda key: evidence_order(items[key]), reverse=True):
@@ -117,14 +171,34 @@ class Knowledge:
     def __init__(self, store):
         self.store = store
 
-    def read(self, space, *, active_only=False):
+    def recall_echoes(self, space):
+        with self.store.connect() as db:
+            candidates = db.execute("""SELECT e.id,e.origin,(SELECT u.text FROM messages u
+                WHERE u.thread=m.thread AND u.role='user' AND u.ordinal<m.ordinal
+                ORDER BY u.ordinal DESC LIMIT 1) AS prompt
+                FROM entries e JOIN messages m ON m.thread=e.origin AND m.id=e.origin_message
+                WHERE e.space=? AND e.collection='memories' AND m.role='assistant'""", (space,))
+            echoes = {row["id"]: row["origin"] for row in candidates
+                      if row["prompt"] and recall_request(row["prompt"], require_readonly=True)}
+            threads = set(echoes.values())
+            if threads:
+                for row in db.execute("""SELECT thread,text FROM messages WHERE role='user'
+                    AND thread IN (SELECT value FROM json_each(?))""", (json.dumps(sorted(threads)),)):
+                    if not recall_request(row["text"], require_readonly=True):
+                        threads.discard(row["thread"])
+        return set(echoes), threads
+
+    def read(self, space, *, active_only=False, exclude=None):
+        if exclude is None:
+            exclude = self.recall_echoes(space)[0] if active_only else ()
         with self.store.connect() as db:
             items = [self.store.unpack(row) for row in db.execute("""SELECT e.*,p.metadata,
                 (SELECT time FROM messages m WHERE m.thread=e.origin AND m.id=e.origin_message) AS evidence_time FROM entries e
                 LEFT JOIN knowledge_profiles p ON p.entry=e.id AND p.stamp=e.updated_at
                 WHERE e.space=? AND e.collection='memories' AND (?=0 OR NOT EXISTS (
                     SELECT 1 FROM consolidated_memories d WHERE d.duplicate=e.id))
-                ORDER BY e.created_at,e.id""", (space, active_only))]
+                AND e.id NOT IN (SELECT value FROM json_each(?))
+                ORDER BY e.created_at,e.id""", (space, active_only, json.dumps(sorted(exclude))))]
         by_id, names, aliases, mentions, relations, claims = {}, {}, defaultdict(set), defaultdict(set), [], []
         for item in items:
             identifier = item["id"]
@@ -185,7 +259,7 @@ class Knowledge:
         groups = defaultdict(lambda: defaultdict(dict))
         for claim in claims:
             entry = by_id[claim["entry"]]
-            key = (claim["entity_key"], normalize(claim["property"]), normalize(claim["scope"] or entry["project"]))
+            key = claim_key(claim, entry)
             value = equal_value(claim["value"])
             groups[key][value][entry["id"]] = claim
         with self.store.connect() as db:
@@ -200,7 +274,8 @@ class Knowledge:
                     key=lambda part: evidence_order(by_id[part["entry"]]))
                 signature = [entity, attribute, scope, older["entry"], equal_value(older["value"]), newer["entry"], equal_value(newer["value"])]
                 identifier = hashlib.sha256(json.dumps(signature).encode()).hexdigest()[:32]
-                result.append({"id": identifier, "entity": newer["entity"], "property": newer["property"], "scope": scope,
+                result.append({"id": identifier, "entity": newer["entity"], "entity_key": entity,
+                    "property": newer["property"], "scope": scope,
                     "older": {**compact_record(by_id[older["entry"]]), "value": older["value"], "quote": older["quote"]},
                     "newer": {**compact_record(by_id[newer["entry"]]), "value": newer["value"], "quote": newer["quote"]},
                     "resolution": reviews.get(identifier, "open")})
@@ -331,10 +406,29 @@ class Knowledge:
                 recent[origin] = identifier
         return sorted(edges.values(), key=lambda row: (row["type"] != "challenges", -evidence_order(items[row["from"]["id"]])[0]))
 
-    def search(self, space, collection, query, source):
+    def recall_exclusions(self, space, items, conflicts, superseded, echoes, recall_threads):
+        excluded = set(superseded) | echoes | recall_threads
+        excluded.update(items[identifier]["origin"] for identifier in superseded if items[identifier]["origin"])
+        if not superseded and not echoes:
+            return excluded
+        with self.store.connect() as db:
+            rows = db.execute("""SELECT s.topic,s.stamp,e.id,e.updated_at,p.metadata
+                FROM topic_sources s JOIN entries e ON e.id=s.memory
+                LEFT JOIN knowledge_profiles p ON p.entry=e.id AND p.stamp=e.updated_at
+                WHERE e.space=?""", (space,))
+            for row in rows:
+                if row["id"] in echoes or (row["id"] in superseded and row["stamp"] != self.topic_stamp(row, conflicts)):
+                    excluded.add(row["topic"])
+        return excluded
+
+    def search(self, space, collection, query, source, *, include_history=False):
         if not query or collection not in ("", "memories", "topics"):
-            return [], {}, {}
-        items, names, aliases, mentions, relations, claims = self.read(space, active_only=True)
+            return [], {}, {}, set()
+        echoes, recall_threads = (set(), set()) if include_history else self.recall_echoes(space)
+        items, names, aliases, mentions, relations, claims = self.read(space, active_only=True, exclude=echoes)
+        conflicts = self.conflicts(space, items, claims)
+        superseded = {} if include_history else superseded_claims(items, claims, conflicts)
+        excluded = self.recall_exclusions(space, items, conflicts, superseded, echoes, recall_threads)
         query = normalize(query)
         direct = {aliases.get(name, name) for name in names.keys() | aliases.keys() if matches_name(query, name)}
         scores, adjacency = {}, defaultdict(list)
@@ -360,9 +454,20 @@ class Knowledge:
                                                   "relation": edge["relation"], "source_id": edge["entry"]}]))
         ranks = []
         if collection != "topics":
+            projections = current_statements(items, claims, superseded) if superseded else {}
+            for identifier in superseded:
+                if identifier in projections and query in normalize(projections[identifier]):
+                    scores.setdefault(identifier, (3, {"entity": items[identifier]["title"]}))
             for identifier, (score, match) in scores.items():
                 item = items[identifier]
-                if not source or item["source"] == source:
+                if source and item["source"] != source:
+                    continue
+                if identifier in superseded:
+                    if identifier in projections:
+                        current = projections[identifier]
+                        ranks.append((score, {**item, "title": current[:160], "excerpt": current[:850],
+                                              "graph_match": {**match, "entity": current[:160]}}))
+                else:
                     ranks.append((score, {**item, "excerpt": item["body"][:850], "graph_match": match}))
         if scores and collection != "memories":
             with self.store.connect() as db:
@@ -371,18 +476,21 @@ class Knowledge:
                     WHERE e.space=? AND (?='' OR e.source=?) AND NOT EXISTS
                     (SELECT 1 FROM topic_reviews r WHERE r.topic=e.id AND r.state='dismissed')
                     ORDER BY e.updated_at DESC,s.position""", (space, source, source)):
-                    if row["memory"] in scores:
+                    if row["memory"] in scores and row["id"] not in excluded:
                         item = self.store.unpack(row)
                         item.pop("memory")
                         ranks.append((1, {**item, "excerpt": item["body"][:850], "graph_match": scores[row["memory"]][1]}))
         relevant = defaultdict(list)
-        conflicts = self.conflicts(space, items, claims)
         for pair in conflicts:
+            if not include_history and any(pair[side]["id"] in superseded for side in ("older", "newer")):
+                continue
             for key in ("older", "newer"):
                 relevant[pair[key]["id"]].append(pair)
         evolution = defaultdict(list)
         for edge in self.evolution(items, claims, conflicts):
             left, right = edge["from"]["id"], edge["to"]["id"]
+            if left in excluded or right in excluded:
+                continue
             evolution[left].append(edge)
             evolution[right].append(edge)
             if collection != "topics" and (left in scores) != (right in scores):
@@ -395,7 +503,7 @@ class Knowledge:
         for _, item in sorted(ranks, key=lambda row: (-row[0], row[1]["updated_at"], row[1]["id"])):
             item.pop("body", None)
             out.setdefault(item["id"], item)
-        return list(out.values())[:200], relevant, evolution
+        return list(out.values())[:200], relevant, evolution, excluded
 
     def topic_review(self, item, sources=None):
         with self.store.connect() as db:
@@ -427,7 +535,8 @@ class Knowledge:
                 e.updated_at,e.space,p.metadata FROM topic_sources s LEFT JOIN entries e ON e.id=s.memory
                 LEFT JOIN knowledge_profiles p ON p.entry=e.id AND p.stamp=e.updated_at
                 WHERE s.topic=? ORDER BY s.position""", (item["id"],)))
-        items, _, _, _, _, claims = self.read(item["space"])
+        echoes, _ = self.recall_echoes(item["space"])
+        items, _, _, _, _, claims = self.read(item["space"], exclude=echoes)
         decisions = self.conflicts(item["space"], items, claims)
         result = []
         for index, row in enumerate(rows, 1):
@@ -435,7 +544,7 @@ class Knowledge:
                 current = self.topic_stamp(row, decisions)
                 legacy = self.topic_stamp(row, decisions, legacy=True)
                 compatible = (current, legacy, row["updated_at"]) if not row["metadata"] else (current, legacy)
-                status = "current" if row["stamp"] in compatible else "changed"
+                status = "current" if row["id"] not in echoes and row["stamp"] in compatible else "changed"
                 result.append({**compact_record(row), "number": index, "status": status})
             else:
                 result.append({"number": index, "status": "missing"})

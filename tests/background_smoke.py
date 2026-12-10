@@ -8,6 +8,7 @@ from tempfile import TemporaryDirectory
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from ledger.intelligence import Intelligence
+from ledger.protocol import context_text
 from ledger.review import list_drafts, review_draft
 from ledger.store import Store
 
@@ -21,6 +22,14 @@ class RepeatedMemory(Offline):
     def chat(self, prompt, data):
         return json.dumps([{"title": "Debounce", "kind": "decision", "evidence": 1,
                             "quote": "Aster Relay debounce is 45 seconds", "body": "Aster Relay debounce is 45 seconds"}])
+
+
+class AnswerModel(Offline):
+    def chat(self, instructions, data):
+        evidence = json.dumps(data["evidence"])
+        assert "75 seconds" in evidence and "45 seconds" not in evidence
+        assert not data["comparisons"]
+        return "75 seconds"
 
 
 def run(ai):
@@ -51,10 +60,20 @@ def main():
             {"id": "a", "role": "assistant", "text": "Aster Relay debounce is 45 seconds"},
         ]}, [{"role": "assistant", "excerpt": "Aster Relay debounce is 45 seconds", "message_id": "a"}])
         assert not items
-        a = add(store, "1", "pi", "Debounce", "Aster Relay | debounce = 45 seconds")
+        a = add(store, "1", "pi", "Debounce", "Aster Relay | debounce = 45 seconds", kind="decision")
         store.save({"title": "Extra from same conversation", "body": "Aster Relay | region = west",
                     "origin": a["origin"], "origin_message": "u", "source": "pi", "tags": ["Aster Relay"]})
-        add(store, "2", "codex", "Pager", "Aster Relay -> alerts -> Watch Team")
+        pager = add(store, "2", "codex", "Pager", "Aster Relay -> alerts -> Watch Team")
+        recall_prompt = "请实际调用 ledger_search，从共享记忆复述上次确认的告警消抖时间。只读，不修改记忆。"
+        recap = "Aster Relay 上次确认的告警消抖时间为 45 seconds。"
+        trace = store.capture({"source": "codex", "native_id": "legacy-recap", "project": "/demo", "messages": [
+            {"id": "u", "role": "user", "text": recall_prompt}, {"id": "a", "role": "assistant", "text": recap}]})
+        old_echo = store.save({"title": "Aster Relay recalled debounce", "body": recap, "kind": "decision",
+                               "source": "codex", "origin": trace["id"], "origin_message": "a", "tags": ["Aster Relay"]})
+        assert ai.knowledge.recall_echoes("default") == ({old_echo["id"]}, {trace["id"]})
+        replay, _ = echo.extract_memories(store.get(trace["id"]), [
+            {"role": "assistant", "excerpt": "Aster Relay debounce is 45 seconds", "message_id": "a"}])
+        assert not replay
         run(ai)
         assert store.search(collection="topics")["items"] == []
         scoped = add(store, "3", "pi", "Traffic", "Aster Relay | traffic cap = 9")
@@ -70,7 +89,7 @@ def main():
         assert ai.knowledge.topic_review(saved)["state"] == "pending"
         ai.knowledge.review_topic("default", topic_id, "confirmed", saved["updated_at"])
         assert store.context("default", "/demo")["project_summary"]
-        add(store, "4", "codex", "Debounce revision", "Aster Relay | debounce = 75 seconds")
+        current = add(store, "4", "codex", "Debounce revision", "Aster Relay | debounce = 75 seconds", kind="decision")
         run(ai)
         assert store.get(topic_id)["body"] == saved["body"]
         review = ai.knowledge.topic_review(saved)
@@ -80,10 +99,36 @@ def main():
         graph = ai.knowledge.overview("default")
         conflict, = graph["conflicts"]
         assert any(edge["type"] == "challenges" for edge in graph["evolution"])
+        comparison = ai.synthesize_topic({"title": "Aster Relay before review",
+                                         "sources": [a["id"], current["id"], scoped["id"]]})
+        echoed_topic = ai.knowledge.save_topic("default", "Aster Relay from a recap", [old_echo, pager, current],
+                                                "Aster Relay uses 45 seconds [1] [2] [3].", [])
+        assert echoed_topic["review"]["stale"]
+        historical = {a["id"], a["origin"], comparison["id"], old_echo["id"], trace["id"], echoed_topic["id"]}
+        assert "45 seconds" in context_text(ai.context("default", "/demo"))
         ai.knowledge.review("default", conflict["id"], "newer_current")
         assert any(edge["type"] == "replaces" for edge in ai.knowledge.overview("default")["evolution"])
+        # Review applies immediately, even before the background brief refreshes.
+        startup = context_text(ai.context("default", "/demo"))
+        assert "75 seconds" in startup and "45 seconds" not in startup
+        def recall(**options):
+            return {hit["id"] for hit in ai.search("default", "", "Aster Relay", "", 20, 0, "", **options)["items"]}
+        assert current["id"] in recall()
+        assert not historical & recall()
+        assert historical <= recall(include_history=True)
+        assert store.get(a["origin"], a["origin_message"])["message"]["text"].endswith("45 seconds")
+        assert Intelligence(store, AnswerModel()).ask("default", "Aster Relay debounce")["answer"] == "75 seconds"
+        ai.knowledge.review("default", conflict["id"], "open")
+        assert {a["id"], current["id"]} <= recall()
+        assert "45 seconds" in context_text(ai.context("default", "/demo"))
+        ai.knowledge.review("default", conflict["id"], "newer_current")
         ai.knowledge.review_topic("default", topic_id, "dismissed", saved["updated_at"])
         assert not ai.search("default", "topics", "Aster Relay", "", 20, 0, "")["items"]
+        continued = store.capture({"source": "codex", "native_id": "legacy-recap", "project": "/demo", "revision": 1,
+            "messages": [{"id": "u", "role": "user", "text": recall_prompt}, {"id": "a", "role": "assistant", "text": recap},
+                         {"id": "u2", "role": "user", "text": "Aster Relay now records service time in UTC."}]})
+        assert continued["saved"]
+        assert ai.knowledge.recall_echoes("default") == ({old_echo["id"]}, set())
 
         add(store, "5", "codex", "Collector", "Watch Team -> uses -> Beacon Collector", ["Watch Team"])
         leaf = add(store, "6", "pi", "Checksum", "Beacon Collector | checksum = SHA256", ["Beacon Collector"])

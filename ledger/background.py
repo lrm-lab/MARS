@@ -6,7 +6,7 @@ import time
 from collections import defaultdict
 from datetime import datetime
 
-from .knowledge import compact_record, evidence_order, independent, normalize
+from .knowledge import compact_record, current_statements, evidence_order, independent, normalize, superseded_claims
 from .review import proposals
 
 
@@ -56,26 +56,24 @@ def discover(items, names, mentions, relations, claims, evolution):
 
 def project_summaries(items, claims, conflicts):
     summaries = defaultdict(list)
-    replaced = {(pair["older"]["id"], normalize(pair["property"])) for pair in conflicts if pair["resolution"] == "newer_current"}
-    replaced.update((pair["newer"]["id"], normalize(pair["property"])) for pair in conflicts if pair["resolution"] == "older_current")
-    historical = {identifier for identifier, _ in replaced}
+    historical = superseded_claims(items, claims, conflicts)
     open_issues = defaultdict(list)
     for pair in conflicts:
         if pair["resolution"] == "open":
             for side in ("older", "newer"):
                 open_issues[pair[side]["id"]].append(pair["id"])
-    statements = defaultdict(list)
-    for claim in claims:
-        if (claim["entry"], normalize(claim["property"])) not in replaced and claim["quote"]:
-            statements[claim["entry"]].append(f"{claim['entity']} · {claim['property']} = {claim['value']}")
+    statements = current_statements(items, claims, historical)
     for item in sorted(items.values(), key=lambda item: (not item["pinned"], -evidence_order(item)[0])):
         identifier = item["id"]
-        if identifier in historical and not statements[identifier]:
+        if identifier in historical and identifier not in statements:
             continue
         summary = summaries[item["project"]]
         if len(summary) < 8:
-            body = " · ".join(dict.fromkeys(statements[identifier])) or item["body"]
-            summary.append({**compact_record(item), "kind": item["kind"], "body": body[:450],
+            body = statements.get(identifier, item["body"])
+            record = compact_record(item)
+            if identifier in historical:
+                record["title"] = body[:160]
+            summary.append({**record, "kind": item["kind"], "body": body[:450],
                             "open_conflicts": open_issues[identifier][:4], "updated_at": item["updated_at"]})
     return summaries
 

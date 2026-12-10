@@ -162,17 +162,11 @@ class Handler(BaseHTTPRequestHandler):
             case "GET", ["stats"]:
                 result = db.stats(space)
             case "GET", ["context"]:
-                result = db.context(space, query.get("project", ""), query.get("q", ""))
-                if result["recent_memories"] or result["pinned"]:
-                    items, _, _, _, _, claims = knowledge.read(space)
-                    pairs = knowledge.conflicts(space, items, claims)
-                    for memory in result["recent_memories"] + result["pinned"]:
-                        flags = [pair for pair in pairs if memory["id"] in (pair["older"]["id"], pair["newer"]["id"])][:3]
-                        if flags:
-                            memory["conflicts"] = flags
+                result = intelligence.context(space, query.get("project", ""), query.get("q", ""))
             case "GET", ["search"]:
                 result = intelligence.search(space, query.get("collection", ""), query.get("q", ""),
-                                   query.get("source", ""), query.get("limit", 50), query.get("offset", 0), query.get("mode", ""))
+                                   query.get("source", ""), query.get("limit", 50), query.get("offset", 0), query.get("mode", ""),
+                                   include_history=query.get("include_history") == "1")
             case "GET", ["entries", entry_id]:
                 result = db.get(entry_id, query.get("message_id", ""), query.get("text_offset", 0))
                 if result["collection"] == "topics":

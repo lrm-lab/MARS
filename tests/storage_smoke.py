@@ -129,6 +129,17 @@ def main():
             assert ai.search("default", "", "unrelated words", "", 4, 0, "hybrid")["items"][0]["id"] == thread["id"]
             assert "Source [1]" in ai.ask("default", "storage")["answer"]
             assert ai.distill(thread["id"], "a")["origin_message"] == "a"
+            old = store.save({"title": "Original relay setting", "body": "Relay | debounce = 45 seconds"})
+            current = store.save({"title": "Current relay setting", "body": "Relay | debounce = 75 seconds"})
+            ai.index_pending()
+            conflict, = ai.knowledge.overview("default")["conflicts"]
+            ai.knowledge.review("default", conflict["id"], "newer_current")
+            hits = ai.search("default", "memories", "unrelated words", "", 10, 0, "hybrid")["items"]
+            assert {hit["id"] for hit in hits} == {current["id"]}
+            history = ai.search("default", "memories", "unrelated words", "", 10, 0, "hybrid", include_history=True)
+            assert {hit["id"] for hit in history["items"]} == {old["id"], current["id"]}
+            store.delete(old["id"])
+            store.delete(current["id"])
         finally:
             ai.stop.set()
             ai.indexer.join(5)

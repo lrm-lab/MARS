@@ -139,6 +139,25 @@ Pi 和 Codex 走同一个采集 API。以后给 Raft、Multica、CoForge 或其�
 
 首版提供本地单用户核心流程。移动客户端、托管云、团队权限、第三方原生连接器和专用二进制文档解析属于后续工作。
 
+### Space 授权 API 试用
+
+用独立的目录启动 Space 授权试用。入口仅监听回环地址。现有本地网页、连接器和 `/api` 继续使用原来的启动命令和数据目录。
+
+```bash
+python3 -m ledger.scoped --data ./scoped-data create-space --workspace demo --kind agent --owner agent-a
+python3 -m ledger.scoped --data ./scoped-data issue --space "<space UUID>" --subject agent-a --role write
+python3 -m ledger.scoped --data ./scoped-data serve
+```
+
+`issue` 仅在创建时返回 bearer 凭证。客户端通过 `Authorization` 请求头把凭证交给 `http://127.0.0.1:14244`。一个凭证只可访问一个 Space。Agent Space 仅给所有者发放 `read` 或 `write`；团队 Space 给成员发放 `read`，专用同步主体可持有 `sync`。
+
+- `GET /v1/spaces/{space}/entries` 支持 `q`、`limit` 和 `offset`。
+- `GET /v1/spaces/{space}/entries/{id}` 读取该空间的长期记忆。
+- `POST /v1/spaces/{space}/entries` 保存长期记忆。提交 `request_id`（UUID）、`title` 和 `body`。用同一请求 ID 重试时沿用原内容。
+- 用 `python3 -m ledger.scoped --data ./scoped-data revoke --credential "<credential UUID>"` 撤销凭证。撤销提交后发起的新请求会被拒绝。
+
+试用支持关键词检索、读取与幂等新建。CoForge 登录、团队源事件和个人记忆迁移使用后续的集成接口。
+
 ## 验证
 
 ```bash
@@ -146,6 +165,7 @@ python3 -m compileall -q ledger connectors tests
 python3 tests/storage_smoke.py
 python3 tests/knowledge_smoke.py
 python3 tests/background_smoke.py
+python3 tests/scoped_smoke.py
 python3 tests/connectors_smoke.py
 node --check web/app.js
 ```

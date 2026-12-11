@@ -1,0 +1,260 @@
+"""Opt-in, space-scoped memory API and local credential administration."""
+import argparse
+from contextlib import closing
+from functools import lru_cache
+from hashlib import sha256
+from http.server import ThreadingHTTPServer
+import json
+import logging
+from pathlib import Path
+import re
+import secrets
+import sqlite3
+from urllib.parse import parse_qs, urlsplit
+import uuid
+
+from .server import JsonHandler
+from .store import Store, string
+
+
+MAX_BODY = 1024 * 1024
+TOKEN = re.compile(r"Bearer (mars_[a-zA-Z0-9_-]{43})")
+ENTRY_ROUTE = re.compile(r"/v1/spaces/([a-f0-9-]{36})/entries(?:/([a-f0-9-]{36}))?")
+ENTRY_FIELDS = {"title", "body", "kind", "tags", "pinned"}
+SPACE_ROLES = {"agent": {"read", "write"}, "team": {"read", "sync"}}
+CATALOG_SCHEMA = """
+CREATE TABLE IF NOT EXISTS spaces (
+    id TEXT PRIMARY KEY, workspace TEXT NOT NULL, kind TEXT NOT NULL, owner TEXT NOT NULL,
+    UNIQUE (workspace, kind, owner)
+);
+CREATE TABLE IF NOT EXISTS credentials (
+    id TEXT PRIMARY KEY, token_digest TEXT NOT NULL UNIQUE, subject TEXT NOT NULL,
+    space TEXT NOT NULL REFERENCES spaces(id), role TEXT NOT NULL
+);
+"""
+REQUEST_SCHEMA = """
+CREATE TABLE IF NOT EXISTS scoped_creates (
+    request_id TEXT PRIMARY KEY, payload_digest TEXT NOT NULL, entry TEXT NOT NULL REFERENCES entries(id)
+);
+"""
+
+
+class RequestError(Exception):
+    def __init__(self, status, message):
+        super().__init__(message)
+        self.status = status
+
+
+def uuid_argument(value, field):
+    if not isinstance(value, str):
+        raise ValueError(f"{field} must be a UUID")
+    try:
+        parsed = uuid.UUID(value)
+    except ValueError:
+        raise ValueError(f"{field} must be a UUID") from None
+    if str(parsed) != value:
+        raise ValueError(f"{field} must be a lowercase canonical UUID")
+    return value
+
+
+def digest(value):
+    return sha256(value.encode()).hexdigest()
+
+
+class SpaceCatalog:
+    def __init__(self, directory):
+        self.root = Path(directory) / "scoped"
+        self.root.mkdir(parents=True, exist_ok=True, mode=0o700)
+        self.path = self.root / "catalog.sqlite3"
+        self.path.touch(mode=0o600, exist_ok=True)
+        with closing(self.connect()) as db:
+            db.execute("PRAGMA journal_mode=WAL")
+            db.executescript(CATALOG_SCHEMA)
+
+    def connect(self):
+        db = sqlite3.connect(self.path, timeout=5)
+        db.row_factory = sqlite3.Row
+        db.execute("PRAGMA foreign_keys=ON")
+        return db
+
+    def memory_path(self, space):
+        return self.root / space / "memories.sqlite3"
+
+    def create_space(self, workspace, kind, owner):
+        workspace = string(workspace, "workspace", 200, True)
+        owner = string(owner, "owner", 200, True)
+        if kind not in SPACE_ROLES:
+            raise ValueError("Unknown Space kind")
+        space = str(uuid.uuid4())
+        with closing(self.connect()) as db, db:
+            db.execute("INSERT INTO spaces VALUES (?, ?, ?, ?)", (space, workspace, kind, owner))
+            store = Store(self.memory_path(space))
+            with store.connect(write=True) as records:
+                records.execute(REQUEST_SCHEMA)
+        return {"space": space, "workspace": workspace, "kind": kind, "owner": owner}
+
+    def issue(self, space, subject, role):
+        space = uuid_argument(space, "space")
+        subject = string(subject, "subject", 200, True)
+        with closing(self.connect()) as db, db:
+            scope = db.execute("SELECT kind, owner FROM spaces WHERE id=?", (space,)).fetchone()
+            if scope is None:
+                raise ValueError("Unknown Space")
+            if role not in SPACE_ROLES[scope["kind"]]:
+                raise ValueError("Role is unavailable for this Space kind")
+            if scope["kind"] == "agent" and scope["owner"] != subject:
+                raise ValueError("An Agent Space only grants access to its owner")
+            token = "mars_" + secrets.token_urlsafe(32)
+            credential = str(uuid.uuid4())
+            db.execute("INSERT INTO credentials VALUES (?, ?, ?, ?, ?)",
+                       (credential, digest(token), subject, space, role))
+        return {"credential": credential, "space": space, "subject": subject, "role": role, "token": token}
+
+    def revoke(self, credential):
+        credential = uuid_argument(credential, "credential")
+        with closing(self.connect()) as db, db:
+            removed = db.execute("DELETE FROM credentials WHERE id=?", (credential,)).rowcount
+        return {"revoked": bool(removed)}
+
+    def authorize(self, authorization, space, *, write):
+        bearer = TOKEN.fullmatch(authorization)
+        if bearer is None:
+            raise RequestError(401, "A Space credential is required")
+        with closing(self.connect()) as db:
+            grant = db.execute("SELECT space, role FROM credentials WHERE token_digest=?",
+                               (digest(bearer[1]),)).fetchone()
+        if grant is None:
+            raise RequestError(401, "Invalid Space credential")
+        allowed_roles = {"write", "sync"} if write else {"read", "write", "sync"}
+        if grant["space"] != space or grant["role"] not in allowed_roles:
+            raise RequestError(403, "Space permission denied")
+
+    @lru_cache(maxsize=128)
+    def store(self, space):
+        path = self.memory_path(space)
+        if not path.is_file():
+            raise OSError("Space database is missing")
+        return Store(path)
+
+
+def save_memory(store, data):
+    if not isinstance(data, dict):
+        raise ValueError("Expected a JSON object")
+    if data.keys() - ENTRY_FIELDS - {"request_id"}:
+        raise ValueError("Unknown memory field")
+    request_id = uuid_argument(data.get("request_id"), "request_id")
+    fields = {key: value for key, value in data.items() if key in ENTRY_FIELDS}
+    payload_digest = digest(json.dumps(fields, sort_keys=True, allow_nan=False))
+    with store.connect(write=True) as db:
+        previous = db.execute("SELECT payload_digest, entry FROM scoped_creates WHERE request_id=?",
+                              (request_id,)).fetchone()
+        if previous:
+            if previous["payload_digest"] != payload_digest:
+                raise RequestError(409, "Request ID was used with different content")
+            entry_id = previous["entry"]
+        else:
+            entry_id = store.save_entry(db, fields)
+            db.execute("INSERT INTO scoped_creates VALUES (?, ?, ?)", (request_id, payload_digest, entry_id))
+    return store.get(entry_id)
+
+
+class ScopedHandler(JsonHandler):
+    def read_memory(self):
+        size = int(self.headers.get("Content-Length", "0"))
+        if size > MAX_BODY:
+            raise RequestError(413, "Request exceeds the size limit")
+        if size <= 0 or self.headers.get_content_type() != "application/json":
+            raise ValueError("Expected an application/json body")
+        return json.loads(self.rfile.read(size))
+
+    def dispatch(self):
+        try:
+            self.respond()
+        except RequestError as error:
+            self.result(error.status, {"error": str(error)})
+        except KeyError:
+            self.result(404, {"error": "Memory not found"})
+        except (TypeError, ValueError):
+            self.result(400, {"error": "Invalid memory request"})
+        except (OSError, sqlite3.DatabaseError):
+            logging.exception("Scoped memory request failed")
+            self.result(503, {"error": "Space data is temporarily unavailable"})
+
+    def respond(self):
+        url = urlsplit(self.path)
+        match = ENTRY_ROUTE.fullmatch(url.path)
+        write = self.command == "POST"
+        if match is None or (write and match[2]) or self.command not in {"GET", "POST"}:
+            raise RequestError(404, "Endpoint not found")
+        space, entry = match.groups()
+        catalog = self.server.catalog
+        catalog.authorize(self.headers.get("Authorization", ""), space, write=write)
+        store = catalog.store(space)
+        if write:
+            if url.query:
+                raise ValueError("Unexpected query")
+            item = save_memory(store, self.read_memory())
+        elif entry:
+            if url.query:
+                raise ValueError("Unexpected query")
+            item = store.get(entry)
+            if item["collection"] != "memories":
+                raise KeyError(entry)
+        else:
+            query = parse_qs(url.query, max_num_fields=3)
+            if query.keys() - {"q", "limit", "offset"} or any(len(values) != 1 for values in query.values()):
+                raise ValueError("Unknown or repeated search parameter")
+            result = store.search(collection="memories", query=query.get("q", [""])[0],
+                                  limit=query.get("limit", [20])[0], offset=query.get("offset", [0])[0])
+            for item in result["items"]:
+                item["space"] = space
+            self.result(200, result)
+            return
+        item["space"] = space
+        self.result(200, item)
+
+    do_GET = do_POST = do_PATCH = do_DELETE = dispatch
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Manage and run the Space-scoped MARS API")
+    parser.add_argument("--data", type=Path, required=True, help="Directory for scoped data")
+    commands = parser.add_subparsers(dest="command", required=True)
+    serve = commands.add_parser("serve")
+    serve.add_argument("--port", type=int, default=14244)
+    create = commands.add_parser("create-space")
+    create.add_argument("--workspace", required=True)
+    create.add_argument("--kind", choices=SPACE_ROLES, required=True)
+    create.add_argument("--owner", required=True)
+    issue = commands.add_parser("issue")
+    issue.add_argument("--space", required=True)
+    issue.add_argument("--subject", required=True)
+    issue.add_argument("--role", choices=("read", "write", "sync"), required=True)
+    revoke = commands.add_parser("revoke")
+    revoke.add_argument("--credential", required=True)
+    args = parser.parse_args()
+    try:
+        catalog = SpaceCatalog(args.data)
+        match args.command:
+            case "serve":
+                with ThreadingHTTPServer(("127.0.0.1", args.port), ScopedHandler) as server:
+                    server.catalog = catalog
+                    server.verbose = False
+                    print(f"MARS Space API http://127.0.0.1:{server.server_port}", flush=True)
+                    server.serve_forever()
+                return
+            case "create-space":
+                result = catalog.create_space(args.workspace, args.kind, args.owner)
+            case "issue":
+                result = catalog.issue(args.space, args.subject, args.role)
+            case "revoke":
+                result = catalog.revoke(args.credential)
+        print(json.dumps(result, ensure_ascii=False))
+    except KeyboardInterrupt:
+        pass
+    except (ValueError, OSError, sqlite3.DatabaseError) as error:
+        parser.exit(1, f"MARS Space API: {error}\n")
+
+
+if __name__ == "__main__":
+    main()

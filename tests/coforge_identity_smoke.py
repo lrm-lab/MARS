@@ -110,6 +110,38 @@ class IdentitySmoke(unittest.TestCase):
             set_modes(db, ISSUER, WORK, "agent-unbound", personal=True)
         self.assertEqual(exchange(self.endpoint, url(unbound), self.bearer("agent-unbound"))[0], 403)
 
+    def test_agent_app_token_opens_only_its_explicitly_enabled_private_backend(self):
+        def endpoint(space):
+            return f"/v1/spaces/{space}/private-memory"
+
+        bearer = self.bearer()
+        conversation = str(uuid4())
+        save = {"operation": "save", "key": "handoff", "revision": "new",
+                "kind": "decision", "title": "Private handoff", "content": "Move the signed review.",
+                "source": "Approved handoff", "applicability": "", "conversationId": conversation}
+        listing = {"operation": "list"}
+        self.configure(team=True)
+        self.grant(300)
+        self.assertEqual(exchange(self.endpoint, endpoint(self.a), bearer, listing)[0], 403)
+        self.configure(personal=True)
+        self.assertEqual(exchange(self.endpoint, endpoint(self.a), bearer, save)[0], 200)
+        self.assertEqual(exchange(self.endpoint, endpoint(self.a), bearer, listing)[1], {"entries": []})
+        status, visible = exchange(self.endpoint, endpoint(self.a), bearer,
+                                   {**listing, "conversationId": conversation})
+        self.assertEqual(status, 200)
+        self.assertEqual(visible["entries"][0]["content"], "Move the signed review.")
+        self.assertEqual(exchange(self.endpoint, endpoint(self.b), bearer, listing)[0], 403)
+        self.assertEqual(exchange(self.endpoint, endpoint(self.team), bearer, listing)[0], 403)
+        self.assertEqual(exchange(self.endpoint, endpoint(self.a), self.bearer("agent-b"), listing)[0], 403)
+        wrong_workspace = self.bearer(claims={"workspace_id": "workspace-b"})
+        self.assertEqual(exchange(self.endpoint, endpoint(self.a), wrong_workspace, listing)[0], 403)
+        user_token = self.bearer(claims={"type": "user"})
+        self.assertEqual(exchange(self.endpoint, endpoint(self.a), user_token, listing)[0], 401)
+        self.configure(personal=False)
+        self.assertEqual(exchange(self.endpoint, endpoint(self.a), bearer, listing)[0], 403)
+        self.assertEqual(exchange(self.endpoint, APP_PREFIX + "/spaces", bearer)[1],
+                         {"items": [{"id": self.team, "kind": "team"}]})
+
     def test_hosted_app_lists_only_authorized_spaces_and_uses_signed_identity(self):
         status, spec = exchange(self.endpoint, MANIFEST_PATH)
         self.assertEqual(status, 200)

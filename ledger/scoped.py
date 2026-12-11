@@ -44,6 +44,7 @@ SPACE_ROLES = {
     "shared": {"read", "write"},
     "team": {"read", "sync"},
 }
+COFORGE_ROLES = {"agent": {"write", "private"}, "team": {"read"}}
 CATALOG_SCHEMA = """
 CREATE TABLE IF NOT EXISTS spaces (
     id TEXT PRIMARY KEY, workspace TEXT NOT NULL, kind TEXT NOT NULL, owner TEXT NOT NULL,
@@ -174,8 +175,7 @@ class SpaceCatalog:
             spaces = self.coforge_spaces(authorization, space)
             if spaces:
                 kind = spaces[0]["kind"]
-                role = "write" if kind == "agent" else "read"
-                if role in roles and (not app_only or kind == "team"):
+                if roles & COFORGE_ROLES[kind] and (not app_only or kind == "team"):
                     return kind
             raise RequestError(403, "Space permission denied")
         with closing(self.connect()) as db:

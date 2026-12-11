@@ -10,7 +10,7 @@ import os
 import re
 from tempfile import NamedTemporaryFile
 from unicodedata import normalize
-from uuid import UUID
+from uuid import UUID, uuid4
 
 
 KEY = re.compile(r"[a-z0-9][a-z0-9_-]{0,79}")
@@ -35,11 +35,19 @@ CREATE TABLE IF NOT EXISTS private_heads (
     key TEXT PRIMARY KEY, revision TEXT NOT NULL,
     FOREIGN KEY (key, revision) REFERENCES private_revisions(key, revision)
 );
+CREATE TABLE IF NOT EXISTS private_write_freeze (
+    singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+    id TEXT NOT NULL
+);
 """
 
 
 class RevisionConflict(Exception):
     """The submitted expected revision differs from the current version."""
+
+
+class PrivateWriteFrozen(Exception):
+    """A prepared rollback holds the structured memory at its verified revision."""
 
 
 def key_name(value):
@@ -178,6 +186,33 @@ class PrivateRecords:
             db.executescript(SCHEMA)
 
     @staticmethod
+    def freeze_id(db):
+        row = db.execute("SELECT id FROM private_write_freeze WHERE singleton=1").fetchone()
+        return row["id"] if row is not None else None
+
+    def require_writes(self, db):
+        if self.freeze_id(db) is not None:
+            raise PrivateWriteFrozen("Private memory writes are paused for rollback")
+
+    def require_freeze(self, db, freeze_id):
+        if self.freeze_id(db) != freeze_id:
+            raise RevisionConflict("Private memory freeze has changed")
+
+    def freeze(self):
+        with self.store.connect(write=True) as db:
+            current = self.freeze_id(db)
+            if current is None:
+                current = str(uuid4())
+                db.execute("INSERT INTO private_write_freeze VALUES (1, ?)", (current,))
+        return {"freezeId": current}
+
+    def thaw(self, freeze_id):
+        with self.store.connect(write=True) as db:
+            deleted = db.execute("DELETE FROM private_write_freeze WHERE singleton=1 AND id=?",
+                                 (freeze_id,)).rowcount
+        return {"thawed": bool(deleted)}
+
+    @staticmethod
     def record(db, key, revision=None):
         if revision is None:
             return db.execute("""SELECT r.* FROM private_heads h
@@ -280,6 +315,7 @@ class PrivateRecords:
             revision_name(expected)
         scope = scope_uuid(conversation)
         with self.store.connect(write=True) as db:
+            self.require_writes(db)
             existing = self.record(db, key)
             previous = decode_document(existing["document"])[0] if existing else None
             if previous and not visible(previous, scope, inspect_all):
@@ -301,11 +337,15 @@ class PrivateRecords:
             self.set_head(db, entry)
         return self.result(entry)
 
-    def import_bundle(self, bundle):
+    def import_bundle(self, bundle, *, freeze_id=None, binding=None):
         """Import exported structured records atomically and retain source-byte revisions."""
         if not isinstance(bundle, list):
             raise ValueError("Expected a list of exported memory records")
         with self.store.connect(write=True) as db:
+            if freeze_id is None:
+                self.require_writes(db)
+            else:
+                self.require_freeze(db, freeze_id)
             seen = set()
             for item in bundle:
                 key = key_name(item["key"])
@@ -317,7 +357,10 @@ class PrivateRecords:
                 head_scope = head.get("conversationId")
                 existing = self.record(db, key)
                 if existing is not None and existing["revision"] != head["revision"]:
-                    raise RevisionConflict("Imported key has changed since export")
+                    if freeze_id is None or not any(
+                        value["revision"] == existing["revision"] for value in item["history"]
+                    ):
+                        raise RevisionConflict("Imported key has changed since export")
                 for value in [current, *item["history"]]:
                     entry, stamp = decode_document(value["document"])
                     if (entry["key"] != key or entry["revision"] != revision_name(value["revision"])
@@ -325,6 +368,8 @@ class PrivateRecords:
                         raise ValueError("Exported memory failed integrity or scope validation")
                     self.insert(db, value["document"], entry, stamp)
                 self.set_head(db, head)
+            if freeze_id is not None:
+                self.verify_manifest(db, transfer_manifest(bundle, binding), binding)
         return {"count": len(seen)}
 
     def export_bundle(self):
@@ -362,8 +407,8 @@ class PrivateRecords:
             raise ValueError("Private memory transfer belongs to another Agent or workspace")
         return bundle["records"]
 
-    def import_file(self, path, binding):
-        return self.import_bundle(self.read_transfer(path, binding))
+    def import_file(self, path, binding, *, freeze_id=None):
+        return self.import_bundle(self.read_transfer(path, binding), freeze_id=freeze_id, binding=binding)
 
     def verify_file(self, path, binding):
         expected = transfer_manifest(self.read_transfer(path, binding), binding)
@@ -372,7 +417,13 @@ class PrivateRecords:
         return expected
 
     def manifest(self, binding):
-        return transfer_manifest(self.export_bundle(), binding)
+        with self.store.connect() as db:
+            db.execute("BEGIN")
+            frozen = self.freeze_id(db)
+            manifest = transfer_manifest(self.export_records(db), binding)
+        if frozen:
+            manifest["freezeId"] = frozen
+        return manifest
 
     def verify_manifest(self, db, expected, binding):
         actual = transfer_manifest(self.export_records(db), binding)

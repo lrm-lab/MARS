@@ -179,6 +179,10 @@ python3 -m ledger.scoped --data ./scoped-data serve
 
 管理员可在受控存储中运行 `python3 -m ledger.scoped --data /path/to/data private-export --space <Agent Space UUID> --file /path/to/new-bundle.json`。导出的文件绑定 CoForge issuer、工作区和 Agent ID，并保留原始记录字节。用同一组绑定在目标 Space 运行 `private-import`，再运行 `private-verify` 取得条目数、版本数和摘要。迁移时用 `private-activate` 对同一个文件再次验证，在确认目标内容完全一致后为该 Agent 开启 MARS 个人访问。CoForge 宿主可通过同一授权下的 `GET /v1/spaces/{space}/private-memory/manifest` 对账。该入口只返回条目数、版本数和摘要。
 
+回滚到 CoForge 原生后端前，管理员先用 `private-freeze --space <Agent Space UUID>` 暂停 MARS 内该 Agent 的写入，再导出。冻结期间可以读取与导出，摘要接口附带本次 `freezeId`。如需取消回滚并继续写 MARS，`private-thaw --space <Agent Space UUID> --freeze-id <freezeId>` 只解除匹配的一次冻结。
+
+回滚成功后，把 MARS 副本留在冻结状态。此后再从 CoForge 原生切回 MARS，使用最新原生导出，在 `private-import` 和 `private-activate` 上附带同一个 `--freeze-id`。导入要求原冻结副本的全部版本都包含在新快照中，并继续保留冻结。激活对账成功后才解除该次冻结。
+
 #### 托管用户通过 CoForge 登录
 
 注册 CoForge App 时使用 `<app-origin>/coforge/login/callback` 作为回调，并授权 `openid profile identity`。有受信 HTTPS 入口时，给同一个 `serve` 命令再加 `--coforge-client-secret-file`，用该文件提供 App 的客户端密钥。对浏览器公开托管登录页 `/`、`/coforge/portal.css`、`/coforge/portal.js`、`/coforge/login`、`/coforge/login/callback`、`/coforge/session` 和 `/coforge/logout`。

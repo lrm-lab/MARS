@@ -28,7 +28,7 @@ from .coforge_identity import (
 from .coforge_login import BrowserLogin, CALLBACK, LOGIN, LOGOUT, SESSION, LoginDenied
 from .protocol import ROOT
 from .server import JsonHandler
-from .private_records import PrivateRecords, RevisionConflict, transfer_manifest
+from .private_records import PrivateRecords, PrivateWriteFrozen, RevisionConflict, transfer_manifest
 from .store import Store, string
 from .team_mirror import MirrorConflict, SCHEMA as MIRROR_SCHEMA, apply_event, provenance, status
 
@@ -227,16 +227,22 @@ class SpaceCatalog:
             row = db.execute("SELECT channel FROM coforge_channel_spaces WHERE space=?", (space,)).fetchone()
             return row["channel"] if row is not None else None
 
-    def activate_private(self, space, path):
+    def activate_private(self, space, path, *, freeze_id=None):
         binding = self.agent_binding(space)
         if binding["issuer"] is None:
             raise ValueError("Agent Space must be bound to a CoForge issuer")
         records = self.private_records(space)
         expected = transfer_manifest(records.read_transfer(path, binding), binding)
         with records.store.connect(write=True) as snapshot:
+            if freeze_id is None:
+                records.require_writes(snapshot)
+            else:
+                records.require_freeze(snapshot, freeze_id)
             records.verify_manifest(snapshot, expected, binding)
             with closing(self.connect()) as db, db:
                 modes = set_modes(db, binding["issuer"], binding["workspace"], binding["agent"], personal=True)
+            if freeze_id is not None:
+                snapshot.execute("DELETE FROM private_write_freeze WHERE id=?", (freeze_id,))
         return {"manifest": expected, **modes}
 
 
@@ -277,6 +283,8 @@ class ScopedHandler(JsonHandler):
             self.result(401, {"error": str(error)})
         except (MirrorConflict, RevisionConflict) as error:
             self.result(409, {"error": str(error)})
+        except PrivateWriteFrozen as error:
+            self.result(503, {"error": str(error)})
         except RequestError as error:
             self.result(error.status, {"error": str(error)})
         except KeyError:
@@ -498,6 +506,13 @@ def main():
         transfer = commands.add_parser(name)
         transfer.add_argument("--space", required=True)
         transfer.add_argument("--file", required=True, type=Path)
+        if name in ("private-import", "private-activate"):
+            transfer.add_argument("--freeze-id", type=lambda value: uuid_argument(value, "freeze"))
+    freeze = commands.add_parser("private-freeze")
+    thaw = commands.add_parser("private-thaw")
+    for command in (freeze, thaw):
+        command.add_argument("--space", required=True)
+    thaw.add_argument("--freeze-id", required=True)
     args = parser.parse_args()
     try:
         verifier = None
@@ -548,17 +563,24 @@ def main():
                 binding = catalog.agent_binding(space)
                 records = catalog.private_records(space)
                 if args.command == "private-import":
-                    result = records.import_file(args.file, binding)
+                    result = records.import_file(args.file, binding, freeze_id=args.freeze_id)
                 elif args.command == "private-verify":
                     result = records.verify_file(args.file, binding)
                 elif args.command == "private-activate":
-                    result = catalog.activate_private(space, args.file)
+                    result = catalog.activate_private(space, args.file, freeze_id=args.freeze_id)
                 else:
                     result = records.export_file(args.file, binding)
+            case "private-freeze" | "private-thaw":
+                space = uuid_argument(args.space, "space")
+                catalog.agent_binding(space)
+                records = catalog.private_records(space)
+                result = (records.freeze() if args.command == "private-freeze"
+                          else records.thaw(uuid_argument(args.freeze_id, "freeze")))
         print(json.dumps(result, ensure_ascii=False))
     except KeyboardInterrupt:
         pass
-    except (ValueError, OSError, sqlite3.DatabaseError, RevisionConflict, KeyError, TypeError) as error:
+    except (ValueError, OSError, sqlite3.DatabaseError, RevisionConflict, PrivateWriteFrozen,
+            KeyError, TypeError) as error:
         parser.exit(1, f"MARS Space API: {error}\n")
 
 

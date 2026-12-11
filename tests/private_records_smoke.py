@@ -9,7 +9,7 @@ import unittest
 from uuid import uuid4
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from ledger.private_records import PrivateRecords, RevisionConflict
+from ledger.private_records import PrivateRecords, PrivateWriteFrozen, RevisionConflict
 from ledger.store import Store
 
 FIELDS = {"title": "例行发布 🛰️", "kind": "decision", "applicability": "测试项目",
@@ -137,6 +137,47 @@ class PrivateRecordsSmoke(unittest.TestCase):
         path.write_text(json.dumps(changed))
         with self.assertRaises(ValueError):
             self.memory.verify_file(path, binding)
+
+    def test_frozen_remote_stays_readable_and_a_stale_unfreeze_cannot_resume_writes(self):
+        binding = {"issuer": "https://coforge.test/oidc", "workspace": "workspace-a", "agent": "agent-a"}
+        entry = self.memory.save("release", "new", fields=FIELDS)
+        before = self.memory.manifest(binding)
+        hold = self.memory.freeze()["freezeId"]
+        self.assertEqual(self.memory.freeze(), {"freezeId": hold})
+        self.assertEqual(self.memory.manifest(binding), {**before, "freezeId": hold})
+        with self.assertRaises(PrivateWriteFrozen):
+            self.memory.save("release", entry["revision"], archive=True)
+        with self.assertRaises(PrivateWriteFrozen):
+            self.memory.import_bundle(self.memory.export_bundle())
+        self.assertEqual(self.memory.get("release")["revision"], entry["revision"])
+        self.assertEqual(self.memory.thaw(str(uuid4())), {"thawed": False})
+        self.assertEqual(self.memory.thaw(hold), {"thawed": True})
+        later_hold = self.memory.freeze()["freezeId"]
+        self.assertNotEqual(hold, later_hold)
+        self.assertEqual(self.memory.thaw(hold), {"thawed": False})
+
+    def test_reimport_can_advance_a_frozen_space_only_with_full_original_history(self):
+        binding = {"issuer": "https://coforge.test/oidc", "workspace": "workspace-a", "agent": "agent-a"}
+        self.memory.save("release", "new", fields=FIELDS)
+        original = self.memory.export_bundle()[0]
+        freeze_id = self.memory.freeze()["freezeId"]
+        snapshot = self.memory.manifest(binding)
+        new_head = export_doc("release", "New local revision")
+        path = self.root / "native.json"
+        def write_bundle(history):
+            candidate = {**original, "current": new_head, "history": history}
+            path.write_text(json.dumps({"version": 1, "binding": binding, "records": [candidate]}))
+
+        write_bundle([])
+        with self.assertRaises(RevisionConflict):
+            self.memory.import_file(path, binding, freeze_id=freeze_id)
+        write_bundle([original["current"]])
+        with self.assertRaises(RevisionConflict):
+            self.memory.import_file(path, binding, freeze_id=str(uuid4()))
+        self.assertEqual(self.memory.manifest(binding), snapshot)
+        self.assertEqual(self.memory.import_file(path, binding, freeze_id=freeze_id), {"count": 1})
+        self.assertEqual(self.memory.manifest(binding)["freezeId"], freeze_id)
+        self.assertEqual(self.memory.get("release")["revision"], new_head["revision"])
 
 
 if __name__ == "__main__":

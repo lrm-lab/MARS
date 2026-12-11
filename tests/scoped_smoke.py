@@ -140,6 +140,32 @@ class ScopedSmoke(unittest.TestCase):
         self.assertEqual(exchange(self.endpoint, url(shared, "/" + shared_note), bob_pi)[0], 403)
         self.assertEqual(exchange(self.endpoint, url(shared, "/" + shared_note), bob_shared)[0], 200)
 
+    def test_private_host_credential_is_distinct_and_bound_to_one_agent(self):
+        agent = self.catalog.issue(self.a, "agent-a", "private")["token"]
+        path = f"/v1/spaces/{self.a}/private-memory"
+        other = f"/v1/spaces/{self.b}/private-memory"
+        conversation = str(uuid4())
+        command = {"operation": "save", "key": "launch", "revision": "new", "kind": "decision",
+                   "title": "Morning release", "source": "Authorized review",
+                   "content": "Hold until calibration is complete.", "applicability": "release",
+                   "conversationId": conversation}
+        self.assertEqual(exchange(self.endpoint, path, self.a_token, command)[0], 403)
+        self.assertEqual(exchange(self.endpoint, other, agent, command)[0], 403)
+        self.assertEqual(exchange(self.endpoint, url(self.a), agent)[0], 403)
+        status, saved = exchange(self.endpoint, path, agent, command)
+        self.assertEqual(status, 200)
+        entry = saved["entries"][0]
+        self.assertEqual(exchange(self.endpoint, path, agent, command)[0], 409)
+        search = {"operation": "search", "query": "calibration"}
+        self.assertEqual(exchange(self.endpoint, path, agent, search)[1], {"entries": []})
+        self.assertEqual(exchange(self.endpoint, path, agent, {**search, "conversationId": conversation})[1],
+                         {"entries": [entry]})
+        list_command = {"operation": "list", "allConversations": True, "kind": "decision"}
+        self.assertEqual(exchange(self.endpoint, path, agent, list_command)[1], {"entries": [entry]})
+        self.assertEqual(exchange(self.endpoint, path, agent, {"operation": "archive",
+                         "key": "launch", "revision": entry["revision"]})[0], 200)
+        self.assertEqual(exchange(self.endpoint, path, agent, list_command)[1], {"entries": []})
+
 
     def test_source_versions_and_retraction_survive_retry_and_restart(self):
         source_id = str(uuid4())

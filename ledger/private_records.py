@@ -7,12 +7,21 @@ from datetime import datetime, timezone
 from hashlib import sha256
 import json
 import re
+from unicodedata import normalize
 from uuid import UUID
 
 
 KEY = re.compile(r"[a-z0-9][a-z0-9_-]{0,79}")
 REVISION = re.compile(r"[a-f0-9]{64}")
 KINDS = {"fact", "decision", "preference", "experience"}
+COMMAND_FIELDS = {
+    "list": {"offset", "archived", "kind", "conversationId", "allConversations"},
+    "search": {"query", "offset", "archived", "conversationId"},
+    "get": {"key", "revision", "conversationId", "allConversations"},
+    "history": {"key", "offset", "conversationId", "allConversations"},
+    "save": {"key", "revision", "title", "content", "source", "kind", "applicability", "conversationId"},
+    "archive": {"key", "revision"},
+}
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS private_revisions (
     key TEXT NOT NULL, revision TEXT NOT NULL, conversation TEXT,
@@ -118,6 +127,15 @@ def visible(record, conversation, inspect_all=False):
     return inspect_all or scope is None or scope == conversation
 
 
+def normalized(text):
+    return normalize("NFKC", text).casefold()
+
+
+def score(entry, query, terms):
+    text = normalized(" ".join(entry[name] for name in ("title", "content", "source", "applicability")))
+    return 10 * (query in text) + sum((3 if len(term) > 2 else 1) for term in terms if term in text)
+
+
 class PrivateRecords:
     def __init__(self, store):
         self.store = store
@@ -165,7 +183,7 @@ class PrivateRecords:
         path = f"notes/history/{name}/{entry['revision']}.md" if historical else f"notes/knowledge/{name}.md"
         return {**entry, "path": path}
 
-    def list(self, *, conversation=None, inspect_all=False, archived=False, offset=0, limit=5, key=None):
+    def list(self, *, conversation=None, inspect_all=False, archived=False, offset=0, limit=5, key=None, kind=None):
         if type(offset) is not int or offset < 0 or type(limit) is not int or not 1 <= limit <= 100:
             raise ValueError("Invalid memory page")
         scope = scope_uuid(conversation)
@@ -175,6 +193,9 @@ class PrivateRecords:
             source = """private_revisions r JOIN private_heads h ON (r.key,r.revision)=(h.key,h.revision)"""
             where += " AND r.state=?"
             args.append("archived" if archived else "active")
+            if kind:
+                where += " AND json_extract(substr(r.document, 5, instr(substr(r.document, 5), char(10))-1), '$.kind')=?"
+                args.append(kind)
         else:
             source = "private_revisions r LEFT JOIN private_heads h ON h.key=r.key"
             where += " AND r.key=? AND h.revision<>r.revision"
@@ -187,6 +208,33 @@ class PrivateRecords:
         if len(rows) > limit:
             output["nextOffset"] = offset + limit
         return output
+
+    def search(self, query, *, conversation=None, archived=False, offset=0):
+        wanted = normalized(query).strip()
+        terms = set(re.findall(r"[\w.:/-]+", wanted))
+        for term in list(terms):
+            if re.search(r"[\u3400-\u9fff]", term):
+                terms.update(term[index:index + 2] for index in range(len(term) - 1))
+        scope = scope_uuid(conversation)
+        with self.store.connect() as db:
+            rows = db.execute("""SELECT r.document FROM private_revisions r
+                JOIN private_heads h ON (r.key,r.revision)=(h.key,h.revision)
+                WHERE (r.conversation IS NULL OR r.conversation=?) AND r.state=?
+                ORDER BY r.updated_at DESC, r.key LIMIT 1025""",
+                              (scope, "archived" if archived else "active")).fetchall()
+        matches = []
+        for row in rows[:1024]:
+            entry, stamp = decode_document(row["document"])
+            rank = score(entry, wanted, terms)
+            if rank > 0:
+                matches.append((rank, stamp, entry))
+        matches.sort(key=lambda match: (-match[0], -match[1], match[2]["key"]))
+        result = {"entries": [self.result(entry) for _, _, entry in matches[offset:offset + 10]]}
+        if len(matches) > offset + 10:
+            result["nextOffset"] = offset + 10
+        if len(rows) > 1024:
+            result["incomplete"] = True
+        return result
 
     def save(self, key, expected, *, fields=None, archive=False, conversation=None, inspect_all=False):
         key = key_name(key)
@@ -254,3 +302,35 @@ class PrivateRecords:
                 else:
                     memory["history"].append(doc)
         return list(result.values())
+
+    def execute(self, command):
+        if not isinstance(command, dict):
+            raise ValueError("Expected a memory command object")
+        operation = command.get("operation")
+        if not isinstance(operation, str) or operation not in COMMAND_FIELDS:
+            raise ValueError("Unknown memory operation")
+        if command.keys() - {"operation"} - COMMAND_FIELDS[operation]:
+            raise ValueError("Unexpected memory field")
+        conversation = scope_uuid(command.get("conversationId"))
+        inspect_all = command.get("allConversations", False)
+        archived = command.get("archived", False)
+        offset = command.get("offset", 0)
+        kind = command.get("kind")
+        if (type(inspect_all) is not bool or inspect_all and conversation or type(archived) is not bool
+                or type(offset) is not int or not 0 <= offset <= 100_000
+                or kind is not None and (not isinstance(kind, str) or kind not in KINDS)):
+            raise ValueError("Invalid memory scope or options")
+        if operation == "list":
+            return self.list(conversation=conversation, inspect_all=inspect_all, archived=archived,
+                             offset=offset, kind=kind)
+        if operation == "search":
+            query = bounded_text(command, "query", 500)
+            return self.search(query, conversation=conversation, archived=archived, offset=offset)
+        key = key_name(command.get("key"))
+        revision = command.get("revision")
+        if operation == "get":
+            return {"entries": [self.get(key, revision=revision, conversation=conversation, inspect_all=inspect_all)]}
+        if operation == "history":
+            return self.list(key=key, conversation=conversation, inspect_all=inspect_all, offset=offset)
+        return {"entries": [self.save(key, revision, fields=command, archive=operation == "archive",
+                                      conversation=conversation, inspect_all=operation == "archive")]}

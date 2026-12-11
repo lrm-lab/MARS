@@ -153,7 +153,7 @@ python3 -m ledger.scoped --data ./scoped-data serve
 
 | Space 类型 | 谁能获得凭证 |
 | --- | --- |
-| `user`、`agent` | 私有空间所有者可获得 `read` 或 `write` |
+| `user`、`agent` | 私有空间所有者可获得 `read` 或 `write`。受信 CoForge 宿主另用 `private` 凭证访问对应 Agent 的结构化个人记忆 |
 | `shared` | 受邀协作者可获得 `read` 或 `write` |
 | `team` | CoForge 团队投影成员可获得 `read`，专用同步主体可获得 `sync` |
 
@@ -170,6 +170,8 @@ python3 -m ledger.scoped --data ./scoped-data serve
 用可选的 `requirements-coforge.txt` 安装 App 签名验证依赖。通过 `create-space --issuer` 将团队 Space 绑定到可信 CoForge issuer。用 `coforge-agent --team` 开启指定 Agent 的团队检索，用 `coforge-team-access --space … --seconds …` 添加短时团队授权，设 `--seconds 0` 可撤销。两个命令都要求 `--issuer`、`--workspace` 和 `--agent`。团队同步主体使用单独的凭证调用投影入口。
 
 启动时为 `serve` 提供 `--coforge-issuer`、`--coforge-audience` 和 `--app-origin`。通过受信 HTTPS 入口发布 `/.well-known/coforge-agent-manifest.json` 和 `/coforge/actions/` 下的三个团队只读操作。源同步、私有操作和 Space 管理由内部服务访问。接入真实数据前，需要有实时的 CoForge 访问校验与同步事件来维护本地授权，试用令牌由本机管理员管理。
+
+受信 CoForge 宿主通过内部 `POST /v1/spaces/{space}/private-memory` 调用结构化个人记忆。服务接收显式 `list`、`search`、`get`、`history`、`save`、`archive` 操作。凭证绑定单个 Agent Space，宿主负责确认请求的会话范围。原生导入和导出的文件字节、历史版本及归档状态留在单个 Agent Space 内。
 
 #### 通过 stdio MCP 连接已授权的 Space
 
@@ -214,6 +216,7 @@ python3 tests/storage_smoke.py
 python3 tests/knowledge_smoke.py
 python3 tests/background_smoke.py
 python3 tests/scoped_smoke.py
+python3 tests/private_records_smoke.py
 python3 tests/scoped_mcp_smoke.py
 python3 tests/team_workflow_benchmark.py
 python3 tests/connectors_smoke.py

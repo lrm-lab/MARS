@@ -24,6 +24,7 @@ from .coforge_identity import (
     trusted_issuer,
 )
 from .server import JsonHandler
+from .private_records import PrivateRecords, RevisionConflict
 from .store import Store, string
 from .team_mirror import MirrorConflict, SCHEMA as MIRROR_SCHEMA, apply_event, provenance
 
@@ -32,10 +33,11 @@ MAX_BODY = 1024 * 1024
 TOKEN = re.compile(r"Bearer (mars_[a-zA-Z0-9_-]{43})")
 ENTRY_ROUTE = re.compile(r"/v1/spaces/([a-f0-9-]{36})/entries(?:/([a-f0-9-]{36}))?")
 MIRROR_ROUTE = re.compile(r"/v1/spaces/([a-f0-9-]{36})/mirrors/([a-f0-9-]{36})")
+PRIVATE_ROUTE = re.compile(r"/v1/spaces/([a-f0-9-]{36})/private-memory")
 ENTRY_FIELDS = {"title", "body", "kind", "tags", "pinned"}
 SPACE_ROLES = {
     "user": {"read", "write"},
-    "agent": {"read", "write"},
+    "agent": {"read", "write", "private"},
     "shared": {"read", "write"},
     "team": {"read", "sync"},
 }
@@ -179,6 +181,10 @@ class SpaceCatalog:
             db.execute(MIRROR_SCHEMA)
         return store
 
+    @lru_cache(maxsize=128)
+    def private_records(self, space):
+        return PrivateRecords(self.store(space))
+
 
 def save_memory(store, data):
     if not isinstance(data, dict):
@@ -213,7 +219,7 @@ class ScopedHandler(JsonHandler):
     def dispatch(self):
         try:
             self.respond()
-        except MirrorConflict as error:
+        except (MirrorConflict, RevisionConflict) as error:
             self.result(409, {"error": str(error)})
         except RequestError as error:
             self.result(error.status, {"error": str(error)})
@@ -244,6 +250,15 @@ class ScopedHandler(JsonHandler):
                                             if item["kind"] == "team"]})
                 return
             path = "/v1" + path
+        private = PRIVATE_ROUTE.fullmatch(path) if self.command == "POST" else None
+        if private:
+            if url.query:
+                raise ValueError("Unexpected query")
+            space = private[1]
+            catalog.authorize(authorization, space, {"private"})
+            result = catalog.private_records(space).execute(self.read_memory())
+            self.result(200, result)
+            return
         mirror = MIRROR_ROUTE.fullmatch(path) if self.command == "PUT" else None
         if mirror:
             space, source = mirror.groups()
@@ -323,7 +338,7 @@ def main():
     issue = commands.add_parser("issue")
     issue.add_argument("--space", required=True)
     issue.add_argument("--subject", required=True)
-    issue.add_argument("--role", choices=("read", "write", "sync"), required=True)
+    issue.add_argument("--role", choices=("read", "write", "sync", "private"), required=True)
     revoke = commands.add_parser("revoke")
     revoke.add_argument("--credential", required=True)
     modes = commands.add_parser("coforge-agent")

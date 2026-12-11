@@ -80,6 +80,10 @@ class RequestError(Exception):
         self.status = status
 
 
+class RequestIdConflict(ValueError):
+    """A retry used an existing request ID with a different entry."""
+
+
 def uuid_argument(value, field):
     if not isinstance(value, str):
         raise ValueError(f"{field} must be a UUID")
@@ -262,7 +266,7 @@ def save_memory(store, data):
                               (request_id,)).fetchone()
         if previous:
             if previous["payload_digest"] != payload_digest:
-                raise RequestError(409, "Request ID was used with different content")
+                raise RequestIdConflict("Request ID was used with different content")
             entry_id = previous["entry"]
         else:
             entry_id = store.save_entry(db, fields)
@@ -284,7 +288,7 @@ class ScopedHandler(JsonHandler):
             self.respond()
         except LoginDenied as error:
             self.result(401, {"error": str(error)})
-        except (MirrorConflict, RevisionConflict) as error:
+        except (MirrorConflict, RevisionConflict, RequestIdConflict) as error:
             self.result(409, {"error": str(error)})
         except PrivateWriteFrozen as error:
             self.result(503, {"error": str(error)})

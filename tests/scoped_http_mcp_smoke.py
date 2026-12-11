@@ -7,7 +7,7 @@ from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 from uuid import uuid4
 
-from scoped_smoke import scoped_server
+from scoped_smoke import exchange, scoped_server, url
 from ledger.scoped import SpaceCatalog
 
 
@@ -69,6 +69,23 @@ class ScopedHttpMcpSmoke(unittest.TestCase):
         self.assertEqual(self.request(self.other, self.reader, "tools/list")[0], 403)
         self.catalog.revoke(self.reader["credential"])
         self.assertEqual(self.request(self.space, self.reader, "tools/list")[0], 401)
+
+    def test_write_conflict_is_a_tool_error_with_the_original_record_intact(self):
+        args = {"title": "Shift deadline", "body": "File the report at 4 PM.", "request_id": str(uuid4())}
+        original = self.tool_content(self.call(self.writer, "mars_remember", args))
+        status, replay = exchange(self.url, url(self.space), self.writer["token"], args)
+        self.assertEqual((status, replay["id"]), (200, original["id"]))
+
+        changed = {**args, "body": "File the report at 8 PM."}
+        conflict = self.call(self.writer, "mars_remember", changed)
+        self.assertTrue(conflict["isError"])
+        message = "Request ID was used with different content"
+        self.assertEqual(conflict["content"], [{"type": "text", "text": message}])
+        self.assertEqual(exchange(self.url, url(self.space), self.writer["token"], changed),
+                         (409, {"error": message}))
+
+        saved = self.tool_content(self.call(self.reader, "mars_read", {"id": original["id"]}))
+        self.assertEqual(saved["body"], args["body"])
 
     def test_team_tools_are_read_only_and_transport_validates_the_browser_origin(self):
         status, reply = self.request(self.team, self.team_reader, "tools/list")

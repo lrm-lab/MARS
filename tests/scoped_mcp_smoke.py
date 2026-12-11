@@ -71,6 +71,13 @@ def main():
                 ("mars_remember", {"space": "tool", "title": "Jupiter", "body": "Pi only checklist"}),
             ])
             assert first["id"] == retry["id"]
+            _, (rejected, unwritten) = call_tools(pi, [
+                ("mars_remember", {"space": "project", "title": "Quartz", "body": "Depot inspection",
+                                   "request_id": ""}),
+                ("mars_search", {"space": "project", "q": "Quartz"}),
+            ])
+            assert isinstance(rejected, str), rejected
+            assert unwritten["items"] == [], unwritten
             tools, (private_seen, isolated_wrong) = call_tools(codex, [
                 ("mars_read", {"space": "personal", "id": private["id"]}),
                 ("mars_read", {"space": "personal", "id": isolated["id"]}),

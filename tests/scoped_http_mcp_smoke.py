@@ -87,6 +87,17 @@ class ScopedHttpMcpSmoke(unittest.TestCase):
         saved = self.tool_content(self.call(self.reader, "mars_read", {"id": original["id"]}))
         self.assertEqual(saved["body"], args["body"])
 
+    def test_empty_request_id_is_rejected_and_an_omitted_id_still_deduplicates(self):
+        args = {"title": "Saturday handoff", "body": "Call the depot before the inspection."}
+        rejected = self.call(self.writer, "mars_remember", {**args, "request_id": ""})
+        self.assertTrue(rejected.get("isError"))
+        results = self.tool_content(self.call(self.reader, "mars_search", {"q": "depot"}))
+        self.assertEqual(results["items"], [])
+
+        first = self.tool_content(self.call(self.writer, "mars_remember", args))
+        retry = self.tool_content(self.call(self.writer, "mars_remember", args))
+        self.assertEqual(first["id"], retry["id"])
+
     def test_team_tools_are_read_only_and_transport_validates_the_browser_origin(self):
         status, reply = self.request(self.team, self.team_reader, "tools/list")
         self.assertEqual(status, 200)

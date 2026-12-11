@@ -101,7 +101,9 @@ class Profiles:
             if not writable:
                 raise ValueError("Choose a writable Space")
             data = {"title": args["title"], "body": args["body"]}
-            key = args.get("request_id") or str(uuid.uuid5(uuid.UUID(space), json.dumps(data, sort_keys=True)))
+            key = args.get("request_id")
+            if key is None:
+                key = str(uuid.uuid5(uuid.UUID(space), json.dumps(data, sort_keys=True)))
             result = self.request(path, token_file, {"request_id": canonical_uuid(key), **data})
             result.pop("body", None)
         return {**result, "space_alias": alias}

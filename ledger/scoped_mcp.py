@@ -49,7 +49,9 @@ def mcp_reply(request, *, space, read, write):
             result["body"] = result["body"][:12000]
             return result
         data = {key: args[key] for key in ("title", "body")}
-        key = args.get("request_id") or str(uuid5(UUID(space), json.dumps(data, sort_keys=True)))
+        key = args.get("request_id")
+        if key is None:
+            key = str(uuid5(UUID(space), json.dumps(data, sort_keys=True)))
         result = write({**data, "request_id": request_id(key)})
         result.pop("body", None)
         return result

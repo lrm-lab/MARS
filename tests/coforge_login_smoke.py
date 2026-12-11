@@ -27,6 +27,7 @@ class ProviderFixture:
         self.access = "fixture-user-bearer"
         self.redirect = None
         self.revoked = False
+        self.profile_status = None
         self.override_claims = {}
         self.override_profile = {}
         self.token_requests = 0
@@ -56,6 +57,8 @@ class ProviderFixture:
             assert request.get_header("Authorization") == "Bearer " + self.access
             if self.revoked:
                 raise HTTPError(request.full_url, 401, "revoked", {}, None)
+            if self.profile_status is not None:
+                raise HTTPError(request.full_url, self.profile_status, "temporarily unavailable", {}, None)
             body = {"sub": "human-a", "type": "user", "workspace_id": "workspace-a",
                     "workspace_role": "owner", "name": "Example", **self.override_profile}
         return BytesIO(json.dumps(body).encode())
@@ -134,6 +137,26 @@ class BrowserLoginSmoke(unittest.TestCase):
         self.provider.override_profile = {"sub": "another-user"}
         flow_cookie, callback = self.begin()
         self.assertEqual(self.fetch(callback, cookie=flow_cookie)[0], 401)
+
+    def test_userinfo_timeout_and_rate_limiting_do_not_end_the_session(self):
+        flow_cookie, callback = self.begin()
+        _, headers, _ = self.fetch(callback, cookie=flow_cookie)
+        session = headers["Set-Cookie"].split(";", 1)[0]
+        listing = "/coforge/personal-spaces"
+        self.assertEqual(self.fetch(listing, cookie=session, method="POST", origin=ORIGIN,
+                                    data={"name": "Release notes"})[0], 200)
+        for code in (408, 429):
+            with self.subTest(code=code):
+                self.provider.profile_status = code
+                with self.assertLogs(level="ERROR"):
+                    status, _, result = self.fetch(listing, cookie=session)
+                    self.assertEqual(status, 503)
+                    self.assertNotIn("items", result)
+                self.provider.profile_status = None
+                status, _, result = self.fetch(listing, cookie=session)
+                self.assertEqual(status, 200)
+                self.assertEqual([item["name"] for item in result["items"]], ["Release notes"])
+        self.assertEqual(self.provider.token_requests, 1)
 
     def test_same_origin_logout_ends_session(self):
         flow_cookie, callback = self.begin()

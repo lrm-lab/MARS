@@ -274,7 +274,7 @@ async function showSession() {
     id("personal-spaces").hidden = false;
     await showSpaces().catch(reportSpaceError);
   } catch {
-    signedOut("暂时无法检查登录状态，可以重新登录。");
+    signedOut("暂时无法检查登录状态，请稍后刷新重试。");
   }
 }
 

@@ -96,7 +96,7 @@ class BrowserLogin:
                 raw = response.read(MAX_RESPONSE + 1)
         except HTTPError as error:
             error.close()
-            if 400 <= error.code < 500:
+            if 400 <= error.code < 500 and error.code not in (408, 429):
                 raise LoginDenied("CoForge sign-in was declined") from None
             raise OSError("CoForge sign-in is temporarily unavailable") from None
         if len(raw) > MAX_RESPONSE:

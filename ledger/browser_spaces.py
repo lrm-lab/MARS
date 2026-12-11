@@ -1,4 +1,4 @@
-"""Personal Space provisioning for humans signed in with CoForge."""
+"""Owner-managed Spaces for humans signed in with CoForge."""
 from contextlib import closing
 from hashlib import sha256
 import json
@@ -19,6 +19,12 @@ CREATE TABLE IF NOT EXISTS browser_personal_clients (
     credential TEXT PRIMARY KEY REFERENCES credentials(id) ON DELETE CASCADE,
     name TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS browser_space_members (
+    space TEXT NOT NULL REFERENCES browser_personal_spaces(space),
+    member TEXT NOT NULL,
+    role TEXT NOT NULL CHECK(role IN ('read', 'write')),
+    PRIMARY KEY (space, member)
+);
 """
 MAX_SPACES = 50
 MAX_CLIENTS = 30
@@ -35,42 +41,63 @@ class BrowserSpaces:
 
     def list(self):
         with closing(self.catalog.connect()) as db:
-            return [dict(row) for row in db.execute("""SELECT space, name FROM browser_personal_spaces
-                WHERE issuer=? AND workspace=? AND member=? ORDER BY name, space""", self.owner)]
+            return [self.space_view(row) for row in self.accessible(db)]
+
+    def accessible(self, db, space=None):
+        issuer, workspace, member = self.owner
+        return db.execute("""SELECT p.space, p.name, s.kind, s.owner AS label,
+                p.member=? AS owns, CASE WHEN p.member=? THEN 'write' ELSE m.role END AS role
+            FROM browser_personal_spaces p JOIN spaces s ON s.id=p.space
+            LEFT JOIN browser_space_members m ON m.space=p.space AND m.member=?
+            WHERE p.issuer=? AND p.workspace=? AND (? IS NULL OR p.space=?)
+              AND (p.member=? OR (s.kind='shared' AND m.role IS NOT NULL))
+            ORDER BY p.name, p.space""", (member, member, member, issuer, workspace, space, space, member))
+
+    @staticmethod
+    def space_view(row):
+        return {"space": row["space"], "name": row["name"], "kind": row["kind"],
+                "owner": bool(row["owns"]), "role": row["role"]}
 
     def create(self, data):
-        if not isinstance(data, dict) or data.keys() != {"name"}:
+        if not isinstance(data, dict) or set(data) - {"name", "kind"} or "name" not in data:
             raise ValueError("Expected a Space name")
         name = string(data["name"], "name", 80, True)
+        kind = data.get("kind", "user")
+        if kind not in ("user", "shared"):
+            raise ValueError("Expected a personal or shared Space")
         with closing(self.catalog.connect()) as db, db:
             db.execute("BEGIN IMMEDIATE")
-            profiles = db.execute("""SELECT space, name FROM browser_personal_spaces
-                WHERE issuer=? AND workspace=? AND member=?""", self.owner).fetchall()
+            profiles = db.execute("""SELECT p.space, p.name, s.kind FROM browser_personal_spaces p
+                JOIN spaces s ON s.id=p.space WHERE p.issuer=? AND p.workspace=? AND p.member=?""",
+                                  self.owner).fetchall()
             for row in profiles:
                 if row["name"] == name:
+                    if row["kind"] != kind:
+                        raise ValueError("A Space already uses this name")
                     return dict(row)
             if len(profiles) >= MAX_SPACES:
                 raise ValueError("Personal Space limit reached")
             # The existing bearer authorizer uses an opaque, Space-specific owner label.
             owner = "coforge-user:" + sha256(json.dumps((*self.owner, name)).encode()).hexdigest()
-            space = self.catalog.insert_space(db, self.owner[1], "user", owner)
+            space = self.catalog.insert_space(db, self.owner[1], kind, owner)
             db.execute("INSERT INTO browser_personal_spaces VALUES (?, ?, ?, ?, ?)", (space, *self.owner, name))
-            return {"space": space, "name": name}
+            return {"space": space, "name": name, "kind": kind}
 
     def require_space(self, db, space):
-        row = db.execute("""SELECT s.owner FROM browser_personal_spaces p JOIN spaces s ON s.id=p.space
-            WHERE p.issuer=? AND p.workspace=? AND p.member=? AND p.space=? AND s.kind='user'""",
-                         (*self.owner, space)).fetchone()
+        row = self.accessible(db, space).fetchone()
         if row is None:
             raise KeyError(space)
-        return row["owner"]
+        return row
+
+    def subject(self, row):
+        return self.owner[2] if row["kind"] == "shared" else row["label"]
 
     def clients(self, space):
         with closing(self.catalog.connect()) as db:
-            self.require_space(db, space)
+            subject = self.subject(self.require_space(db, space))
             return [dict(row) for row in db.execute("""SELECT c.id AS credential, m.name, c.role
                 FROM browser_personal_clients m JOIN credentials c ON c.id=m.credential
-                WHERE c.space=? ORDER BY m.name, m.credential""", (space,))]
+                WHERE c.space=? AND c.subject=? ORDER BY m.name, m.credential""", (space, subject))]
 
     def issue(self, space, data):
         if not isinstance(data, dict) or data.keys() != {"name", "role"} or data["role"] not in ("read", "write"):
@@ -78,19 +105,54 @@ class BrowserSpaces:
         name = string(data["name"], "name", 80, True)
         with closing(self.catalog.connect()) as db, db:
             db.execute("BEGIN IMMEDIATE")
-            owner = self.require_space(db, space)
+            access = self.require_space(db, space)
+            if access["role"] == "read" and data["role"] != "read":
+                raise KeyError(space)
+            subject = self.subject(access)
             count = db.execute("""SELECT count(*) FROM browser_personal_clients m
-                JOIN credentials c ON c.id=m.credential WHERE c.space=?""", (space,)).fetchone()[0]
+                JOIN credentials c ON c.id=m.credential WHERE c.space=? AND c.subject=?""",
+                               (space, subject)).fetchone()[0]
             if count >= MAX_CLIENTS:
                 raise ValueError("Connector limit reached")
-            credential = self.catalog.mint_credential(db, space, owner, data["role"])
+            credential = self.catalog.mint_credential(db, space, subject, data["role"])
             db.execute("INSERT INTO browser_personal_clients VALUES (?, ?)", (credential["credential"], name))
             return {key: credential[key] for key in ("credential", "space", "role", "token")} | {"name": name}
 
     def revoke(self, space, credential):
         with closing(self.catalog.connect()) as db, db:
-            self.require_space(db, space)
-            changed = db.execute("""DELETE FROM credentials WHERE id=? AND space=?
+            subject = self.subject(self.require_space(db, space))
+            changed = db.execute("""DELETE FROM credentials WHERE id=? AND space=? AND subject=?
                 AND EXISTS (SELECT 1 FROM browser_personal_clients WHERE credential=?)""",
-                                 (credential, space, credential)).rowcount
+                                 (credential, space, subject, credential)).rowcount
             return {"revoked": bool(changed)}
+
+    def require_shared_owner(self, db, space):
+        access = self.require_space(db, space)
+        if not access["owns"] or access["kind"] != "shared":
+            raise KeyError(space)
+
+    def members(self, space):
+        with closing(self.catalog.connect()) as db:
+            self.require_shared_owner(db, space)
+            return [dict(row) for row in db.execute("""SELECT member, role FROM browser_space_members
+                WHERE space=? ORDER BY member""", (space,))]
+
+    def grant(self, space, data):
+        if not isinstance(data, dict) or data.keys() != {"member", "role"}:
+            raise ValueError("Expected a CoForge user ID and role")
+        member = string(data["member"], "user ID", 200, True)
+        role = data["role"]
+        if member == self.owner[2] or role not in ("read", "write", None):
+            raise ValueError("Invalid member or role")
+        with closing(self.catalog.connect()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            self.require_shared_owner(db, space)
+            if role:
+                db.execute("""INSERT INTO browser_space_members VALUES (?, ?, ?)
+                    ON CONFLICT(space, member) DO UPDATE SET role=excluded.role""", (space, member, role))
+            else:
+                db.execute("DELETE FROM browser_space_members WHERE space=? AND member=?", (space, member))
+            if role != "write":
+                db.execute("""DELETE FROM credentials WHERE space=? AND subject=? AND (? IS NULL OR role='write')
+                    AND id IN (SELECT credential FROM browser_personal_clients)""", (space, member, role))
+        return {"member": member, "role": role}

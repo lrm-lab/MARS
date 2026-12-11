@@ -205,6 +205,49 @@ class BrowserLoginSmoke(unittest.TestCase):
         self.assertEqual(exchange(self.endpoint, url(shared), pi["token"])[0], 401)
         self.assertEqual(exchange(self.endpoint, url(shared), codex["token"])[0], 200)
 
+    def test_shared_workspace_grants_revoke_only_one_collaborators_connectors(self):
+        listing = "/coforge/personal-spaces"
+
+        def sign_in(subject):
+            self.provider.override_profile = {"sub": subject}
+            self.provider.override_claims = {"sub": subject}
+            flow, callback = self.begin()
+            _, headers, _ = self.fetch(callback, cookie=flow)
+            return headers["Set-Cookie"].split(";", 1)[0]
+
+        def request(session, path, method="GET", data=None):
+            return self.fetch(path, cookie=session, origin=ORIGIN, method=method, data=data)
+
+        first_session = sign_in("human-a")
+        status, _, shared = request(first_session, listing, "POST", {"name": "Release", "kind": "shared"})
+        self.assertEqual(status, 200)
+        space = shared["space"]
+        clients = listing + f"/{space}/clients"
+        members = listing + f"/{space}/members"
+        owner = request(first_session, clients, "POST", {"name": "Owner Pi", "role": "write"})[2]
+        self.assertEqual(request(first_session, members, "POST",
+                                 {"member": "human-b", "role": "write"})[0], 200)
+        second_session = sign_in("human-b")
+        self.assertEqual(request(second_session, listing)[2]["items"][0]["space"], space)
+        guest = request(second_session, clients, "POST", {"name": "Guest Codex", "role": "write"})[2]
+        guest_read = request(second_session, clients, "POST", {"name": "Guest reader", "role": "read"})[2]
+        self.assertEqual(request(second_session, members, "POST",
+                                 {"member": "human-c", "role": "read"})[0], 404)
+        outsider = sign_in("human-c")
+        self.assertEqual(request(outsider, listing)[2], {"items": []})
+        self.assertEqual(request(outsider, clients)[0], 404)
+        self.provider.override_profile = {"sub": "human-a"}
+        self.assertEqual(request(first_session, members, "POST",
+                                 {"member": "human-b", "role": "read"})[0], 200)
+        self.assertEqual(exchange(self.endpoint, url(space), guest["token"])[0], 401)
+        self.assertEqual(exchange(self.endpoint, url(space), guest_read["token"])[0], 200)
+        self.assertEqual(request(first_session, members, "POST",
+                                 {"member": "human-b", "role": None})[0], 200)
+        self.assertEqual(exchange(self.endpoint, url(space), guest_read["token"])[0], 401)
+        self.assertEqual(exchange(self.endpoint, url(space), owner["token"])[0], 200)
+        self.provider.override_profile = {"sub": "human-b"}
+        self.assertEqual(request(second_session, listing)[2], {"items": []})
+
 
 if __name__ == "__main__":
     unittest.main()

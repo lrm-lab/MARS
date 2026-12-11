@@ -10,6 +10,7 @@ let scopeVersion = 0;
 let searchVersion = 0;
 let nextOffset = null;
 let query = "";
+let availableSpaces = new Map();
 
 function hideToken() {
   id("client-token").value = "";
@@ -21,8 +22,10 @@ function signedOut(message) {
   hideToken();
   id("personal-spaces").hidden = true;
   id("clients").replaceChildren();
+  id("members").replaceChildren();
   memories.replaceChildren();
   spaces.replaceChildren();
+  availableSpaces.clear();
   id("heading").textContent = "登录 MARS";
   id("account").hidden = true;
   logout.hidden = true;
@@ -56,7 +59,9 @@ async function showSpaces(selected) {
   const current = scopeVersion;
   const { items } = await request(personalRoute);
   if (current !== scopeVersion) return;
-  spaces.replaceChildren(...items.map(({ name, space }) => new Option(name, space)));
+  availableSpaces = new Map(items.map((item) => [item.space, item]));
+  spaces.replaceChildren(...items.map(({ name, space, kind }) =>
+    new Option(kind === "shared" ? name + " · 协作" : name, space)));
   id("space-picker").hidden = items.length === 0;
   id("personal-spaces").hidden = false;
   if (items.some(({ space }) => space === selected)) spaces.value = selected;
@@ -66,6 +71,7 @@ async function showSpaces(selected) {
 async function selectSpace() {
   const version = ++scopeVersion;
   const space = spaces.value;
+  const profile = availableSpaces.get(space);
   query = "";
   id("query").value = "";
   hideToken();
@@ -73,11 +79,45 @@ async function selectSpace() {
   id("endpoint").textContent = window.location.origin;
   id("space-id").textContent = space;
   id("clients").replaceChildren();
+  id("members").replaceChildren();
   memories.replaceChildren();
   id("more").hidden = true;
+  const canShare = profile?.kind === "shared" && profile.owner;
+  id("sharing").hidden = !canShare;
+  id("client-write").disabled = profile?.role !== "write";
+  if (id("client-write").disabled) id("create-client").elements.role.value = "read";
   spaceStatus.textContent = space ? "" : "创建一个空间后即可连接客户端。";
   if (!space) return;
-  await Promise.all([showClients(space, version), showMemories(space, version)]);
+  await Promise.all([showClients(space, version), showMemories(space, version),
+    canShare ? showMembers(space, version) : undefined]);
+}
+
+async function showMembers(space, version) {
+  const route = spaceRoute(space) + "/members";
+  const { items } = await request(route);
+  if (version !== scopeVersion) return;
+  id("members").replaceChildren(...items.map(({ member, role }) => {
+    const item = element("li", "");
+    const revoke = element("button", "移除");
+    revoke.type = "button";
+    revoke.className = "button secondary";
+    revoke.setAttribute("aria-label", `移除 ${member} 的空间授权`);
+    revoke.addEventListener("click", async () => {
+      revoke.disabled = true;
+      try {
+        await request(route, "POST", { member, role: null });
+        if (version !== scopeVersion) return;
+        await showMembers(space, version);
+        spaceStatus.textContent = "已移除该协作者的空间授权。";
+      } catch {
+        if (version === scopeVersion) spaceStatus.textContent = "移除失败，请重试。";
+      } finally {
+        revoke.disabled = false;
+      }
+    });
+    item.append(element("span", `${member} · ${role === "write" ? "读写" : "只读"}`), revoke);
+    return item;
+  }));
 }
 
 async function showClients(space, version) {
@@ -165,10 +205,20 @@ function submit(formId, action) {
 
 submit("create-space", async (form) => {
   const version = scopeVersion;
-  const { space } = await request(personalRoute, "POST", { name: new FormData(form).get("name") });
+  const { space } = await request(personalRoute, "POST", Object.fromEntries(new FormData(form)));
   if (version !== scopeVersion) return;
   form.reset();
   await showSpaces(space);
+});
+
+submit("share-space", async (form) => {
+  const space = spaces.value;
+  const version = scopeVersion;
+  await request(spaceRoute(space) + "/members", "POST", Object.fromEntries(new FormData(form)));
+  if (version !== scopeVersion) return;
+  form.reset();
+  await showMembers(space, version);
+  spaceStatus.textContent = "已保存空间授权。";
 });
 
 submit("create-client", async (form) => {
@@ -217,6 +267,7 @@ async function showSession() {
     status.textContent = "已通过 CoForge 验证身份。";
     id("user").textContent = user.name || user.sub;
     id("workspace").textContent = user.workspace_slug || user.workspace_id;
+    id("member-id").textContent = user.sub;
     id("account").hidden = false;
     logout.hidden = false;
     login.hidden = true;

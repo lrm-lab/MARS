@@ -38,7 +38,8 @@ TOKEN = re.compile(r"Bearer (mars_[a-zA-Z0-9_-]{43})")
 ENTRY_ROUTE = re.compile(r"/v1/spaces/([a-f0-9-]{36})/entries(?:/([a-f0-9-]{36}))?")
 MIRROR_ROUTE = re.compile(r"/v1/spaces/([a-f0-9-]{36})/mirrors/([a-f0-9-]{36})")
 PRIVATE_ROUTE = re.compile(r"/v1/spaces/([a-f0-9-]{36})/private-memory")
-BROWSER_SPACES_ROUTE = re.compile(PERSONAL_SPACES + r"(?:/([a-f0-9-]{36})/(clients|entries)(?:/([a-f0-9-]{36}))?)?")
+BROWSER_SPACES_ROUTE = re.compile(PERSONAL_SPACES
+                                  + r"(?:/([a-f0-9-]{36})/(clients|entries|members)(?:/([a-f0-9-]{36}))?)?")
 ENTRY_FIELDS = {"title", "body", "kind", "tags", "pinned"}
 SPACE_ROLES = {
     "user": {"read", "write"},
@@ -405,8 +406,8 @@ class ScopedHandler(JsonHandler):
         viewer = BrowserSpaces(catalog, login.verifier.issuer, login.current(self.headers.get("Cookie", "")))
         if resource == "entries" and self.command == "GET":
             with closing(catalog.connect()) as db:
-                viewer.require_space(db, space)
-            data = self.read_entries(catalog.store(space), space, "user", child, raw_query)
+                kind = viewer.require_space(db, space)["kind"]
+            data = self.read_entries(catalog.store(space), space, kind, child, raw_query)
         elif raw_query:
             raise RequestError(404, "Endpoint not found")
         elif space is None and self.command == "GET":
@@ -419,6 +420,10 @@ class ScopedHandler(JsonHandler):
             data = viewer.issue(space, self.read_memory())
         elif resource == "clients" and child and self.command == "DELETE":
             data = viewer.revoke(space, child)
+        elif resource == "members" and child is None and self.command == "GET":
+            data = {"items": viewer.members(space)}
+        elif resource == "members" and child is None and self.command == "POST":
+            data = viewer.grant(space, self.read_memory())
         else:
             raise RequestError(404, "Endpoint not found")
         self.result(200, data)

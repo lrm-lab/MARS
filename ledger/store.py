@@ -220,8 +220,9 @@ class Store:
         return row
 
     @staticmethod
-    def index(db, entry_id, title, body, labels):
-        db.execute("DELETE FROM entry_fts WHERE id=?", (entry_id,))
+    def index(db, entry_id, title, body, labels, *, replace=True):
+        if replace:
+            db.execute("DELETE FROM entry_fts WHERE id=?", (entry_id,))
         db.execute("INSERT INTO entry_fts VALUES (?,?,?,?)", (entry_id, title, body, " ".join(labels)))
 
     @staticmethod
@@ -363,7 +364,7 @@ class Store:
                 db.execute("""UPDATE entries SET origin_message=NULL WHERE origin=? AND origin_message IS NOT NULL
                     AND NOT EXISTS (SELECT 1 FROM messages WHERE thread=? AND id=entries.origin_message)""", (entry_id, entry_id))
             full_text = (row["text"] for row in self.messages(db, entry_id)) if start else (item[2] for item in messages.values())
-            self.index(db, entry_id, title, "\n".join(full_text), labels)
+            self.index(db, entry_id, title, "\n".join(full_text), labels, replace=old is not None)
             db.execute("""INSERT INTO connector_events VALUES (?,?)
                 ON CONFLICT(source) DO UPDATE SET last_seen=excluded.last_seen""", (source, timestamp))
         return {"id": entry_id, "saved": True, "count": start + len(messages), "revision": revision, "checkpoint": timestamp}
@@ -557,7 +558,7 @@ class Store:
             db.execute("""INSERT INTO entries(id,collection,source,space,title,body,kind,tags,origin,origin_message,pinned,created_at,updated_at,project)
                 VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)""", (entry_id, collection, source, *fields, timestamp, timestamp, project))
         indexed_body = "\n".join(m["text"] for m in self.messages(db, entry_id)) if collection == "threads" else body
-        self.index(db, entry_id, title, indexed_body, labels)
+        self.index(db, entry_id, title, indexed_body, labels, replace=bool(old))
         if profile is not None:
             self.save_profile(db, entry_id, timestamp, profile)
         elif old and old["body"] == body:

@@ -178,9 +178,12 @@ class PrivateRecords:
         return self.result(entry, historical=historical)
 
     @staticmethod
-    def result(entry, *, historical=False):
+    def result(entry, *, historical=False, preview=False):
         name = entry["key"]
         path = f"notes/history/{name}/{entry['revision']}.md" if historical else f"notes/knowledge/{name}.md"
+        if preview:
+            entry = {**entry, "content": entry["content"][:600], "source": entry["source"][:200],
+                     "applicability": entry["applicability"][:150]}
         return {**entry, "path": path}
 
     def list(self, *, conversation=None, inspect_all=False, archived=False, offset=0, limit=5, key=None, kind=None):
@@ -203,7 +206,7 @@ class PrivateRecords:
         with self.store.connect() as db:
             rows = db.execute(f"""SELECT r.document FROM {source} WHERE {where}
                 ORDER BY r.updated_at DESC, r.key, r.revision LIMIT ? OFFSET ?""", (*args, limit + 1, offset)).fetchall()
-        output = {"entries": [self.result(decode_document(row["document"])[0], historical=key is not None)
+        output = {"entries": [self.result(decode_document(row["document"])[0], historical=key is not None, preview=True)
                               for row in rows[:limit]]}
         if len(rows) > limit:
             output["nextOffset"] = offset + limit
@@ -229,7 +232,7 @@ class PrivateRecords:
             if rank > 0:
                 matches.append((rank, stamp, entry))
         matches.sort(key=lambda match: (-match[0], -match[1], match[2]["key"]))
-        result = {"entries": [self.result(entry) for _, _, entry in matches[offset:offset + 10]]}
+        result = {"entries": [self.result(entry, preview=True) for _, _, entry in matches[offset:offset + 10]]}
         if len(matches) > offset + 10:
             result["nextOffset"] = offset + 10
         if len(rows) > 1024:

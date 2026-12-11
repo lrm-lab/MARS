@@ -10,6 +10,7 @@ from pathlib import Path
 import re
 import secrets
 import sqlite3
+from time import time
 from urllib.parse import parse_qs, urlsplit
 import uuid
 
@@ -27,7 +28,7 @@ from .coforge_login import BrowserLogin, CALLBACK, LOGIN, LOGOUT, SESSION, Login
 from .server import JsonHandler
 from .private_records import PrivateRecords, RevisionConflict
 from .store import Store, string
-from .team_mirror import MirrorConflict, SCHEMA as MIRROR_SCHEMA, apply_event, provenance
+from .team_mirror import MirrorConflict, SCHEMA as MIRROR_SCHEMA, apply_event, provenance, status
 
 
 MAX_BODY = 1024 * 1024
@@ -178,8 +179,8 @@ class SpaceCatalog:
         if not path.is_file():
             raise OSError("Space database is missing")
         store = Store(path)
-        with store.connect(write=True) as db:
-            db.execute(MIRROR_SCHEMA)
+        with store.connect() as db:
+            db.executescript(MIRROR_SCHEMA)
         return store
 
     @lru_cache(maxsize=128)
@@ -266,14 +267,17 @@ class ScopedHandler(JsonHandler):
             result = catalog.private_records(space).execute(self.read_memory())
             self.result(200, result)
             return
-        mirror = MIRROR_ROUTE.fullmatch(path) if self.command == "PUT" else None
+        mirror = MIRROR_ROUTE.fullmatch(path) if self.command in {"GET", "PUT"} else None
         if mirror:
             space, source = mirror.groups()
-            catalog.authorize(authorization, space, {"sync"})
+            catalog.authorize(authorization, space, {"sync"}, app_only=app_only)
             if url.query:
                 raise ValueError("Unexpected query")
             source = uuid_argument(source, "source_id")
-            self.result(200, apply_event(catalog.store(space), source, self.read_memory()))
+            store = catalog.store(space)
+            result = (apply_event(store, source, self.read_memory()) if self.command == "PUT"
+                      else status(store, source))
+            self.result(200, result)
             return
         match = ENTRY_ROUTE.fullmatch(path)
         write = self.command == "POST"
@@ -293,6 +297,7 @@ class ScopedHandler(JsonHandler):
             self.result(200, self.read_entries(store, space, kind, entry, url.query))
 
     def read_entries(self, store, space, kind, entry, raw_query):
+        now = time()
         with store.connect() as db:
             db.execute("BEGIN")
             if entry:
@@ -301,25 +306,26 @@ class ScopedHandler(JsonHandler):
                 item = store.get(entry, connection=db)
                 if item["collection"] != "memories":
                     raise KeyError(entry)
-                return self.entry_view(db, item, space, kind)
+                return self.entry_view(db, item, space, kind, now)
             query = parse_qs(raw_query, max_num_fields=3)
             if query.keys() - {"q", "limit", "offset"} or any(len(values) != 1 for values in query.values()):
                 raise ValueError("Unknown or repeated search parameter")
             text = query.get("q", [""])[0]
             offset = max(0, int(query.get("offset", ["0"])[0]))
             criteria = {"collection": "memories", "query": text, "connection": db,
-                        "source": "coforge-team" if kind == "team" else ""}
+                        "source": "coforge-team" if kind == "team" else "",
+                        "team_visible_at": now if kind == "team" else None}
             limit = query.get("limit", [20])[0]
             result = store.search(**criteria, limit=limit, offset=offset)
             if text and not result["items"] and (not offset or not store.search(**criteria, limit=1)["items"]):
                 result = store.search(**criteria, limit=limit, offset=offset, relaxed=True)
-            result["items"] = [self.entry_view(db, item, space, kind) for item in result["items"]]
+            result["items"] = [self.entry_view(db, item, space, kind, now) for item in result["items"]]
             return result
 
     @staticmethod
-    def entry_view(db, item, space, kind):
+    def entry_view(db, item, space, kind, now):
         if kind == "team":
-            item["provenance"] = provenance(db, item["id"])
+            item["provenance"] = provenance(db, item["id"], now)
             if not item["provenance"]:
                 raise KeyError(item["id"])
         item["space"] = space

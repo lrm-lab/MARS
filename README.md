@@ -171,6 +171,8 @@ python3 -m ledger.scoped --data ./scoped-data serve
 
 启动时为 `serve` 提供 `--coforge-issuer`、`--coforge-audience` 和 `--app-origin`。通过受信 HTTPS 入口发布 `/.well-known/coforge-agent-manifest.json` 和 `/coforge/actions/` 下的三个团队只读操作。源同步、私有操作和 Space 管理由内部服务访问。接入真实数据前，需要有实时的 CoForge 访问校验与同步事件来维护本地授权，试用令牌由本机管理员管理。
 
+可用 `python3 -m ledger.coforge_sync --config /path/to/approved-records.json --watch` 从有权限的 CoForge Agent 持续读取已审核条目。配置包含 `coforge_origin`、`mars_origin`、目标 `space`、`token_file`、`lease_seconds` 和显式 `records`。每个条目指定 `id`、`channel_id`、`project_id`、`source_url`，无归属字段用 `null`。把原条目标成 `enabled: false` 可立刻撤回。范围变化、原记录归档或权限拒绝会退出召回。同步暂时失败时，上次确认的内容在租期截止后从检索与直读失效。同一 CoForge 版本连续刷新保留原来源版本。
+
 受信 CoForge 宿主通过内部 `POST /v1/spaces/{space}/private-memory` 调用结构化个人记忆。服务接收显式 `list`、`search`、`get`、`history`、`save`、`archive` 操作。凭证绑定单个 Agent Space，宿主负责确认请求的会话范围。原生导入和导出的文件字节、历史版本及归档状态留在单个 Agent Space 内。
 
 #### 托管用户通过 CoForge 登录
@@ -224,6 +226,7 @@ python3 tests/background_smoke.py
 python3 tests/scoped_smoke.py
 python3 tests/private_records_smoke.py
 python3 tests/scoped_mcp_smoke.py
+python3 tests/coforge_sync_smoke.py
 python3 tests/team_workflow_benchmark.py
 python3 tests/connectors_smoke.py
 python3 tests/scoped_native_smoke.py

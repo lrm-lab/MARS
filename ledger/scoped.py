@@ -25,6 +25,7 @@ from .coforge_identity import (
     trusted_issuer,
 )
 from .coforge_login import BrowserLogin, CALLBACK, LOGIN, LOGOUT, SESSION, LoginDenied
+from .protocol import ROOT
 from .server import JsonHandler
 from .private_records import PrivateRecords, RevisionConflict
 from .store import Store, string
@@ -58,6 +59,11 @@ CREATE TABLE IF NOT EXISTS scoped_creates (
     request_id TEXT PRIMARY KEY, payload_digest TEXT NOT NULL, entry TEXT NOT NULL REFERENCES entries(id)
 );
 """
+HOSTED_STATIC = {
+    "/": ("hosted.html", "text/html; charset=utf-8"),
+    "/coforge/portal.css": ("hosted.css", "text/css; charset=utf-8"),
+    "/coforge/portal.js": ("hosted.js", "application/javascript; charset=utf-8"),
+}
 
 
 class RequestError(Exception):
@@ -240,6 +246,10 @@ class ScopedHandler(JsonHandler):
         path = url.path
         catalog = self.server.catalog
         login = getattr(self.server, "browser_login", None)
+        if login and self.command == "GET" and path in HOSTED_STATIC and not url.query:
+            filename, mime = HOSTED_STATIC[path]
+            self.result(200, (ROOT / "web" / filename).read_bytes(), mime)
+            return
         if login and path in (LOGIN, CALLBACK, SESSION, LOGOUT):
             self.respond_login(login, path, url.query)
             return
@@ -338,7 +348,7 @@ class ScopedHandler(JsonHandler):
             if any(len(values) != 1 for values in params.values()):
                 raise LoginDenied("Invalid CoForge callback")
             session = login.finish(cookie, params.get("state", [None])[0], params.get("code", [None])[0])
-            self.result(303, {}, headers={"Location": SESSION, "Set-Cookie": session})
+            self.result(303, {}, headers={"Location": "/", "Set-Cookie": session})
         elif self.command == "GET" and path == LOGIN and not raw_query:
             location, state_cookie = login.begin()
             self.result(302, {}, headers={"Location": location, "Set-Cookie": state_cookie})

@@ -106,7 +106,7 @@ class BrowserLoginSmoke(unittest.TestCase):
         self.assertEqual(self.provider.token_requests, 0)
         status, headers, _ = self.fetch(callback, cookie=flow_cookie)
         self.assertEqual(status, 303)
-        self.assertEqual(headers["Location"], SESSION)
+        self.assertEqual(headers["Location"], "/")
         self.assertEqual(self.fetch(callback, cookie=flow_cookie)[0], 401)
         self.assertEqual(self.provider.token_requests, 1)
         session = headers["Set-Cookie"].split(";", 1)[0]
@@ -140,6 +140,13 @@ class BrowserLoginSmoke(unittest.TestCase):
         self.assertEqual(data, {"ok": True})
         self.assertIn("Max-Age=0", headers["Set-Cookie"])
         self.assertEqual(self.fetch(SESSION, cookie=session)[0], 401)
+
+    def test_hosted_portal_serves_its_own_login_entrypoint(self):
+        with self.opener.open(self.endpoint + "/", timeout=5) as response:
+            self.assertEqual(response.headers.get_content_type(), "text/html")
+            self.assertIn("使用 CoForge 登录", response.read().decode())
+        with self.opener.open(self.endpoint + "/coforge/portal.js", timeout=5) as response:
+            self.assertEqual(response.headers.get_content_type(), "application/javascript")
 
 
 if __name__ == "__main__":

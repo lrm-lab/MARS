@@ -1,0 +1,120 @@
+:root {
+  color-scheme: light dark;
+  font-family: system-ui, sans-serif;
+  background: #f1f2ee;
+  color: #1f2b28;
+}
+
+body {
+  min-block-size: 100svh;
+  margin: 0;
+  display: grid;
+  place-items: center;
+  padding: 1.25rem;
+  box-sizing: border-box;
+}
+
+.card {
+  box-sizing: border-box;
+  width: min(100%, 28rem);
+  border: 1px solid #d3d9d2;
+  border-radius: 1.25rem;
+  padding: clamp(1.5rem, 7vw, 2.75rem);
+  background: #fff;
+  box-shadow: 0 1rem 3rem #23352a12;
+}
+
+.brand {
+  margin: 0 0 2rem;
+  font-size: 0.9rem;
+  font-weight: 750;
+  letter-spacing: 0.16em;
+}
+
+.brand span {
+  padding-inline-start: 0.6rem;
+  font-weight: 500;
+  letter-spacing: 0;
+  color: #4a6458;
+}
+
+h1 {
+  margin: 0 0 0.65rem;
+  font-size: clamp(1.8rem, 7vw, 2.35rem);
+  letter-spacing: -0.03em;
+}
+
+#status {
+  min-block-size: 1.5em;
+  color: #4d5d56;
+  line-height: 1.55;
+}
+
+.button {
+  display: inline-block;
+  border: 1px solid transparent;
+  border-radius: 0.6rem;
+  padding: 0.75rem 1rem;
+  background: #156954;
+  color: #fff;
+  font: inherit;
+  font-weight: 650;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.button:focus-visible {
+  outline: 3px solid #299b79;
+  outline-offset: 3px;
+}
+
+.button.secondary {
+  border-color: #d3d9d2;
+  background: transparent;
+  color: inherit;
+}
+
+[hidden] {
+  display: none !important;
+}
+
+dl {
+  overflow-wrap: anywhere;
+  margin: 1.5rem 0;
+}
+
+dt {
+  font-size: 0.83rem;
+  color: #4d5d56;
+}
+
+dd {
+  margin: 0.15rem 0 0.9rem;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    background: #17211e;
+    color: #eff4ef;
+  }
+
+  .card {
+    border-color: #46504b;
+    background: #202e29;
+  }
+
+  .brand span,
+  #status,
+  dt {
+    color: #b5cbc0;
+  }
+
+  .button {
+    background: #81d6bd;
+    color: #112720;
+  }
+
+  .button.secondary {
+    border-color: #5c6c63;
+  }
+}

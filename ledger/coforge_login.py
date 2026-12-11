@@ -165,7 +165,7 @@ class BrowserLogin:
                 or not isinstance(claims.get("workspace_id"), str) or not claims["workspace_id"]
                 or claims.get("workspace_role") not in ("owner", "admin", "member")):
             raise LoginDenied("CoForge identity scope is unavailable")
-        return {key: claims[key] for key in ("sub", "workspace_id", "workspace_role", "name")
+        return {key: claims[key] for key in ("sub", "workspace_id", "workspace_slug", "workspace_role", "name")
                 if key in claims and isinstance(claims[key], str)}
 
     def current(self, cookie):

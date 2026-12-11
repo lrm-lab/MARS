@@ -177,7 +177,7 @@ python3 -m ledger.scoped --data ./scoped-data serve
 
 #### 托管用户通过 CoForge 登录
 
-注册 CoForge App 时使用 `<app-origin>/coforge/login/callback` 作为回调，并授权 `openid profile identity`。有受信 HTTPS 入口时，给同一个 `serve` 命令再加 `--coforge-client-secret-file`，用该文件提供 App 的客户端密钥。对浏览器公开 `/coforge/login`、`/coforge/login/callback`、`/coforge/session` 和 `/coforge/logout`。
+注册 CoForge App 时使用 `<app-origin>/coforge/login/callback` 作为回调，并授权 `openid profile identity`。有受信 HTTPS 入口时，给同一个 `serve` 命令再加 `--coforge-client-secret-file`，用该文件提供 App 的客户端密钥。对浏览器公开托管登录页 `/`、`/coforge/portal.css`、`/coforge/portal.js`、`/coforge/login`、`/coforge/login/callback`、`/coforge/session` 和 `/coforge/logout`。
 
 浏览器授权使用 PKCE。服务验证 CoForge ID token 后，从 CoForge UserInfo 取得当前用户和工作区。会话凭证保存在服务进程内，正常情况最多一小时，服务重启后重新登录。受保护请求重新检查 CoForge 的工作区授权。Agent App 和本地连接器各自使用对应的凭证。
 

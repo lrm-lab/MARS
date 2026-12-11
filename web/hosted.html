@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>MARS · 登录</title>
+  <link rel="stylesheet" href="/coforge/portal.css">
+  <script src="/coforge/portal.js" defer></script>
+</head>
+<body>
+  <main class="card">
+    <p class="brand">MARS <span>统一记忆</span></p>
+    <h1 id="heading">登录 MARS</h1>
+    <p id="status" role="status">正在检查 CoForge 会话…</p>
+    <a id="login" class="button" href="/coforge/login" hidden>使用 CoForge 登录</a>
+    <dl id="account" hidden>
+      <dt>CoForge 用户</dt>
+      <dd id="user"></dd>
+      <dt>工作区</dt>
+      <dd id="workspace"></dd>
+    </dl>
+    <button id="logout" class="button secondary" type="button" hidden>退出登录</button>
+  </main>
+</body>
+</html>

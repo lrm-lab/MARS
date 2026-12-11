@@ -95,12 +95,19 @@ class ScopedSmoke(unittest.TestCase):
     def test_team_sharing_is_read_only_and_revoke_takes_effect(self):
         reader_a = self.catalog.issue(self.team, "agent-a", "read")
         reader_b = self.catalog.issue(self.team, "agent-b", "read")
-        team_item = self.create(self.team, self.sync, "shared approved deployment")
+        route = f"/v1/spaces/{self.team}/mirrors/{uuid4()}"
+        event = {"version": 1, "state": "active", "title": "Deployment", "body": "Shared approved deployment",
+                 "source_url": "https://example.test/decision"}
+        self.assertEqual(exchange(self.endpoint, route, reader_a["token"], event, "PUT")[0], 403)
+        status, record = exchange(self.endpoint, route, self.sync, event, "PUT")
+        self.assertEqual(status, 200)
+        team_item = record["entry_id"]
         payload = {"request_id": str(uuid4()), "title": "Unapproved", "body": "Team write blocked"}
         with self.assertRaises(ValueError):
             self.catalog.issue(self.team, "agent-b", "write")
         self.assertEqual(exchange(self.endpoint, url(self.team), self.a_token)[0], 403)
         self.assertEqual(exchange(self.endpoint, url(self.team), reader_a["token"], payload)[0], 403)
+        self.assertEqual(exchange(self.endpoint, url(self.team), self.sync, payload)[0], 403)
         self.assertEqual(exchange(self.endpoint, url(self.team), reader_a["token"])[1]["items"][0]["id"], team_item)
         self.assertEqual(exchange(self.endpoint, url(self.team, "/" + team_item), reader_b["token"])[0], 200)
         updated = subprocess.check_output([
@@ -111,6 +118,57 @@ class ScopedSmoke(unittest.TestCase):
         self.assertEqual(exchange(self.endpoint, url(self.team), reader_a["token"])[0], 401)
         self.assertEqual(exchange(self.endpoint, url(self.team, "/" + team_item), reader_a["token"])[0], 401)
         self.assertEqual(exchange(self.endpoint, url(self.team, "/" + team_item), reader_b["token"])[0], 200)
+
+    def test_people_choose_private_or_collaborative_memory(self):
+        alice = self.catalog.create_space("work", "user", "alice")["space"]
+        bob = self.catalog.create_space("work", "user", "bob")["space"]
+        shared = self.catalog.create_space("work", "shared", "onboarding")["space"]
+        alice_pi = self.catalog.issue(alice, "alice", "write")["token"]
+        alice_codex = self.catalog.issue(alice, "alice", "read")["token"]
+        bob_pi = self.catalog.issue(bob, "bob", "write")["token"]
+        alice_shared = self.catalog.issue(shared, "alice", "write")["token"]
+        bob_shared = self.catalog.issue(shared, "bob", "read")["token"]
+
+        private_note = self.create(alice, alice_pi, "Alice private preferred notebook")
+        self.assertEqual(exchange(self.endpoint, url(alice, "/" + private_note), alice_codex)[0], 200)
+        self.assertEqual(exchange(self.endpoint, url(alice, "/" + private_note), bob_pi)[0], 403)
+        self.assertEqual(exchange(self.endpoint, url(shared, "/" + private_note), bob_shared)[0], 404)
+        with self.assertRaises(ValueError):
+            self.catalog.issue(alice, "bob", "read")
+        shared_note = self.create(shared, alice_shared, "Onboarding approved workflow")
+        self.assertEqual(exchange(self.endpoint, url(shared, "/" + shared_note), bob_pi)[0], 403)
+        self.assertEqual(exchange(self.endpoint, url(shared, "/" + shared_note), bob_shared)[0], 200)
+
+
+    def test_source_versions_and_retraction_survive_retry_and_restart(self):
+        source_id = str(uuid4())
+        route = f"/v1/spaces/{self.team}/mirrors/{source_id}"
+        read = self.catalog.issue(self.team, "release-agent", "read")["token"]
+        v1 = {"version": 1, "state": "active", "title": "Orion cache",
+              "body": "Orion cache expiration is originally 10 minutes",
+              "source_url": "https://example.test/orion/version-1", "pinned": True}
+        v2 = {**v1, "version": 2, "body": "Orion cache expiration is currently 20 minutes",
+              "source_url": "https://example.test/orion/version-2"}
+        status, created = exchange(self.endpoint, route, self.sync, v1, "PUT")
+        self.assertEqual(status, 200)
+        record_url = url(self.team, "/" + created["entry_id"])
+        self.assertEqual(exchange(self.endpoint, route, self.sync, v1, "PUT"), (200, created))
+        self.assertEqual(exchange(self.endpoint, route, self.sync, {**v1, "body": "Conflict"}, "PUT")[0], 409)
+        _, corrected = exchange(self.endpoint, route, self.sync, v2, "PUT")
+        self.assertEqual(corrected["entry_id"], created["entry_id"])
+        status, evidence = exchange(self.endpoint, record_url, read)
+        self.assertEqual(status, 200)
+        self.assertIn("20 minutes", evidence["body"])
+        self.assertEqual(evidence["provenance"],
+                         {"source_id": source_id, "source_version": 2, "source_url": v2["source_url"]})
+        self.assertEqual(exchange(self.endpoint, route, self.sync, v1, "PUT"), (200, corrected))
+        tombstone = {"version": 3, "state": "archived"}
+        status, archived = exchange(self.endpoint, route, self.sync, tombstone, "PUT")
+        self.assertEqual((status, archived["entry_id"]), (200, None))
+        with scoped_server(SpaceCatalog(self.directory)) as restarted:
+            self.assertEqual(exchange(restarted, route, self.sync, v2, "PUT"), (200, archived))
+            self.assertEqual(exchange(restarted, record_url, read)[0], 404)
+            self.assertEqual(exchange(restarted, url(self.team, "?q=orion"), read)[1]["items"], [])
 
     def test_duplicate_writes_and_restart(self):
         data = {"request_id": str(uuid4()), "title": "Retry", "body": "Only one entry"}

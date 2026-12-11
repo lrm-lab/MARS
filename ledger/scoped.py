@@ -15,13 +15,20 @@ import uuid
 
 from .server import JsonHandler
 from .store import Store, string
+from .team_mirror import MirrorConflict, SCHEMA as MIRROR_SCHEMA, apply_event, provenance
 
 
 MAX_BODY = 1024 * 1024
 TOKEN = re.compile(r"Bearer (mars_[a-zA-Z0-9_-]{43})")
 ENTRY_ROUTE = re.compile(r"/v1/spaces/([a-f0-9-]{36})/entries(?:/([a-f0-9-]{36}))?")
+MIRROR_ROUTE = re.compile(r"/v1/spaces/([a-f0-9-]{36})/mirrors/([a-f0-9-]{36})")
 ENTRY_FIELDS = {"title", "body", "kind", "tags", "pinned"}
-SPACE_ROLES = {"agent": {"read", "write"}, "team": {"read", "sync"}}
+SPACE_ROLES = {
+    "user": {"read", "write"},
+    "agent": {"read", "write"},
+    "shared": {"read", "write"},
+    "team": {"read", "sync"},
+}
 CATALOG_SCHEMA = """
 CREATE TABLE IF NOT EXISTS spaces (
     id TEXT PRIMARY KEY, workspace TEXT NOT NULL, kind TEXT NOT NULL, owner TEXT NOT NULL,
@@ -102,8 +109,8 @@ class SpaceCatalog:
                 raise ValueError("Unknown Space")
             if role not in SPACE_ROLES[scope["kind"]]:
                 raise ValueError("Role is unavailable for this Space kind")
-            if scope["kind"] == "agent" and scope["owner"] != subject:
-                raise ValueError("An Agent Space only grants access to its owner")
+            if scope["kind"] in {"user", "agent"} and scope["owner"] != subject:
+                raise ValueError("A private Space only grants access to its owner")
             token = "mars_" + secrets.token_urlsafe(32)
             credential = str(uuid.uuid4())
             db.execute("INSERT INTO credentials VALUES (?, ?, ?, ?, ?)",
@@ -116,25 +123,29 @@ class SpaceCatalog:
             removed = db.execute("DELETE FROM credentials WHERE id=?", (credential,)).rowcount
         return {"revoked": bool(removed)}
 
-    def authorize(self, authorization, space, *, write):
+    def authorize(self, authorization, space, roles):
         bearer = TOKEN.fullmatch(authorization)
         if bearer is None:
             raise RequestError(401, "A Space credential is required")
         with closing(self.connect()) as db:
-            grant = db.execute("SELECT space, role FROM credentials WHERE token_digest=?",
+            grant = db.execute("""SELECT c.space, c.role, s.kind FROM credentials c
+                JOIN spaces s ON s.id=c.space WHERE c.token_digest=?""",
                                (digest(bearer[1]),)).fetchone()
         if grant is None:
             raise RequestError(401, "Invalid Space credential")
-        allowed_roles = {"write", "sync"} if write else {"read", "write", "sync"}
-        if grant["space"] != space or grant["role"] not in allowed_roles:
+        if grant["space"] != space or grant["role"] not in roles:
             raise RequestError(403, "Space permission denied")
+        return grant["kind"]
 
     @lru_cache(maxsize=128)
     def store(self, space):
         path = self.memory_path(space)
         if not path.is_file():
             raise OSError("Space database is missing")
-        return Store(path)
+        store = Store(path)
+        with store.connect(write=True) as db:
+            db.execute(MIRROR_SCHEMA)
+        return store
 
 
 def save_memory(store, data):
@@ -170,6 +181,8 @@ class ScopedHandler(JsonHandler):
     def dispatch(self):
         try:
             self.respond()
+        except MirrorConflict as error:
+            self.result(409, {"error": str(error)})
         except RequestError as error:
             self.result(error.status, {"error": str(error)})
         except KeyError:
@@ -182,38 +195,63 @@ class ScopedHandler(JsonHandler):
 
     def respond(self):
         url = urlsplit(self.path)
+        catalog = self.server.catalog
+        authorization = self.headers.get("Authorization", "")
+        mirror = MIRROR_ROUTE.fullmatch(url.path) if self.command == "PUT" else None
+        if mirror:
+            space, source = mirror.groups()
+            catalog.authorize(authorization, space, {"sync"})
+            if url.query:
+                raise ValueError("Unexpected query")
+            source = uuid_argument(source, "source_id")
+            self.result(200, apply_event(catalog.store(space), source, self.read_memory()))
+            return
         match = ENTRY_ROUTE.fullmatch(url.path)
         write = self.command == "POST"
         if match is None or (write and match[2]) or self.command not in {"GET", "POST"}:
             raise RequestError(404, "Endpoint not found")
         space, entry = match.groups()
-        catalog = self.server.catalog
-        catalog.authorize(self.headers.get("Authorization", ""), space, write=write)
+        roles = {"write"} if write else {"read", "write", "sync"}
+        kind = catalog.authorize(authorization, space, roles)
         store = catalog.store(space)
         if write:
             if url.query:
                 raise ValueError("Unexpected query")
             item = save_memory(store, self.read_memory())
-        elif entry:
-            if url.query:
-                raise ValueError("Unexpected query")
-            item = store.get(entry)
-            if item["collection"] != "memories":
-                raise KeyError(entry)
+            item["space"] = space
+            self.result(200, item)
         else:
-            query = parse_qs(url.query, max_num_fields=3)
+            self.result(200, self.read_entries(store, space, kind, entry, url.query))
+
+    def read_entries(self, store, space, kind, entry, raw_query):
+        with store.connect() as db:
+            db.execute("BEGIN")
+            if entry:
+                if raw_query:
+                    raise ValueError("Unexpected query")
+                item = store.get(entry, connection=db)
+                if item["collection"] != "memories":
+                    raise KeyError(entry)
+                return self.entry_view(db, item, space, kind)
+            query = parse_qs(raw_query, max_num_fields=3)
             if query.keys() - {"q", "limit", "offset"} or any(len(values) != 1 for values in query.values()):
                 raise ValueError("Unknown or repeated search parameter")
             result = store.search(collection="memories", query=query.get("q", [""])[0],
-                                  limit=query.get("limit", [20])[0], offset=query.get("offset", [0])[0])
-            for item in result["items"]:
-                item["space"] = space
-            self.result(200, result)
-            return
-        item["space"] = space
-        self.result(200, item)
+                                  limit=query.get("limit", [20])[0], offset=query.get("offset", [0])[0],
+                                  source="coforge-team" if kind == "team" else "", connection=db)
+            result["items"] = [self.entry_view(db, item, space, kind) for item in result["items"]]
+            return result
 
-    do_GET = do_POST = do_PATCH = do_DELETE = dispatch
+    @staticmethod
+    def entry_view(db, item, space, kind):
+        if kind == "team":
+            item["provenance"] = provenance(db, item["id"])
+            if not item["provenance"]:
+                raise KeyError(item["id"])
+        item["space"] = space
+        return item
+
+    do_GET = do_POST = do_PUT = do_PATCH = do_DELETE = dispatch
 
 
 def main():

@@ -149,14 +149,21 @@ python3 -m ledger.scoped --data ./scoped-data issue --space "<space UUID>" --sub
 python3 -m ledger.scoped --data ./scoped-data serve
 ```
 
-`issue` 仅在创建时返回 bearer 凭证。客户端通过 `Authorization` 请求头把凭证交给 `http://127.0.0.1:14244`。一个凭证只可访问一个 Space。Agent Space 仅给所有者发放 `read` 或 `write`；团队 Space 给成员发放 `read`，专用同步主体可持有 `sync`。
+`issue` 仅在创建时返回 bearer 凭证。客户端通过 `Authorization` 请求头把凭证交给 `http://127.0.0.1:14244`。一个凭证只可访问一个 Space。一个人的 Pi 和 Codex 可各持一枚属于同一私有 Space 的凭证。
+
+| Space 类型 | 谁能获得凭证 |
+| --- | --- |
+| `user`、`agent` | 私有空间所有者可获得 `read` 或 `write` |
+| `shared` | 受邀协作者可获得 `read` 或 `write` |
+| `team` | CoForge 团队投影成员可获得 `read`，专用同步主体可获得 `sync` |
 
 - `GET /v1/spaces/{space}/entries` 支持 `q`、`limit` 和 `offset`。
 - `GET /v1/spaces/{space}/entries/{id}` 读取该空间的长期记忆。
 - `POST /v1/spaces/{space}/entries` 保存长期记忆。提交 `request_id`（UUID）、`title` 和 `body`。用同一请求 ID 重试时沿用原内容。
+- `PUT /v1/spaces/{space}/mirrors/{source_id}` 由 `sync` 主体应用一条已审核的团队记录。源记录 ID 用 UUID。事件用整数 `version` 与 `state`；`active` 还带 `title`、`body`、HTTPS `source_url`。用 `archived` 或 `deleted` 让记录退出搜索和直读。旧事件重放时保留当前版本。通过团队检索或直读可获得来源 ID、版本和地址。
 - 用 `python3 -m ledger.scoped --data ./scoped-data revoke --credential "<credential UUID>"` 撤销凭证。撤销提交后发起的新请求会被拒绝。
 
-试用支持关键词检索、读取与幂等新建。CoForge 登录、团队源事件和个人记忆迁移使用后续的集成接口。
+试用支持关键词检索、读取与幂等新建。团队同步写入由专用凭证通过投影入口执行。CoForge 登录、源事件导出与个人记忆迁移使用后续的集成接口。
 
 ## 验证
 

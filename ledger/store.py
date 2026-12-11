@@ -2,7 +2,7 @@ import json
 import re
 import sqlite3
 import uuid
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -368,9 +368,10 @@ class Store:
                 ON CONFLICT(source) DO UPDATE SET last_seen=excluded.last_seen""", (source, timestamp))
         return {"id": entry_id, "saved": True, "count": start + len(messages), "revision": revision, "checkpoint": timestamp}
 
-    def get(self, entry_id, message_id="", text_offset=0):
-        with self.connect() as db:
-            db.execute("BEGIN")
+    def get(self, entry_id, message_id="", text_offset=0, *, connection=None):
+        with self.connect() if connection is None else nullcontext(connection) as db:
+            if connection is None:
+                db.execute("BEGIN")
             item = self.unpack(self.need_entry(db, entry_id))
             if message_id:
                 message = db.execute("SELECT id,role,text,time,ordinal FROM messages WHERE thread=? AND id=?",
@@ -399,7 +400,8 @@ class Store:
                 WHERE a=? OR b=? ORDER BY entries.title""", (entry_id, entry_id, entry_id)))
             return item
 
-    def search(self, space="default", collection="", query="", source="", limit=50, offset=0, relaxed=False):
+    def search(self, space="default", collection="", query="", source="", limit=50, offset=0, relaxed=False,
+               *, connection=None):
         if collection and collection not in COLLECTIONS:
             raise ValueError("Unknown collection")
         query = string(query, "search", 400)
@@ -442,7 +444,7 @@ class Store:
                 ELSE substr(e.body,1,350) END AS excerpt"""
             from_table = "entries e"
             order = "e.pinned DESC, e.updated_at DESC"
-        with self.connect() as db:
+        with self.connect() if connection is None else nullcontext(connection) as db:
             cursor = db.execute(f"""SELECT {select}, (SELECT state FROM topic_reviews WHERE topic=e.id) AS topic_state
                 , (SELECT count(*) FROM topic_sources s WHERE s.topic=e.id) AS topic_source_count
                 FROM {from_table} WHERE {' AND '.join(where)}
@@ -567,15 +569,18 @@ class Store:
 
     def delete(self, entry_id):
         with self.connect(write=True) as db:
-            old = self.need_entry(db, entry_id)
-            if old["collection"] == "threads":
-                db.execute("INSERT OR IGNORE INTO ignored_threads VALUES (?,?)", (old["source"], old["native_id"]))
-            if old["collection"] == "topics":
-                db.execute("""INSERT OR IGNORE INTO suppressed_crystals(space,cluster)
-                    SELECT space,cluster FROM topic_reviews WHERE topic=?""", (entry_id,))
-            db.execute("UPDATE entries SET origin_message=NULL WHERE origin=?", (entry_id,))
-            db.execute("DELETE FROM entry_fts WHERE id=?", (entry_id,))
-            db.execute("DELETE FROM entries WHERE id=?", (entry_id,))
+            self.delete_entry(db, entry_id)
+
+    def delete_entry(self, db, entry_id):
+        old = self.need_entry(db, entry_id)
+        if old["collection"] == "threads":
+            db.execute("INSERT OR IGNORE INTO ignored_threads VALUES (?,?)", (old["source"], old["native_id"]))
+        if old["collection"] == "topics":
+            db.execute("""INSERT OR IGNORE INTO suppressed_crystals(space,cluster)
+                SELECT space,cluster FROM topic_reviews WHERE topic=?""", (entry_id,))
+        db.execute("UPDATE entries SET origin_message=NULL WHERE origin=?", (entry_id,))
+        db.execute("DELETE FROM entry_fts WHERE id=?", (entry_id,))
+        db.execute("DELETE FROM entries WHERE id=?", (entry_id,))
 
     def versions(self, entry_id):
         with self.connect() as db:

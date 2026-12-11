@@ -17,6 +17,9 @@ KEY = re.compile(r"[a-z0-9][a-z0-9_-]{0,79}")
 REVISION = re.compile(r"[a-f0-9]{64}")
 KINDS = {"fact", "decision", "preference", "experience"}
 MAX_TRANSFER_BYTES = 128 * 1024 * 1024
+SEARCH_SCAN_SIZE = 1024
+SEARCH_RESULT_SIZE = 10
+MAX_SEARCH_OFFSET = 10_000_000  # CoForge local memory command limit
 COMMAND_FIELDS = {
     "list": {"offset", "archived", "kind", "conversationId", "allConversations"},
     "search": {"query", "offset", "archived", "conversationId"},
@@ -289,23 +292,34 @@ class PrivateRecords:
             if re.search(r"[\u3400-\u9fff]", term):
                 terms.update(term[index:index + 2] for index in range(len(term) - 1))
         scope = scope_uuid(conversation)
+        # Preserve offsets within the first scan and encode later scans in the same integer.
+        stride = SEARCH_SCAN_SIZE + 1
+        scan_page, match_offset = divmod(offset, stride)
         with self.store.connect() as db:
             rows = db.execute("""SELECT r.document FROM private_revisions r
                 JOIN private_heads h ON (r.key,r.revision)=(h.key,h.revision)
                 WHERE (r.conversation IS NULL OR r.conversation=?) AND r.state=?
-                ORDER BY r.updated_at DESC, r.key LIMIT 1025""",
-                              (scope, "archived" if archived else "active")).fetchall()
+                ORDER BY r.updated_at DESC, r.key LIMIT ? OFFSET ?""",
+                              (scope, "archived" if archived else "active",
+                               SEARCH_SCAN_SIZE + 1, scan_page * SEARCH_SCAN_SIZE)).fetchall()
         matches = []
-        for row in rows[:1024]:
+        for row in rows[:SEARCH_SCAN_SIZE]:
             entry, stamp = decode_document(row["document"])
             rank = score(entry, wanted, terms)
             if rank > 0:
                 matches.append((rank, stamp, entry))
         matches.sort(key=lambda match: (-match[0], -match[1], match[2]["key"]))
-        result = {"entries": [self.result(entry, preview=True) for _, _, entry in matches[offset:offset + 10]]}
-        if len(matches) > offset + 10:
-            result["nextOffset"] = offset + 10
-        if len(rows) > 1024:
+        next_match = match_offset + SEARCH_RESULT_SIZE
+        result = {"entries": [self.result(entry, preview=True) for _, _, entry in matches[match_offset:next_match]]}
+        has_more_to_scan = len(rows) > SEARCH_SCAN_SIZE
+        next_offset = None
+        if next_match < len(matches):
+            next_offset = offset + SEARCH_RESULT_SIZE
+        elif has_more_to_scan:
+            next_offset = (scan_page + 1) * stride
+        if next_offset is not None and next_offset <= MAX_SEARCH_OFFSET:
+            result["nextOffset"] = next_offset
+        if has_more_to_scan or (next_offset is not None and next_offset > MAX_SEARCH_OFFSET):
             result["incomplete"] = True
         return result
 
@@ -455,8 +469,9 @@ class PrivateRecords:
         archived = command.get("archived", False)
         offset = command.get("offset", 0)
         kind = command.get("kind")
+        max_offset = MAX_SEARCH_OFFSET if operation == "search" else 100_000
         if (type(inspect_all) is not bool or inspect_all and conversation or type(archived) is not bool
-                or type(offset) is not int or not 0 <= offset <= 100_000
+                or type(offset) is not int or not 0 <= offset <= max_offset
                 or kind is not None and (not isinstance(kind, str) or kind not in KINDS)):
             raise ValueError("Invalid memory scope or options")
         if operation == "list":

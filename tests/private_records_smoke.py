@@ -100,6 +100,27 @@ class PrivateRecordsSmoke(unittest.TestCase):
             other.get("launch", inspect_all=True)
         self.assertEqual(other.export_bundle(), [])
 
+    def test_search_can_continue_past_an_empty_scan_page_without_mixing_conversations(self):
+        def record(key, content, stamp, scope=None):
+            return {"key": key, "history": [], "current": export_doc(key, content, scope=scope, stamp=stamp)}
+
+        newer = [record(f"daily-{i:04}", "Routine status", "2026-12-02T08:00:00.000Z") for i in range(1024)]
+        older = [record(f"release-{i:02}", "Vesper launch threshold", "2026-12-01T08:00:00.000Z")
+                 for i in range(12)]
+        hidden = record("private", "Vesper launch threshold", "2026-12-01T08:00:00.000Z", str(uuid4()))
+        self.memory.import_bundle([*newer, *older, hidden])
+
+        command = {"operation": "search", "query": "vesper"}
+        first = self.memory.execute(command)
+        self.assertEqual(first["entries"], [])
+        self.assertTrue(first["incomplete"])
+        second = self.memory.execute({**command, "offset": first["nextOffset"]})
+        third = self.memory.execute({**command, "offset": second["nextOffset"]})
+        self.assertEqual(len(second["entries"]), 10)
+        self.assertEqual([item["key"] for item in [*second["entries"], *third["entries"]]],
+                         [item["key"] for item in older])
+        self.assertNotIn("nextOffset", third)
+
     def test_transfer_file_is_bound_to_source_agent_and_never_overwrites(self):
         binding = {"issuer": "https://coforge.test/oidc", "workspace": "workspace-a", "agent": "agent-a"}
         self.memory.save("launch", "new", fields=FIELDS)

@@ -159,7 +159,7 @@ def replace_channel_grants(db, issuer, workspace, space, generation, members, se
     return {"renewed": len(members), "revoked": len(removed)}
 
 
-def accessible_spaces(db, identity, space=None):
+def accessible_spaces(db, identity, space=None, *, team_only=False):
     issuer, workspace, agent = identity
     rows = db.execute("""SELECT s.id, s.kind
         FROM spaces s JOIN coforge_spaces c ON c.space=s.id
@@ -167,7 +167,8 @@ def accessible_spaces(db, identity, space=None):
         LEFT JOIN coforge_team_access acl ON acl.issuer=a.issuer AND acl.workspace=a.workspace
             AND acl.agent=a.agent AND acl.space=s.id
         WHERE s.workspace=? AND (? IS NULL OR s.id=?)
+            AND (NOT ? OR s.kind='team')
             AND ((s.kind='agent' AND s.owner=a.agent AND a.personal=1)
               OR (s.kind='team' AND a.team=1 AND acl.expires_at>?))
-        ORDER BY s.id LIMIT ?""", (issuer, agent, workspace, space, space, time(), 1 if space else 200))
+        ORDER BY s.id LIMIT ?""", (issuer, agent, workspace, space, space, team_only, time(), 1 if space else 200))
     return [dict(row) for row in rows]

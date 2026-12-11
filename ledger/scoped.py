@@ -186,7 +186,7 @@ class SpaceCatalog:
             removed = db.execute("DELETE FROM credentials WHERE id=?", (credential,)).rowcount
         return {"revoked": bool(removed)}
 
-    def coforge_spaces(self, authorization, space=None):
+    def coforge_spaces(self, authorization, space=None, *, team_only=False):
         if self.coforge is None:
             raise RequestError(401, "A Space credential is required")
         try:
@@ -194,7 +194,7 @@ class SpaceCatalog:
         except InvalidAgentToken:
             raise RequestError(401, "Invalid CoForge Agent credential") from None
         with closing(self.connect()) as db:
-            return accessible_spaces(db, identity, space)
+            return accessible_spaces(db, identity, space, team_only=team_only)
 
     def authorize(self, authorization, space, roles, *, app_only=False):
         bearer = None if app_only else TOKEN.fullmatch(authorization)
@@ -333,8 +333,7 @@ class ScopedHandler(JsonHandler):
                 raise RequestError(404, "Endpoint not found")
             path = path[len(APP_PREFIX):]
             if path == "/spaces" and not url.query:
-                self.result(200, {"items": [item for item in catalog.coforge_spaces(authorization)
-                                            if item["kind"] == "team"]})
+                self.result(200, {"items": catalog.coforge_spaces(authorization, team_only=True)})
                 return
             path = "/v1" + path
         private = PRIVATE_ROUTE.fullmatch(path) if self.command == "POST" else None

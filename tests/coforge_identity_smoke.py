@@ -231,6 +231,34 @@ class IdentitySmoke(unittest.TestCase):
         confirm_access("agent-b", [other], [self.team])
         confirm_access("agent-c", [other], [self.team])
 
+    def test_enabling_personal_memory_does_not_hide_a_team_space_at_the_listing_limit(self):
+        agent = "agent-listing-limit"
+        private = "00000000-0000-4000-8000-000000000001"
+        teams = [f"10000000-0000-4000-8000-{index:012x}" for index in range(200)]
+        with closing(self.catalog.connect()) as db, db:
+            db.executemany("INSERT INTO spaces VALUES (?, ?, ?, ?)", [
+                (private, WORK, "agent", agent),
+                *((space, WORK, "team", f"listing-team-{index}") for index, space in enumerate(teams)),
+            ])
+            db.executemany("INSERT INTO coforge_spaces VALUES (?, ?)",
+                           ((space, ISSUER) for space in (private, *teams)))
+            set_modes(db, ISSUER, WORK, agent, team=True)
+            for space in teams:
+                set_team_access(db, ISSUER, WORK, agent, space, 300)
+
+        def list_teams():
+            status, response = exchange(self.endpoint, APP_PREFIX + "/spaces", self.bearer(agent))
+            self.assertEqual(status, 200)
+            return [item["id"] for item in response["items"]]
+
+        self.assertEqual(list_teams(), teams)
+        with closing(self.catalog.connect()) as db, db:
+            set_modes(db, ISSUER, WORK, agent, personal=True)
+        self.assertEqual(list_teams(), teams)
+        with closing(self.catalog.connect()) as db, db:
+            set_team_access(db, ISSUER, WORK, agent, teams[0], 0)
+        self.assertEqual(list_teams(), teams[1:])
+
 
 if __name__ == "__main__":
     unittest.main()

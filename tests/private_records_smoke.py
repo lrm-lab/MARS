@@ -100,6 +100,22 @@ class PrivateRecordsSmoke(unittest.TestCase):
             other.get("launch", inspect_all=True)
         self.assertEqual(other.export_bundle(), [])
 
+    def test_transfer_file_is_bound_to_source_agent_and_never_overwrites(self):
+        binding = {"issuer": "https://coforge.test/oidc", "workspace": "workspace-a", "agent": "agent-a"}
+        self.memory.save("launch", "new", fields=FIELDS)
+        path = self.root / "bundle.json"
+        self.assertEqual(self.memory.export_file(path, binding), {"count": 1})
+        original = path.read_bytes()
+        with self.assertRaises(FileExistsError):
+            self.memory.export_file(path, binding)
+        self.assertEqual(path.read_bytes(), original)
+        destination = PrivateRecords(Store(self.root / "second.db"))
+        with self.assertRaises(ValueError):
+            destination.import_file(path, {**binding, "agent": "agent-b"})
+        self.assertEqual(destination.export_bundle(), [])
+        self.assertEqual(destination.import_file(path, binding), {"count": 1})
+        self.assertEqual(destination.export_bundle(), self.memory.export_bundle())
+
 
 if __name__ == "__main__":
     unittest.main()

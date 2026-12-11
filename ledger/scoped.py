@@ -106,6 +106,15 @@ class SpaceCatalog:
         db.execute("PRAGMA foreign_keys=ON")
         return db
 
+    def agent_binding(self, space):
+        with closing(self.connect()) as db:
+            row = db.execute("""SELECT s.workspace, s.owner AS agent, c.issuer FROM spaces s
+                LEFT JOIN coforge_spaces c ON c.space=s.id WHERE s.id=? AND s.kind='agent'""",
+                             (space,)).fetchone()
+        if row is None:
+            raise ValueError("Expected an Agent-private Space")
+        return dict(row)
+
     def memory_path(self, space):
         return self.root / space / "memories.sqlite3"
 
@@ -395,6 +404,10 @@ def main():
     modes.add_argument("--team", action=argparse.BooleanOptionalAction)
     team_access.add_argument("--space", required=True)
     team_access.add_argument("--seconds", type=int, required=True)
+    for name in ("private-import", "private-export"):
+        transfer = commands.add_parser(name)
+        transfer.add_argument("--space", required=True)
+        transfer.add_argument("--file", required=True, type=Path)
     args = parser.parse_args()
     try:
         verifier = None
@@ -439,10 +452,18 @@ def main():
                     else:
                         space = uuid_argument(args.space, "space")
                         result = set_team_access(db, issuer, workspace, agent, space, args.seconds)
+            case "private-import" | "private-export":
+                space = uuid_argument(args.space, "space")
+                binding = catalog.agent_binding(space)
+                records = catalog.private_records(space)
+                if args.command == "private-import":
+                    result = records.import_file(args.file, binding)
+                else:
+                    result = records.export_file(args.file, binding)
         print(json.dumps(result, ensure_ascii=False))
     except KeyboardInterrupt:
         pass
-    except (ValueError, OSError, sqlite3.DatabaseError) as error:
+    except (ValueError, OSError, sqlite3.DatabaseError, RevisionConflict, KeyError, TypeError) as error:
         parser.exit(1, f"MARS Space API: {error}\n")
 
 

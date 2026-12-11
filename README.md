@@ -175,6 +175,8 @@ python3 -m ledger.scoped --data ./scoped-data serve
 
 受信 CoForge 宿主通过内部 `POST /v1/spaces/{space}/private-memory` 调用结构化个人记忆。服务接收显式 `list`、`search`、`get`、`history`、`save`、`archive` 操作。凭证绑定单个 Agent Space，宿主负责确认请求的会话范围。原生导入和导出的文件字节、历史版本及归档状态留在单个 Agent Space 内。
 
+管理员可在受控存储中运行 `python3 -m ledger.scoped --data /path/to/data private-export --space <Agent Space UUID> --file /path/to/new-bundle.json`。导出的文件绑定 CoForge issuer、工作区和 Agent ID，并保留原始记录字节。用同一组绑定在目标 Space 运行 `private-import`，对账通过后再由 CoForge 侧切换后端。
+
 #### 托管用户通过 CoForge 登录
 
 注册 CoForge App 时使用 `<app-origin>/coforge/login/callback` 作为回调，并授权 `openid profile identity`。有受信 HTTPS 入口时，给同一个 `serve` 命令再加 `--coforge-client-secret-file`，用该文件提供 App 的客户端密钥。对浏览器公开托管登录页 `/`、`/coforge/portal.css`、`/coforge/portal.js`、`/coforge/login`、`/coforge/login/callback`、`/coforge/session` 和 `/coforge/logout`。

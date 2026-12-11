@@ -6,7 +6,9 @@ Conversation scope is a host-verified value, independent of the memory document.
 from datetime import datetime, timezone
 from hashlib import sha256
 import json
+import os
 import re
+from tempfile import NamedTemporaryFile
 from unicodedata import normalize
 from uuid import UUID
 
@@ -14,6 +16,7 @@ from uuid import UUID
 KEY = re.compile(r"[a-z0-9][a-z0-9_-]{0,79}")
 REVISION = re.compile(r"[a-f0-9]{64}")
 KINDS = {"fact", "decision", "preference", "experience"}
+MAX_TRANSFER_BYTES = 128 * 1024 * 1024
 COMMAND_FIELDS = {
     "list": {"offset", "archived", "kind", "conversationId", "allConversations"},
     "search": {"query", "offset", "archived", "conversationId"},
@@ -305,6 +308,28 @@ class PrivateRecords:
                 else:
                     memory["history"].append(doc)
         return list(result.values())
+
+    def import_file(self, path, binding):
+        with path.open("rb") as source:
+            raw = source.read(MAX_TRANSFER_BYTES + 1)
+        if len(raw) > MAX_TRANSFER_BYTES:
+            raise ValueError("Private memory transfer is too large")
+        bundle = json.loads(raw)
+        if not isinstance(bundle, dict) or bundle.get("binding") != binding or bundle.get("version") != 1:
+            raise ValueError("Private memory transfer belongs to another Agent or workspace")
+        return self.import_bundle(bundle["records"])
+
+    def export_file(self, path, binding):
+        records = self.export_bundle()
+        data = json.dumps({"version": 1, "binding": binding, "records": records}, ensure_ascii=False).encode()
+        if len(data) > MAX_TRANSFER_BYTES:
+            raise ValueError("Private memory transfer is too large")
+        with NamedTemporaryFile(dir=path.parent) as target:
+            target.write(data)
+            target.flush()
+            os.fsync(target.fileno())
+            os.link(target.name, path)
+        return {"count": len(records)}
 
     def execute(self, command):
         if not isinstance(command, dict):

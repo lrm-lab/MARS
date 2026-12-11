@@ -1,0 +1,256 @@
+"""Lossless CoForge structured-memory migration and private revision storage.
+
+The caller supplies a Store already bound to a single authorized Agent Space.
+Conversation scope is a host-verified value, independent of the memory document.
+"""
+from datetime import datetime, timezone
+from hashlib import sha256
+import json
+import re
+from uuid import UUID
+
+
+KEY = re.compile(r"[a-z0-9][a-z0-9_-]{0,79}")
+REVISION = re.compile(r"[a-f0-9]{64}")
+KINDS = {"fact", "decision", "preference", "experience"}
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS private_revisions (
+    key TEXT NOT NULL, revision TEXT NOT NULL, conversation TEXT,
+    updated_at REAL NOT NULL, state TEXT NOT NULL, document TEXT NOT NULL,
+    PRIMARY KEY (key, revision)
+);
+CREATE TABLE IF NOT EXISTS private_heads (
+    key TEXT PRIMARY KEY, revision TEXT NOT NULL,
+    FOREIGN KEY (key, revision) REFERENCES private_revisions(key, revision)
+);
+"""
+
+
+class RevisionConflict(Exception):
+    """The submitted expected revision differs from the current version."""
+
+
+def key_name(value):
+    if not isinstance(value, str) or not KEY.fullmatch(value):
+        raise ValueError("Invalid memory key")
+    return value
+
+
+def revision_name(value):
+    if not isinstance(value, str) or not REVISION.fullmatch(value):
+        raise ValueError("Invalid memory revision")
+    return value
+
+
+def scope_uuid(value):
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise ValueError("Invalid conversation scope")
+    return str(UUID(value))
+
+
+def bounded_text(data, field, maximum, *, optional=False):
+    value = data.get(field)
+    if (not isinstance(value, str) or "\0" in value or not optional and not value.strip()
+            or len(value.encode("utf-16-le")) // 2 > maximum):
+        raise ValueError(f"Invalid memory {field}")
+    return value
+
+
+def record_fields(data):
+    kind = data.get("kind")
+    if not isinstance(kind, str) or kind not in KINDS:
+        raise ValueError("Invalid memory kind")
+    return {
+        "key": key_name(data.get("key")),
+        "title": bounded_text(data, "title", 200),
+        "source": bounded_text(data, "source", 1000),
+        "kind": kind,
+        "applicability": bounded_text(data, "applicability", 300, optional=True),
+        "content": bounded_text(data, "content", 16000),
+    }
+
+
+def decode_document(document):
+    if not isinstance(document, str) or not document.startswith("---\n") or len(document.encode()) > 128 * 1024:
+        raise ValueError("Invalid CoForge memory document")
+    header, delimiter, content = document[4:].partition("\n---\n")
+    if not delimiter or "\n" in header:
+        raise ValueError("Invalid CoForge memory header")
+    values = json.loads(header)
+    if not isinstance(values, dict):
+        raise ValueError("Invalid CoForge memory header")
+    format_name = values.get("format")
+    scope = scope_uuid(values.get("conversationId"))
+    if format_name not in ("coforge-memory-v1", "coforge-memory-v2") or (
+            format_name == "coforge-memory-v2" and scope is None):
+        raise ValueError("Unknown CoForge memory format")
+    stamp = values.get("updatedAt")
+    if not isinstance(stamp, str):
+        raise ValueError("Invalid memory update time")
+    updated = datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+    if updated.tzinfo is None:
+        raise ValueError("Memory update time must include an offset")
+    state = values.get("status")
+    if state not in ("active", "archived"):
+        raise ValueError("Invalid memory state")
+    result = record_fields({**values, "content": content.rstrip()})
+    result.update(updatedAt=stamp, status=state, revision=sha256(document.encode()).hexdigest())
+    if scope:
+        result["conversationId"] = scope
+    return result, updated.timestamp()
+
+
+def make_document(fields, scope, state):
+    content = fields["content"]
+    metadata = {"format": "coforge-memory-v2" if scope else "coforge-memory-v1",
+                **{key: value for key, value in fields.items() if key != "content"}}
+    if scope:
+        metadata["conversationId"] = scope
+    metadata["status"] = state
+    metadata["updatedAt"] = datetime.now(timezone.utc).isoformat(timespec="microseconds").replace("+00:00", "Z")
+    return "---\n" + json.dumps(metadata, ensure_ascii=False, separators=(",", ":")) + "\n---\n" + content + "\n"
+
+
+def visible(record, conversation, inspect_all=False):
+    scope = record.get("conversationId")
+    return inspect_all or scope is None or scope == conversation
+
+
+class PrivateRecords:
+    def __init__(self, store):
+        self.store = store
+        with store.connect() as db:
+            db.executescript(SCHEMA)
+
+    @staticmethod
+    def record(db, key, revision=None):
+        if revision is None:
+            return db.execute("""SELECT r.* FROM private_heads h
+                JOIN private_revisions r ON (r.key,r.revision)=(h.key,h.revision) WHERE h.key=?""",
+                              (key,)).fetchone()
+        return db.execute("SELECT * FROM private_revisions WHERE key=? AND revision=?", (key, revision)).fetchone()
+
+    @staticmethod
+    def insert(db, document, entry, stamp):
+        db.execute("""INSERT INTO private_revisions VALUES (?, ?, ?, ?, ?, ?)
+            ON CONFLICT(key, revision) DO NOTHING""",
+                   (entry["key"], entry["revision"], entry.get("conversationId"), stamp, entry["status"], document))
+
+    @staticmethod
+    def set_head(db, entry):
+        db.execute("""INSERT INTO private_heads VALUES (?,?)
+            ON CONFLICT(key) DO UPDATE SET revision=excluded.revision""", (entry["key"], entry["revision"]))
+
+    def get(self, key, *, revision=None, conversation=None, inspect_all=False):
+        key = key_name(key)
+        if revision is not None:
+            revision_name(revision)
+        with self.store.connect() as db:
+            db.execute("BEGIN")
+            current = self.record(db, key)
+            historical = revision is not None and (current is None or current["revision"] != revision)
+            row = self.record(db, key, revision) if historical else current
+        if row is None:
+            raise KeyError("Memory not found")
+        entry, _ = decode_document(row["document"])
+        if not visible(entry, scope_uuid(conversation), inspect_all):
+            raise KeyError("Memory not found")
+        return self.result(entry, historical=historical)
+
+    @staticmethod
+    def result(entry, *, historical=False):
+        name = entry["key"]
+        path = f"notes/history/{name}/{entry['revision']}.md" if historical else f"notes/knowledge/{name}.md"
+        return {**entry, "path": path}
+
+    def list(self, *, conversation=None, inspect_all=False, archived=False, offset=0, limit=5, key=None):
+        if type(offset) is not int or offset < 0 or type(limit) is not int or not 1 <= limit <= 100:
+            raise ValueError("Invalid memory page")
+        scope = scope_uuid(conversation)
+        where = "(r.conversation IS NULL OR r.conversation=? OR ?)"
+        args = [scope, inspect_all]
+        if key is None:
+            source = """private_revisions r JOIN private_heads h ON (r.key,r.revision)=(h.key,h.revision)"""
+            where += " AND r.state=?"
+            args.append("archived" if archived else "active")
+        else:
+            source = "private_revisions r LEFT JOIN private_heads h ON h.key=r.key"
+            where += " AND r.key=? AND h.revision<>r.revision"
+            args.append(key_name(key))
+        with self.store.connect() as db:
+            rows = db.execute(f"""SELECT r.document FROM {source} WHERE {where}
+                ORDER BY r.updated_at DESC, r.key, r.revision LIMIT ? OFFSET ?""", (*args, limit + 1, offset)).fetchall()
+        output = {"entries": [self.result(decode_document(row["document"])[0], historical=key is not None)
+                              for row in rows[:limit]]}
+        if len(rows) > limit:
+            output["nextOffset"] = offset + limit
+        return output
+
+    def save(self, key, expected, *, fields=None, archive=False, conversation=None, inspect_all=False):
+        key = key_name(key)
+        if expected != "new":
+            revision_name(expected)
+        scope = scope_uuid(conversation)
+        with self.store.connect(write=True) as db:
+            existing = self.record(db, key)
+            previous = decode_document(existing["document"])[0] if existing else None
+            if previous and not visible(previous, scope, inspect_all):
+                raise KeyError("Memory not found")
+            if expected != (previous["revision"] if previous else "new"):
+                raise RevisionConflict("Memory revision changed")
+            if archive:
+                if previous is None:
+                    raise KeyError("Memory not found")
+                data = record_fields(previous)
+            elif isinstance(fields, dict):
+                data = record_fields({**fields, "key": key})
+            else:
+                raise ValueError("Missing memory fields")
+            document = make_document(data, previous.get("conversationId") if previous else scope,
+                                     "archived" if archive else "active")
+            entry, stamp = decode_document(document)
+            self.insert(db, document, entry, stamp)
+            self.set_head(db, entry)
+        return self.result(entry)
+
+    def import_bundle(self, bundle):
+        """Import exported structured records atomically and retain source-byte revisions."""
+        if not isinstance(bundle, list):
+            raise ValueError("Expected a list of exported memory records")
+        with self.store.connect(write=True) as db:
+            seen = set()
+            for item in bundle:
+                key = key_name(item["key"])
+                if key in seen or not isinstance(item["history"], list):
+                    raise ValueError("Invalid exported record set")
+                seen.add(key)
+                current = item["current"]
+                head, _ = decode_document(current["document"])
+                head_scope = head.get("conversationId")
+                existing = self.record(db, key)
+                if existing is not None and existing["revision"] != head["revision"]:
+                    raise RevisionConflict("Imported key has changed since export")
+                for value in [current, *item["history"]]:
+                    entry, stamp = decode_document(value["document"])
+                    if (entry["key"] != key or entry["revision"] != revision_name(value["revision"])
+                            or entry.get("conversationId") != head_scope):
+                        raise ValueError("Exported memory failed integrity or scope validation")
+                    self.insert(db, value["document"], entry, stamp)
+                self.set_head(db, head)
+        return {"count": len(seen)}
+
+    def export_bundle(self):
+        """Export exact original and historical documents from an authorized Agent Space."""
+        result = {}
+        with self.store.connect() as db:
+            for row in db.execute("""SELECT r.*, r.revision=h.revision AS is_current FROM private_heads h
+                JOIN private_revisions r ON r.key=h.key ORDER BY r.key, r.updated_at, r.revision"""):
+                doc = {"revision": row["revision"], "document": row["document"]}
+                memory = result.setdefault(row["key"], {"key": row["key"], "history": []})
+                if row["is_current"]:
+                    memory["current"] = doc
+                else:
+                    memory["history"].append(doc)
+        return list(result.values())

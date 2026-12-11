@@ -1,0 +1,105 @@
+"""Verify CoForge personal record migration without accessing real archives."""
+from concurrent.futures import ThreadPoolExecutor
+from hashlib import sha256
+import json
+from pathlib import Path
+import sys
+from tempfile import TemporaryDirectory
+import unittest
+from uuid import uuid4
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from ledger.private_records import PrivateRecords, RevisionConflict
+from ledger.store import Store
+
+FIELDS = {"title": "例行发布 🛰️", "kind": "decision", "applicability": "测试项目",
+          "source": "Decision log and signed review", "content": "Keep the test provenance."}
+
+
+def export_doc(key, content, status="active", scope=None, stamp="2026-12-01T08:00:00.000Z"):
+    metadata = {name: value for name, value in FIELDS.items() if name != "content"}
+    metadata.update(key=key, status=status, updatedAt=stamp,
+                    format="coforge-memory-v2" if scope else "coforge-memory-v1")
+    if scope:
+        metadata["conversationId"] = scope
+    raw = "---\n" + json.dumps(metadata, ensure_ascii=False) + "\n---\n" + content + "\n"
+    return {"document": raw, "revision": sha256(raw.encode()).hexdigest()}
+
+
+class PrivateRecordsSmoke(unittest.TestCase):
+    def setUp(self):
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        self.memory = PrivateRecords(Store(self.root / "first.db"))
+
+    def test_import_round_trip_preserves_original_bytes_scope_and_revision(self):
+        conversation = str(uuid4())
+        current = export_doc("launch", "Final decision.  ", "archived", conversation, "2026-12-02T08:00:00.000Z")
+        earlier = export_doc("launch", "Initial decision.", scope=conversation)
+        bundle = [{"key": "launch", "current": current, "history": [earlier]}]
+        self.assertEqual(self.memory.import_bundle(bundle), {"count": 1})
+        self.assertEqual(self.memory.import_bundle(bundle), {"count": 1})
+        self.assertEqual(self.memory.export_bundle(), bundle)
+        self.assertEqual(self.memory.list(), {"entries": []})
+        with self.assertRaises(KeyError):
+            self.memory.get("launch", revision=earlier["revision"])
+        with self.assertRaises(KeyError):
+            self.memory.get("launch", conversation=str(uuid4()))
+        opened = self.memory.get("launch", conversation=conversation, revision=current["revision"])
+        self.assertEqual(opened["path"], "notes/knowledge/launch.md")
+        self.assertEqual(opened["status"], "archived")
+        self.assertEqual(opened["content"], "Final decision.")
+        history = self.memory.list(key="launch", conversation=conversation)
+        self.assertEqual([item["revision"] for item in history["entries"]], [earlier["revision"]])
+        reopened = PrivateRecords(Store(self.root / "restored.db"))
+        reopened.import_bundle(self.memory.export_bundle())
+        self.assertEqual(reopened.export_bundle(), bundle)
+
+    def test_invalid_bundle_does_not_leave_partial_migration(self):
+        example = {"key": "launch", "current": export_doc("launch", "Good content"), "history": []}
+        mismatch = {"key": "review", "current": export_doc("review", "Good current content"),
+                    "history": [export_doc("review", "Wrong conversation", scope=str(uuid4()))]}
+        with self.assertRaises(ValueError):
+            self.memory.import_bundle([example, mismatch])
+        self.assertEqual(self.memory.export_bundle(), [])
+        self.memory.import_bundle([example])
+        updated = {"key": "launch", "current": export_doc("launch", "Overwriting state"), "history": []}
+        with self.assertRaises(RevisionConflict):
+            self.memory.import_bundle([updated])
+        self.assertEqual(self.memory.export_bundle(), [example])
+
+    def test_concurrent_updates_preserve_history_and_conversation(self):
+        conversation = str(uuid4())
+        current = self.memory.save("launch", "new", fields=FIELDS, conversation=conversation)
+
+        def update(label):
+            try:
+                return self.memory.save("launch", current["revision"], fields={**FIELDS, "content": label},
+                                        conversation=conversation)
+            except RevisionConflict:
+                return None
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            outcomes = list(pool.map(update, ["First update", "Second update"]))
+        self.assertEqual(sum(result is not None for result in outcomes), 1)
+        latest = next(result for result in outcomes if result is not None)
+        with self.assertRaises(KeyError):
+            self.memory.save("launch", latest["revision"], archive=True, conversation=str(uuid4()))
+        archived = self.memory.save("launch", latest["revision"], archive=True, conversation=conversation)
+        self.assertEqual(archived["conversationId"], conversation)
+        self.assertEqual(archived["status"], "archived")
+        self.assertEqual(self.memory.list(conversation=conversation)["entries"], [])
+        self.assertEqual(self.memory.list(conversation=conversation, archived=True)["entries"][0], archived)
+        self.assertEqual(len(self.memory.list(conversation=conversation, key="launch")["entries"]), 2)
+
+    def test_records_from_distinct_agent_spaces_do_not_mix(self):
+        other = PrivateRecords(Store(self.root / "other.db"))
+        self.memory.save("launch", "new", fields=FIELDS)
+        with self.assertRaises(KeyError):
+            other.get("launch", inspect_all=True)
+        self.assertEqual(other.export_bundle(), [])
+
+
+if __name__ == "__main__":
+    unittest.main()

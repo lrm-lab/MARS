@@ -163,7 +163,48 @@ python3 -m ledger.scoped --data ./scoped-data serve
 - `PUT /v1/spaces/{space}/mirrors/{source_id}` 由 `sync` 主体应用一条已审核的团队记录。源记录 ID 用 UUID。事件用整数 `version` 与 `state`；`active` 还带 `title`、`body`、HTTPS `source_url`。用 `archived` 或 `deleted` 让记录退出搜索和直读。旧事件重放时保留当前版本。通过团队检索或直读可获得来源 ID、版本和地址。
 - 用 `python3 -m ledger.scoped --data ./scoped-data revoke --credential "<credential UUID>"` 撤销凭证。撤销提交后发起的新请求会被拒绝。
 
-试用支持关键词检索、读取与幂等新建。团队同步写入由专用凭证通过投影入口执行。CoForge 登录、源事件导出与个人记忆迁移使用后续的集成接口。
+试用支持关键词检索、读取与幂等新建。自然语句严格匹配为空时，使用同一 Space 的候选词检索。
+
+#### CoForge App 团队检索
+
+用可选的 `requirements-coforge.txt` 安装 App 签名验证依赖。通过 `create-space --issuer` 将团队 Space 绑定到可信 CoForge issuer。用 `coforge-agent --team` 开启指定 Agent 的团队检索，用 `coforge-team-access --space … --seconds …` 添加短时团队授权，设 `--seconds 0` 可撤销。两个命令都要求 `--issuer`、`--workspace` 和 `--agent`。团队同步主体使用单独的凭证调用投影入口。
+
+启动时为 `serve` 提供 `--coforge-issuer`、`--coforge-audience` 和 `--app-origin`。通过受信 HTTPS 入口发布 `/.well-known/coforge-agent-manifest.json` 和 `/coforge/actions/` 下的三个团队只读操作。源同步、私有操作和 Space 管理由内部服务访问。接入真实数据前，需要有实时的 CoForge 访问校验与同步事件来维护本地授权，试用令牌由本机管理员管理。
+
+#### 通过 stdio MCP 连接已授权的 Space
+
+创建客户端 profile JSON。这里的 UUID 和文件路径用对应 Space 的实际配置替换。凭证存入仅用户可读的 token 文件。
+
+```json
+{
+  "endpoint": "http://127.0.0.1:14244",
+  "spaces": {
+    "personal": {
+      "id": "92be7265-b634-44bc-a178-d155d40ba983",
+      "token_file": "personal.token",
+      "write": true
+    },
+    "project": {
+      "id": "c4e19bdc-1844-4d77-ad7e-adb06933e547",
+      "token_file": "project.token"
+    }
+  }
+}
+```
+
+Codex 可增加一个 MCP 连接，保留原有的本地连接器。
+
+```bash
+codex mcp add mars-spaces -- python3 /path/to/MARS/connectors/scoped_mcp.py --profile /path/to/profile.json
+```
+
+Pi 用同一份 profile 加载 Space 扩展。可以同时加载原有的 `connectors/pi.ts`，保留原生会话采集和启动简报。Space 扩展将目标空间放在每次记忆工具调用的参数里。
+
+```bash
+MARS_PROFILE=/path/to/profile.json pi -e /path/to/MARS/connectors/pi-scoped.ts
+```
+
+WorkBuddy 可用相同命令和参数配置一个 `stdio` MCP 服务。选择当前机器的 Python 可执行文件和绝对文件路径。[WorkBuddy MCP 配置](https://open.workbuddy.cn/docs/connector)
 
 ## 验证
 
@@ -173,10 +214,15 @@ python3 tests/storage_smoke.py
 python3 tests/knowledge_smoke.py
 python3 tests/background_smoke.py
 python3 tests/scoped_smoke.py
+python3 tests/scoped_mcp_smoke.py
+python3 tests/team_workflow_benchmark.py
 python3 tests/connectors_smoke.py
+python3 tests/scoped_native_smoke.py
 node --check web/app.js
 ```
 
 连接器测试在临时目录使用真实 Pi 和 Codex CLI，双向验证启动上下文、自动提炼、检索与读取来源。推理使用确定性的本机测试端点。浏览器端测试由 `tests/web_smoke.mjs` 执行，需要 Playwright 和 Chromium。可以用 `LEDGER_PLAYWRIGHT` 指定 Playwright 安装目录，用 `LEDGER_CHROMIUM` 指定 Chromium 可执行文件，用 `LEDGER_TEST_HOST` 验证内网监听和浏览器登录。
 
 接口行为参考 [Pi 扩展文档](https://docs.pi.dev/latest/extensions) 和 [Codex Hook 文档](https://learn.chatgpt.com/docs/hooks)。
+
+安装可选的 CoForge 签名验证依赖后，运行 `python3 tests/coforge_identity_smoke.py`。测试在本地签发临时密钥，不要求安装真实 App。

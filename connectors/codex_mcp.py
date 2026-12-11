@@ -79,7 +79,7 @@ def run_tool(name, args):
     raise ValueError("Unknown tool")
 
 
-def respond(request):
+def respond(request, *, list_tools=listing, call_tool=run_tool, server_name="memory-ledger"):
     method = request.get("method")
     if "id" not in request:
         return None
@@ -89,14 +89,14 @@ def respond(request):
         supported = {"2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"}
         version = params.get("protocolVersion")
         result = {"protocolVersion": version if version in supported else "2025-06-18",
-                  "serverInfo": {"name": "memory-ledger", "version": "0.1.1"}, "capabilities": {"tools": {}}}
+                  "serverInfo": {"name": server_name, "version": "0.1.1"}, "capabilities": {"tools": {}}}
     elif method == "ping":
         result = {}
     elif method == "tools/list":
-        result = {"tools": listing()}
+        result = {"tools": list_tools()}
     elif method == "tools/call":
         try:
-            output = run_tool(params["name"], params.get("arguments") or {})
+            output = call_tool(params["name"], params.get("arguments") or {})
             result = {"content": [{"type": "text", "text": json.dumps(output, ensure_ascii=False)}]}
         except (OSError, ValueError, KeyError, TypeError) as error:
             result = {"content": [{"type": "text", "text": str(error)}], "isError": True}
@@ -105,11 +105,15 @@ def respond(request):
     return {**identity, "result": result}
 
 
-if __name__ == "__main__":
+def serve(accept=respond):
     for line in sys.stdin:
         try:
-            reply = respond(json.loads(line))
+            reply = accept(json.loads(line))
         except (ValueError, TypeError, AttributeError):
             reply = {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "Invalid request"}}
         if reply is not None:
             print(json.dumps(reply, ensure_ascii=False), flush=True)
+
+
+if __name__ == "__main__":
+    serve()

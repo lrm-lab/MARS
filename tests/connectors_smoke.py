@@ -41,6 +41,16 @@ def recall_action(tool_outputs, source, query, collection="memories"):
     return None
 
 
+def scoped_recall(outputs, term):
+    if not outputs:
+        return "mars_search", {"space": "project", "q": term}
+    if len(outputs) == 1:
+        record = find_hits(outputs[0])[0]
+        return "mars_read", {"space": "project", "id": record["id"]}
+    assert f"{term} approved evidence" in json.dumps(outputs[-1]), outputs[-1]
+    return None
+
+
 class InferenceFixture(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
@@ -73,7 +83,14 @@ class InferenceFixture(BaseHTTPRequestHandler):
             outputs = [message for message in messages if message["role"] == "tool"]
             cross = any(message["role"] == "user" and "PI_RECALL_CODEX" in json.dumps(message) for message in messages)
             explicit = any(message["role"] == "user" and "PI_EXPLICIT_SAVE" in json.dumps(message) for message in messages)
-            if explicit:
+            scoped_save = any(message["role"] == "user" and "PI_SCOPED_SAVE" in json.dumps(message) for message in messages)
+            scoped_read = any(message["role"] == "user" and "PI_SCOPED_READ" in json.dumps(message) for message in messages)
+            if scoped_save:
+                call = None if outputs else ("mars_remember", {"space": "project", "title": "Amber note",
+                                                              "body": "Amber approved evidence"})
+            elif scoped_read:
+                call = scoped_recall(outputs, "Cerulean")
+            elif explicit:
                 call = None if outputs else ("ledger_remember", {"title": "Copper rehearsal", "body": "Leave 19 minutes between rehearsal and opening.", "kind": "decision"})
             elif cross:
                 call = recall_action(outputs, "codex", "CODEX_LEDGER_TEST_REPLY")
@@ -88,6 +105,8 @@ class InferenceFixture(BaseHTTPRequestHandler):
                 if cross:
                     assert "Keep spool records for seventeen days" in json.dumps(outputs[-1]), outputs[-1]
                 reply = "PI_EXPLICIT_SAVED" if explicit else "PI_RECALL_VERIFIED" if cross else "PI_LEDGER_TEST_REPLY. Retain calibration at 48000 Hz."
+                if scoped_save or scoped_read:
+                    reply = "PI_SCOPED_VERIFIED"
                 delta = {"role": "assistant", "content": reply}
                 finish_reason = "stop"
             events = [
@@ -102,9 +121,17 @@ class InferenceFixture(BaseHTTPRequestHandler):
             prompts = " ".join(json.dumps(item) for item in inputs if item.get("role") == "user")
             raw = "CODEX_RAW_PI" in prompts
             explicit = "CODEX_EXPLICIT_PI" in prompts
+            scoped_save = "CODEX_SCOPED_SAVE" in prompts
+            scoped_read = "CODEX_SCOPED_READ" in prompts
             cross = "CODEX_RECALL_PI" in prompts or raw or explicit
             query = "Copper rehearsal" if explicit else "PI_LEDGER_TEST_REPLY"
-            call = recall_action(outputs, "pi", query, "threads" if raw else "memories") if cross else None
+            if scoped_save:
+                call = None if outputs else ("mars_remember", {"space": "project", "title": "Cerulean note",
+                                                              "body": "Cerulean approved evidence"})
+            elif scoped_read:
+                call = scoped_recall(outputs, "Amber")
+            else:
+                call = recall_action(outputs, "pi", query, "threads" if raw else "memories") if cross else None
             if call:
                 definitions = payload["tools"]
                 tool = next((tool for tool in definitions if tool.get("name", "").endswith(call[0])), None)
@@ -134,6 +161,8 @@ class InferenceFixture(BaseHTTPRequestHandler):
                 expected = "Leave 19 minutes between rehearsal and opening" if explicit else "Retain calibration at 48000 Hz"
                 assert expected in json.dumps(outputs[-1]), outputs[-1]
             output = "CODEX_LEDGER_TEST_REPLY. Keep spool records for seventeen days."
+            if scoped_save or scoped_read:
+                output = "CODEX_SCOPED_VERIFIED"
             part = {"type": "output_text", "text": output, "annotations": []}
             message = {"type": "message", "role": "assistant", "id": "msg_ledger_test", "phase": "final_answer",
                        "status": "completed", "content": [part]}

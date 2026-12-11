@@ -1,13 +1,14 @@
 """Exercise an allowlisted CoForge source, MARS mirror, expiry and cross-team recall."""
 import json
 from pathlib import Path
+from subprocess import CompletedProcess
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 from uuid import uuid4
 
 from scoped_smoke import exchange, scoped_server, url
 
-from ledger.coforge_sync import replicate
+from ledger.coforge_sync import replicate, source_entry
 from ledger.scoped import SpaceCatalog
 
 ISSUER_ORIGIN = "https://coforge.test"
@@ -66,6 +67,14 @@ def main():
                 correct = exchange(endpoint, url(space, "/" + first["id"]), viewer)[1]
                 assert "thirty minutes" in correct["body"]
                 assert correct["provenance"]["source_version"] == 2
+                for refusal in ('Error: Team memory is forbidden\nCode: MEMORY_FORBIDDEN\n',
+                                '{"error":{"code":"MEMORY_FORBIDDEN","retryable":false}}'):
+                    with patch("ledger.coforge_sync.subprocess.run", return_value=CompletedProcess(
+                        args=[], returncode=1, stdout="", stderr=refusal,
+                    )):
+                        assert replicate(config, read_source=source_entry)[0]["deleted"] == 1
+                        assert exchange(endpoint, search_route, viewer)[1]["items"] == []
+                    assert replicate(config, read_source=lambda _: v2)[0]["active"] == 1
                 assert replicate(config, read_source=lambda _: source)[0]["failed"] == 1
                 moved = {**v2, "projectId": str(uuid4())}
                 assert replicate(config, read_source=lambda _: moved)[0]["deleted"] == 1

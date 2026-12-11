@@ -1,5 +1,6 @@
 """Verify channel mirror and roster isolation with signed CoForge Agent fixtures."""
 from contextlib import ExitStack, closing
+from subprocess import CompletedProcess
 from tempfile import TemporaryDirectory
 from time import time
 from unittest.mock import patch
@@ -81,6 +82,16 @@ class AccessSyncSmoke(unittest.TestCase):
         self.grant(self.first, self.a)
         self.assertEqual(list_tools(self.first)[0], 403)
         self.assertEqual(list_tools(self.second)[0], 200)
+
+    def test_realistic_proxy_denial_removes_the_configured_channel_immediately(self):
+        self.grant(self.first, self.a, self.b)
+        refusal = "Error: HTTP 404\nCode: CHANNEL_MEMBERS_FAILED\nProxy upstream status: 404\n"
+        with patch("ledger.coforge_access_sync.subprocess.run", return_value=CompletedProcess(
+            args=[], returncode=1, stdout="", stderr=refusal,
+        )):
+            outcome, _ = refresh(self.catalog, self.first)
+        self.assertEqual(outcome, {"renewed": 0, "revoked": 2})
+        self.assertEqual(self.read(self.first, self.a), 403)
 
     def test_older_response_cannot_restore_revoked_membership(self):
         self.grant(self.first, self.a, self.b)

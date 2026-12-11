@@ -14,10 +14,30 @@ from .protocol import space_credential
 from .scoped import uuid_argument
 
 
-SOURCE_WITHDRAWN = {"MEMORY_NOT_FOUND", "MEMORY_DISABLED", "FORBIDDEN"}
+SOURCE_WITHDRAWN = {"MEMORY_NOT_FOUND", "MEMORY_DISABLED", "MEMORY_FORBIDDEN", "FORBIDDEN"}
 SOURCE_ERROR = re.compile(r"^Code: ([A-Z_]+)$", re.MULTILINE)
+SOURCE_STATUS = re.compile(r"^Proxy upstream status: ([0-9]{3})$", re.MULTILINE)
 KINDS = {"decision": "decision", "preference": "preference", "fact": "fact", "experience": "insight"}
 MAX_RESPONSE = 1024 * 1024
+
+
+def source_refusal(process):
+    for output in (process.stderr, process.stdout):
+        if len(output.encode()) > MAX_RESPONSE:
+            continue
+        if match := SOURCE_ERROR.search(output):
+            status = SOURCE_STATUS.search(output)
+            return match[1], int(status[1]) if status else None
+        try:
+            document = json.loads(output)
+        except ValueError:
+            continue
+        failure = document.get("error") if isinstance(document, dict) else None
+        code = failure.get("code") if isinstance(failure, dict) else None
+        if isinstance(code, str):
+            proxy = failure.get("proxy")
+            return code, proxy.get("upstream_status") if isinstance(proxy, dict) else None
+    return None, None
 
 
 def source_entry(source_id):
@@ -30,8 +50,8 @@ def source_entry(source_id):
     except subprocess.TimeoutExpired:
         raise OSError("CoForge team source timed out") from None
     if process.returncode:
-        match = SOURCE_ERROR.search(process.stderr) or SOURCE_ERROR.search(process.stdout)
-        if match and match[1] in SOURCE_WITHDRAWN:
+        code, _ = source_refusal(process)
+        if code in SOURCE_WITHDRAWN:
             return None
         raise OSError("CoForge team source temporarily unavailable")
     if len(process.stdout.encode()) > MAX_RESPONSE:

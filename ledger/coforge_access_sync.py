@@ -9,7 +9,7 @@ import subprocess
 from time import sleep
 
 from .coforge_identity import replace_channel_grants, reserve_channel_refresh, trusted_issuer
-from .coforge_sync import MAX_RESPONSE, SOURCE_ERROR
+from .coforge_sync import MAX_RESPONSE, source_refusal
 from .scoped import SpaceCatalog, uuid_argument
 
 CHANNEL = re.compile(r"#[a-z0-9][a-z0-9_-]{0,31}")
@@ -23,8 +23,8 @@ def source_roster(target):
     except subprocess.TimeoutExpired:
         raise OSError("CoForge roster timed out") from None
     if response.returncode:
-        reason = SOURCE_ERROR.search(response.stderr) or SOURCE_ERROR.search(response.stdout)
-        if reason and reason[1] in CHANNEL_WITHDRAWN:
+        reason, status = source_refusal(response)
+        if reason in CHANNEL_WITHDRAWN or status in (403, 404):
             return None
         raise OSError("CoForge roster temporarily unavailable")
     if len(response.stdout.encode()) > MAX_RESPONSE:

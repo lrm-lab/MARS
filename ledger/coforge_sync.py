@@ -123,6 +123,8 @@ def sync_record(client, source_id, approved, lease, read_source):
     if state != "active" and mirror is not None and mirror["state"] == state and mirror["source_revision"] == revision:
         return state
     event = {"state": state, "source_revision": revision, "if_version": sequence, "version": sequence + 1}
+    if channel is not None:
+        event["source_channel_id"] = channel
     if state == "active":
         event.update(title=source["title"], body=source["content"], kind=KINDS[source["kind"]],
                      pinned=source.get("pinned", False), lease_seconds=lease, source_url=source_url)

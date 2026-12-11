@@ -173,6 +173,8 @@ python3 -m ledger.scoped --data ./scoped-data serve
 
 可用 `python3 -m ledger.coforge_sync --config /path/to/approved-records.json --watch` 从有权限的 CoForge Agent 持续读取已审核条目。配置包含 `coforge_origin`、`mars_origin`、目标 `space`、`token_file`、`lease_seconds` 和显式 `records`。每个条目指定 `id`、`channel_id`、`project_id`、`source_url`，无归属字段用 `null`。把原条目标成 `enabled: false` 可立刻撤回。范围变化、原记录归档或权限拒绝会退出召回。同步暂时失败时，上次确认的内容在租期截止后从检索与直读失效。同一 CoForge 版本连续刷新保留原来源版本。
 
+以频道成员为准的 Space 使用 `create-space --kind team --issuer <CoForge issuer> --channel-id <频道 UUID>`。在同一个目录运行 `python3 -m ledger.coforge_access_sync --data /path/to/data --config /path/to/roster.json --watch`，由有频道读取权的 CoForge Agent 读取成员。配置包含 `issuer`、工作区 UUID `workspace`、`space`、`channel_id`、`channel_target` 和可选的 `agents` 白名单。每个 Agent 仍需自行启用团队检索。退出频道的成员在下一次成功读取成员表时撤权，过时响应无法恢复授权。临时无法读取时，到期的租期自动退出授权。该 Space 只接受带相同频道 UUID 的源记录，频道归档后停止跨工具访问。
+
 受信 CoForge 宿主通过 `POST /v1/spaces/{space}/private-memory` 调用结构化个人记忆。服务接收显式 `list`、`search`、`get`、`history`、`save`、`archive` 操作，支持单 Space 的 `private` 凭证，以及为 MARS App 签发的短期 CoForge Agent token。签名 token 只能访问发行方、工作区与 Agent 主体全部匹配且已启用个人记忆的 Space。关闭个人开关会立即拒绝已有 Agent token 的后续私有操作。宿主负责确认请求的会话范围。原始文档、历史版本及归档状态可由管理员在单个 Agent Space 内迁移。
 
 管理员可在受控存储中运行 `python3 -m ledger.scoped --data /path/to/data private-export --space <Agent Space UUID> --file /path/to/new-bundle.json`。导出的文件绑定 CoForge issuer、工作区和 Agent ID，并保留原始记录字节。用同一组绑定在目标 Space 运行 `private-import`，再运行 `private-verify` 取得条目数、版本数和摘要。迁移时用 `private-activate` 对同一个文件再次验证，在确认目标内容完全一致后为该 Agent 开启 MARS 个人访问。CoForge 宿主可通过同一授权下的 `GET /v1/spaces/{space}/private-memory/manifest` 对账。该入口只返回条目数、版本数和摘要。

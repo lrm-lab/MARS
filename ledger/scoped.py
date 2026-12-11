@@ -124,15 +124,22 @@ class SpaceCatalog:
     def memory_path(self, space):
         return self.root / space / "memories.sqlite3"
 
-    def create_space(self, workspace, kind, owner, *, issuer=None):
+    def create_space(self, workspace, kind, owner, *, issuer=None, channel=None):
         workspace = string(workspace, "workspace", 200, True)
         owner = string(owner, "owner", 200, True)
         if kind not in SPACE_ROLES:
             raise ValueError("Unknown Space kind")
         if issuer and kind not in {"agent", "team"}:
             raise ValueError("CoForge can bind Agent and team Spaces")
+        if channel is not None and (not issuer or kind != "team"):
+            raise ValueError("Only a CoForge team Space can bind a channel")
+        if channel is not None:
+            channel = uuid_argument(channel, "channel")
+            workspace = uuid_argument(workspace, "workspace")
         with closing(self.connect()) as db, db:
             space = self.insert_space(db, workspace, kind, owner, trusted_issuer(issuer) if issuer else None)
+            if channel is not None:
+                db.execute("INSERT INTO coforge_channel_spaces VALUES (?, ?)", (space, channel))
         return {"space": space, "workspace": workspace, "kind": kind, "owner": owner}
 
     def insert_space(self, db, workspace, kind, owner, issuer=None):
@@ -214,6 +221,11 @@ class SpaceCatalog:
     @lru_cache(maxsize=128)
     def private_records(self, space):
         return PrivateRecords(self.store(space))
+
+    def coforge_channel(self, space):
+        with closing(self.connect()) as db:
+            row = db.execute("SELECT channel FROM coforge_channel_spaces WHERE space=?", (space,)).fetchone()
+            return row["channel"] if row is not None else None
 
     def activate_private(self, space, path):
         binding = self.agent_binding(space)
@@ -332,8 +344,17 @@ class ScopedHandler(JsonHandler):
                 raise ValueError("Unexpected query")
             source = uuid_argument(source, "source_id")
             store = catalog.store(space)
-            result = (apply_event(store, source, self.read_memory()) if self.command == "PUT"
-                      else status(store, source))
+            if self.command == "PUT":
+                data = self.read_memory()
+                if not isinstance(data, dict):
+                    raise ValueError("Invalid mirror event")
+                source_channel = data.pop("source_channel_id", None)
+                channel = catalog.coforge_channel(space)
+                if channel is not None and source_channel != channel:
+                    raise RequestError(403, "Mirror source channel does not match this Space")
+                result = apply_event(store, source, data)
+            else:
+                result = status(store, source)
             self.result(200, result)
             return
         match = ENTRY_ROUTE.fullmatch(path)
@@ -456,6 +477,7 @@ def main():
     create.add_argument("--kind", choices=SPACE_ROLES, required=True)
     create.add_argument("--owner", required=True)
     create.add_argument("--issuer")
+    create.add_argument("--channel-id")
     issue = commands.add_parser("issue")
     issue.add_argument("--space", required=True)
     issue.add_argument("--subject", required=True)
@@ -505,7 +527,8 @@ def main():
                     server.serve_forever()
                 return
             case "create-space":
-                result = catalog.create_space(args.workspace, args.kind, args.owner, issuer=args.issuer)
+                result = catalog.create_space(args.workspace, args.kind, args.owner,
+                                              issuer=args.issuer, channel=args.channel_id)
             case "issue":
                 result = catalog.issue(args.space, args.subject, args.role)
             case "revoke":

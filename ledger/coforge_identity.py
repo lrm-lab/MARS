@@ -18,6 +18,15 @@ CREATE TABLE IF NOT EXISTS coforge_agent_settings (
     team INTEGER NOT NULL,
     PRIMARY KEY (issuer, workspace, agent)
 );
+CREATE TABLE IF NOT EXISTS coforge_channel_spaces (
+    space TEXT PRIMARY KEY REFERENCES coforge_spaces(space),
+    channel TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS coforge_roster_generations (
+    space TEXT PRIMARY KEY REFERENCES coforge_channel_spaces(space),
+    generation INTEGER NOT NULL,
+    applied INTEGER NOT NULL DEFAULT 0
+);
 CREATE TABLE IF NOT EXISTS coforge_team_access (
     issuer TEXT NOT NULL,
     workspace TEXT NOT NULL,
@@ -108,11 +117,46 @@ def set_team_access(db, issuer, workspace, agent, space, seconds):
         db.execute("DELETE FROM coforge_team_access WHERE issuer=? AND workspace=? AND agent=? AND space=?",
                    (issuer, workspace, agent, space))
         return {"granted": False}
+    if db.execute("SELECT 1 FROM coforge_channel_spaces WHERE space=?", (space,)).fetchone() is not None:
+        raise ValueError("Channel-bound Spaces take their grants from the CoForge roster")
     expires_at = int(time()) + seconds
     db.execute("""INSERT INTO coforge_team_access VALUES (?, ?, ?, ?, ?)
         ON CONFLICT(issuer, workspace, agent, space) DO UPDATE SET expires_at=excluded.expires_at""",
                (issuer, workspace, agent, space, expires_at))
     return {"granted": True, "expires_at": expires_at}
+
+
+def reserve_channel_refresh(db, issuer, workspace, space, channel):
+    if db.execute("""SELECT 1 FROM coforge_channel_spaces p JOIN coforge_spaces c ON c.space=p.space
+        JOIN spaces s ON s.id=p.space WHERE p.space=? AND p.channel=? AND c.issuer=? AND s.workspace=?""",
+                  (space, channel, issuer, workspace)).fetchone() is None:
+        raise ValueError("Space is not bound to the specified CoForge channel")
+    row = db.execute("""INSERT INTO coforge_roster_generations (space, generation) VALUES (?, 1)
+        ON CONFLICT(space) DO UPDATE SET generation=generation+1 RETURNING generation""", (space,)).fetchone()
+    return row["generation"]
+
+
+def replace_channel_grants(db, issuer, workspace, space, generation, members, seconds):
+    if not 15 <= seconds <= 300:
+        raise ValueError("Channel grant lease must be between 15 and 300 seconds")
+    changed = db.execute("""UPDATE coforge_roster_generations SET applied=? WHERE space=?
+        AND generation=? AND applied<? AND EXISTS (
+            SELECT 1 FROM coforge_spaces c JOIN spaces s ON s.id=c.space
+            WHERE c.space=? AND c.issuer=? AND s.workspace=?
+        )""", (generation, space, generation, generation, space, issuer, workspace)).rowcount
+    if not changed:
+        return {"superseded": True}
+    previous = {row["agent"] for row in db.execute("""SELECT agent FROM coforge_team_access
+        WHERE issuer=? AND workspace=? AND space=?""", (issuer, workspace, space))}
+    removed = previous - members
+    db.executemany("""DELETE FROM coforge_team_access
+        WHERE issuer=? AND workspace=? AND space=? AND agent=?""",
+                   ((issuer, workspace, space, agent) for agent in removed))
+    expires_at = int(time()) + seconds
+    db.executemany("""INSERT INTO coforge_team_access VALUES (?, ?, ?, ?, ?)
+        ON CONFLICT(issuer, workspace, agent, space) DO UPDATE SET expires_at=excluded.expires_at""",
+                   ((issuer, workspace, agent, space, expires_at) for agent in members))
+    return {"renewed": len(members), "revoked": len(removed)}
 
 
 def accessible_spaces(db, identity, space=None):

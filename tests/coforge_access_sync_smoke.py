@@ -1,0 +1,98 @@
+"""Verify channel mirror and roster isolation with signed CoForge Agent fixtures."""
+from contextlib import ExitStack, closing
+from tempfile import TemporaryDirectory
+from time import time
+from unittest.mock import patch
+from uuid import uuid4
+import unittest
+
+from coforge_identity_smoke import APP, ISSUER, FixtureKeys, jwt, ec
+from scoped_smoke import exchange, scoped_server, url
+
+from ledger.coforge_access_sync import refresh
+from ledger.coforge_identity import CoForgeVerifier, set_modes, set_team_access
+from ledger.scoped import SpaceCatalog
+
+
+class AccessSyncSmoke(unittest.TestCase):
+    def setUp(self):
+        resources = ExitStack()
+        self.addCleanup(resources.close)
+        self.workspace, self.a, self.b, self.c = (str(uuid4()) for _ in range(4))
+        self.signing = ec.generate_private_key(ec.SECP256R1())
+        verifier = CoForgeVerifier(ISSUER, APP, keys=FixtureKeys(self.signing.public_key()))
+        directory = resources.enter_context(TemporaryDirectory())
+        self.catalog = SpaceCatalog(directory, coforge=verifier)
+        self.endpoint = resources.enter_context(scoped_server(self.catalog))
+        self.first = self.scope("first")
+        self.second = self.scope("second")
+        with closing(self.catalog.connect()) as db, db:
+            for agent in (self.a, self.b, self.c):
+                set_modes(db, ISSUER, self.workspace, agent, team=True)
+
+    def scope(self, name):
+        channel = str(uuid4())
+        space = self.catalog.create_space(self.workspace, "team", name,
+                                          issuer=ISSUER, channel=channel)["space"]
+        return {"workspace": self.workspace, "issuer": ISSUER, "space": space,
+                "channel_id": channel, "channel_target": f"#{name}", "lease_seconds": 30}
+
+    def token(self, agent):
+        stamp = int(time())
+        return jwt.encode({"iss": ISSUER, "aud": APP, "client_id": APP, "sub": agent, "type": "agent",
+                           "workspace_id": self.workspace, "iat": stamp, "exp": stamp + 300}, self.signing,
+                          algorithm="ES256", headers={"typ": "at+jwt", "kid": "fixture"})
+
+    def roster(self, scope, *members, archived=False):
+        return {"workspaceId": self.workspace, "channelId": scope["channel_id"], "archived": archived,
+                "agents": [{"id": agent, "name": "a-handle-can-change"} for agent in members]}
+
+    def grant(self, scope, *members):
+        return refresh(self.catalog, scope, read_roster=lambda _: self.roster(scope, *members))[0]
+
+    def read(self, scope, agent):
+        return exchange(self.endpoint, url(scope["space"]), self.token(agent))[0]
+
+    def test_overlapping_rosters_with_removal_expiry_and_archive(self):
+        self.grant(self.first, self.a, self.b)
+        self.grant(self.second, self.b, self.c)
+        self.assertEqual([self.read(self.first, agent) for agent in [self.a, self.b, self.c]], [200, 200, 403])
+        self.assertEqual([self.read(self.second, agent) for agent in [self.a, self.b, self.c]], [403, 200, 200])
+        self.assertEqual(self.grant(self.first, self.a), {"renewed": 1, "revoked": 1})
+        self.assertEqual(self.read(self.first, self.b), 403)
+        self.assertEqual(self.read(self.second, self.b), 200)
+        refresh(self.catalog, self.second, read_roster=lambda _: self.roster(self.second, self.c, archived=True))
+        self.assertEqual(self.read(self.second, self.c), 403)
+        with patch("ledger.coforge_identity.time", return_value=time() + 31):
+            self.assertEqual(self.read(self.first, self.a), 403)
+
+    def test_older_response_cannot_restore_revoked_membership(self):
+        self.grant(self.first, self.a, self.b)
+
+        def late_response(_):
+            self.grant(self.first, self.a)
+            return self.roster(self.first, self.a, self.b)
+
+        self.assertEqual(refresh(self.catalog, self.first, read_roster=late_response)[0],
+                         {"superseded": True})
+        self.assertEqual(self.read(self.first, self.b), 403)
+        with self.assertRaises(ValueError):
+            refresh(self.catalog, self.first, read_roster=lambda _: self.roster(self.second, self.b))
+
+    def test_bound_space_rejects_mirrors_from_a_different_channel(self):
+        scope = self.first
+        sync = self.catalog.issue(scope["space"], "mirror", "sync")["token"]
+        path = f"/v1/spaces/{scope['space']}/mirrors/{uuid4()}"
+        event = {"version": 1, "state": "active", "title": "Approval", "body": "Fictional approved record",
+                 "source_url": "https://coforge.test/records/1"}
+        self.assertEqual(exchange(self.endpoint, path, sync, event, "PUT")[0], 403)
+        self.assertEqual(exchange(self.endpoint, path, sync,
+                                  {**event, "source_channel_id": self.second["channel_id"]}, "PUT")[0], 403)
+        self.assertEqual(exchange(self.endpoint, path, sync,
+                                  {**event, "source_channel_id": scope["channel_id"]}, "PUT")[0], 200)
+        with closing(self.catalog.connect()) as db, db, self.assertRaises(ValueError):
+            set_team_access(db, ISSUER, self.workspace, self.b, scope["space"], 60)
+
+
+if __name__ == "__main__":
+    unittest.main()

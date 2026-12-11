@@ -1,0 +1,177 @@
+"""Exercise signed CoForge Agent claims, independent switches and team grants."""
+from contextlib import ExitStack, closing
+from tempfile import TemporaryDirectory
+from time import time
+from types import SimpleNamespace
+from uuid import uuid4
+import unittest
+
+from scoped_smoke import exchange, scoped_server, url
+
+import jwt
+from cryptography.hazmat.primitives.asymmetric import ec
+
+from ledger.coforge_app import APP_PREFIX, MANIFEST_PATH, manifest
+from ledger.coforge_identity import CoForgeVerifier, set_modes, set_team_access
+from ledger.scoped import SpaceCatalog
+
+ISSUER = "https://coforge.test/oidc"
+APP = "mars-memory"
+WORK = "workspace-a"
+
+
+class FixtureKeys:
+    def __init__(self, public_key):
+        self.public_key = public_key
+
+    def get_signing_key_from_jwt(self, token):
+        if jwt.get_unverified_header(token)["kid"] != "fixture":
+            raise jwt.PyJWKClientError("No matching key")
+        return SimpleNamespace(key=self.public_key)
+
+
+class IdentitySmoke(unittest.TestCase):
+    def setUp(self):
+        resources = ExitStack()
+        self.addCleanup(resources.close)
+        directory = resources.enter_context(TemporaryDirectory())
+        self.signing = ec.generate_private_key(ec.SECP256R1())
+        verifier = CoForgeVerifier(ISSUER, APP, keys=FixtureKeys(self.signing.public_key()))
+        self.catalog = SpaceCatalog(directory, coforge=verifier)
+        self.a = self.catalog.create_space(WORK, "agent", "agent-a", issuer=ISSUER)["space"]
+        self.b = self.catalog.create_space(WORK, "agent", "agent-b", issuer=ISSUER)["space"]
+        self.team = self.catalog.create_space(WORK, "team", "project-1", issuer=ISSUER)["space"]
+        self.sync = self.catalog.issue(self.team, "mirror-job", "sync")["token"]
+        self.endpoint = resources.enter_context(scoped_server(self.catalog, manifest("https://mars.test")))
+
+    def bearer(self, agent="agent-a", *, key=None, claims=None, headers=None):
+        now = int(time())
+        data = {"iss": ISSUER, "aud": APP, "sub": agent, "client_id": APP, "type": "agent",
+                "workspace_id": WORK, "iat": now - 1, "exp": now + 299, **(claims or {})}
+        return jwt.encode(data, key or self.signing, algorithm="ES256",
+                          headers={"typ": "at+jwt", "kid": "fixture", **(headers or {})})
+
+    def configure(self, **changes):
+        with closing(self.catalog.connect()) as db, db:
+            return set_modes(db, ISSUER, WORK, "agent-a", **changes)
+
+    def grant(self, seconds):
+        with closing(self.catalog.connect()) as db, db:
+            return set_team_access(db, ISSUER, WORK, "agent-a", self.team, seconds)
+
+    def test_signed_identity_and_independent_switches(self):
+        bearer = self.bearer()
+        self.grant(300)
+        self.assertEqual(exchange(self.endpoint, url(self.a), bearer)[0], 403)
+        self.assertEqual(exchange(self.endpoint, url(self.team), bearer)[0], 403)
+
+        self.assertEqual(self.configure(personal=True), {"personal": True, "team": False})
+        payload = {"request_id": str(uuid4()), "title": "Private review", "body": "Briefing with private context"}
+        rules = {**payload, "agent": "agent-b"}
+        self.assertEqual(exchange(self.endpoint, url(self.a), bearer, rules)[0], 400)
+        self.assertEqual(exchange(self.endpoint, url(self.a), bearer, payload)[0], 200)
+        self.assertEqual(exchange(self.endpoint, url(self.b), bearer)[0], 403)
+        self.assertEqual(exchange(self.endpoint, url(self.team), bearer)[0], 403)
+
+        self.assertEqual(self.configure(team=True), {"personal": True, "team": True})
+        self.assertEqual(exchange(self.endpoint, url(self.a), bearer)[0], 200)
+        path = f"/v1/spaces/{self.team}/mirrors/{uuid4()}"
+        event = {"version": 1, "state": "active", "title": "Release", "body": "Proceed with morning release",
+                 "source_url": "https://coforge.test/message/release"}
+        self.assertEqual(exchange(self.endpoint, path, bearer, event, "PUT")[0], 403)
+        self.assertEqual(exchange(self.endpoint, path, self.sync, event, "PUT")[0], 200)
+        self.assertEqual(exchange(self.endpoint, url(self.team, "?q=release"), bearer)[1]["items"][0]["title"], "Release")
+        self.assertEqual(self.configure(personal=False), {"personal": False, "team": True})
+        self.assertEqual(exchange(self.endpoint, url(self.a), bearer)[0], 403)
+        self.assertEqual(exchange(self.endpoint, url(self.team), bearer)[0], 200)
+        self.assertEqual(self.grant(0), {"granted": False})
+        self.assertEqual(exchange(self.endpoint, url(self.team), bearer)[0], 403)
+
+    def test_wrong_tokens_fail_closed(self):
+        self.configure(personal=True)
+        unbound = self.catalog.create_space(WORK, "agent", "agent-unbound")["space"]
+        now = int(time())
+        controls = [
+            self.bearer(claims={"iss": "https://other.test/oidc"}),
+            self.bearer(claims={"aud": "wrong"}),
+            self.bearer(claims={"client_id": "wrong"}),
+            self.bearer(claims={"type": "user"}),
+            self.bearer(claims={"exp": now - 5, "iat": now - 305}),
+            self.bearer(claims={"exp": now + 301, "iat": now - 1}),
+            self.bearer(key=ec.generate_private_key(ec.SECP256R1())),
+            self.bearer(headers={"typ": "JWT"}),
+            self.bearer(headers={"kid": "unknown"}),
+        ]
+        for invalid in controls:
+            self.assertEqual(exchange(self.endpoint, url(self.a), invalid)[0], 401)
+        self.assertEqual(exchange(self.endpoint, url(self.a), self.bearer(claims={"workspace_id": "wrong"}))[0], 403)
+        self.assertEqual(exchange(self.endpoint, url(self.a), self.bearer("agent-b"))[0], 403)
+        with closing(self.catalog.connect()) as db, db:
+            set_modes(db, ISSUER, WORK, "agent-unbound", personal=True)
+        self.assertEqual(exchange(self.endpoint, url(unbound), self.bearer("agent-unbound"))[0], 403)
+
+    def test_hosted_app_lists_only_authorized_spaces_and_uses_signed_identity(self):
+        status, spec = exchange(self.endpoint, MANIFEST_PATH)
+        self.assertEqual(status, 200)
+        self.assertEqual(spec["execution"]["base_url"], "https://mars.test" + APP_PREFIX)
+        actions = {item["name"]: item["endpoint"]["path"] for item in spec["actions"]}
+        self.assertEqual({"spaces.list", "memory.search", "memory.read"}, actions.keys())
+        listing = APP_PREFIX + actions["spaces.list"]
+        self.assertEqual(exchange(self.endpoint, listing, self.bearer())[1], {"items": []})
+        self.configure(personal=True, team=True)
+        self.grant(300)
+        reader = self.catalog.issue(self.team, "reader", "read")["token"]
+        self.assertEqual(exchange(self.endpoint, listing, reader)[0], 401)
+        _, spaces = exchange(self.endpoint, listing, self.bearer())
+        self.assertEqual({self.team}, {space["id"] for space in spaces["items"]})
+        search = APP_PREFIX + actions["memory.search"].replace("{space}", self.team)
+        private = APP_PREFIX + actions["memory.search"].replace("{space}", self.a)
+        self.assertEqual(exchange(self.endpoint, private, self.bearer())[0], 403)
+        self.assertEqual(exchange(self.endpoint, search, reader)[0], 401)
+        self.assertEqual(exchange(self.endpoint, search, self.bearer("agent-b"))[0], 403)
+        self.assertEqual(exchange(self.endpoint, search, self.bearer())[0], 200)
+        self.assertEqual(exchange(self.endpoint, search, self.bearer(), {}, "POST")[0], 404)
+
+    def test_overlapping_groups_revoke_independently(self):
+        other = self.catalog.create_space(WORK, "team", "project-2", issuer=ISSUER)["space"]
+        groups = {self.team: ["agent-a", "agent-b"], other: ["agent-b", "agent-c"]}
+        records = {}
+        for index, (space, members) in enumerate(groups.items(), start=1):
+            sync = self.catalog.issue(space, "mirror-job", "sync")["token"]
+            event = {"version": 1, "state": "active", "title": f"Project {index}",
+                     "body": f"Confirmed handoff {index}", "source_url": f"https://coforge.test/records/{index}"}
+            path = f"/v1/spaces/{space}/mirrors/{uuid4()}"
+            status, mirror = exchange(self.endpoint, path, sync, event, "PUT")
+            self.assertEqual(status, 200)
+            records[space] = mirror["entry_id"]
+            with closing(self.catalog.connect()) as db, db:
+                for member in members:
+                    set_modes(db, ISSUER, WORK, member, team=True)
+                    set_team_access(db, ISSUER, WORK, member, space, 300)
+
+        def confirm_access(agent, permitted, blocked):
+            token = self.bearer(agent)
+            status, response = exchange(self.endpoint, APP_PREFIX + "/spaces", token)
+            self.assertEqual(status, 200)
+            self.assertEqual({space["id"] for space in response["items"]}, set(permitted))
+            for space in permitted:
+                read = APP_PREFIX + f"/spaces/{space}/entries/{records[space]}"
+                status, entry = exchange(self.endpoint, read, token)
+                self.assertEqual(status, 200)
+                self.assertIn("Confirmed handoff", entry["body"])
+            for space in blocked:
+                read = APP_PREFIX + f"/spaces/{space}/entries/{records[space]}"
+                self.assertEqual(exchange(self.endpoint, read, token)[0], 403)
+
+        confirm_access("agent-a", [self.team], [other])
+        confirm_access("agent-b", [self.team, other], [])
+        confirm_access("agent-c", [other], [self.team])
+        with closing(self.catalog.connect()) as db, db:
+            set_team_access(db, ISSUER, WORK, "agent-b", self.team, 0)
+        confirm_access("agent-a", [self.team], [other])
+        confirm_access("agent-b", [other], [self.team])
+        confirm_access("agent-c", [other], [self.team])
+
+
+if __name__ == "__main__":
+    unittest.main()

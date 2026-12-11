@@ -13,6 +13,16 @@ import sqlite3
 from urllib.parse import parse_qs, urlsplit
 import uuid
 
+from .coforge_app import APP_PREFIX, MANIFEST_PATH, manifest
+from .coforge_identity import (
+    CoForgeVerifier,
+    InvalidAgentToken,
+    SCHEMA as COFORGE_SCHEMA,
+    accessible_spaces,
+    set_modes,
+    set_team_access,
+    trusted_issuer,
+)
 from .server import JsonHandler
 from .store import Store, string
 from .team_mirror import MirrorConflict, SCHEMA as MIRROR_SCHEMA, apply_event, provenance
@@ -69,14 +79,16 @@ def digest(value):
 
 
 class SpaceCatalog:
-    def __init__(self, directory):
+    def __init__(self, directory, *, coforge=None):
         self.root = Path(directory) / "scoped"
+        self.coforge = coforge
         self.root.mkdir(parents=True, exist_ok=True, mode=0o700)
         self.path = self.root / "catalog.sqlite3"
         self.path.touch(mode=0o600, exist_ok=True)
         with closing(self.connect()) as db:
             db.execute("PRAGMA journal_mode=WAL")
             db.executescript(CATALOG_SCHEMA)
+            db.executescript(COFORGE_SCHEMA)
 
     def connect(self):
         db = sqlite3.connect(self.path, timeout=5)
@@ -87,14 +99,18 @@ class SpaceCatalog:
     def memory_path(self, space):
         return self.root / space / "memories.sqlite3"
 
-    def create_space(self, workspace, kind, owner):
+    def create_space(self, workspace, kind, owner, *, issuer=None):
         workspace = string(workspace, "workspace", 200, True)
         owner = string(owner, "owner", 200, True)
         if kind not in SPACE_ROLES:
             raise ValueError("Unknown Space kind")
+        if issuer and kind not in {"agent", "team"}:
+            raise ValueError("CoForge can bind Agent and team Spaces")
         space = str(uuid.uuid4())
         with closing(self.connect()) as db, db:
             db.execute("INSERT INTO spaces VALUES (?, ?, ?, ?)", (space, workspace, kind, owner))
+            if issuer:
+                db.execute("INSERT INTO coforge_spaces VALUES (?, ?)", (space, trusted_issuer(issuer)))
             store = Store(self.memory_path(space))
             with store.connect(write=True) as records:
                 records.execute(REQUEST_SCHEMA)
@@ -123,10 +139,26 @@ class SpaceCatalog:
             removed = db.execute("DELETE FROM credentials WHERE id=?", (credential,)).rowcount
         return {"revoked": bool(removed)}
 
-    def authorize(self, authorization, space, roles):
-        bearer = TOKEN.fullmatch(authorization)
-        if bearer is None:
+    def coforge_spaces(self, authorization, space=None):
+        if self.coforge is None:
             raise RequestError(401, "A Space credential is required")
+        try:
+            identity = self.coforge.verify(authorization)
+        except InvalidAgentToken:
+            raise RequestError(401, "Invalid CoForge Agent credential") from None
+        with closing(self.connect()) as db:
+            return accessible_spaces(db, identity, space)
+
+    def authorize(self, authorization, space, roles, *, app_only=False):
+        bearer = None if app_only else TOKEN.fullmatch(authorization)
+        if bearer is None:
+            spaces = self.coforge_spaces(authorization, space)
+            if spaces:
+                kind = spaces[0]["kind"]
+                role = "write" if kind == "agent" else "read"
+                if role in roles and (not app_only or kind == "team"):
+                    return kind
+            raise RequestError(403, "Space permission denied")
         with closing(self.connect()) as db:
             grant = db.execute("""SELECT c.space, c.role, s.kind FROM credentials c
                 JOIN spaces s ON s.id=c.space WHERE c.token_digest=?""",
@@ -195,9 +227,24 @@ class ScopedHandler(JsonHandler):
 
     def respond(self):
         url = urlsplit(self.path)
+        path = url.path
         catalog = self.server.catalog
         authorization = self.headers.get("Authorization", "")
-        mirror = MIRROR_ROUTE.fullmatch(url.path) if self.command == "PUT" else None
+        app = getattr(self.server, "app_manifest", None)
+        if app and path == MANIFEST_PATH and self.command == "GET":
+            self.result(200, app)
+            return
+        app_only = app is not None and path.startswith(APP_PREFIX + "/")
+        if app_only:
+            if self.command != "GET":
+                raise RequestError(404, "Endpoint not found")
+            path = path[len(APP_PREFIX):]
+            if path == "/spaces" and not url.query:
+                self.result(200, {"items": [item for item in catalog.coforge_spaces(authorization)
+                                            if item["kind"] == "team"]})
+                return
+            path = "/v1" + path
+        mirror = MIRROR_ROUTE.fullmatch(path) if self.command == "PUT" else None
         if mirror:
             space, source = mirror.groups()
             catalog.authorize(authorization, space, {"sync"})
@@ -206,13 +253,13 @@ class ScopedHandler(JsonHandler):
             source = uuid_argument(source, "source_id")
             self.result(200, apply_event(catalog.store(space), source, self.read_memory()))
             return
-        match = ENTRY_ROUTE.fullmatch(url.path)
+        match = ENTRY_ROUTE.fullmatch(path)
         write = self.command == "POST"
         if match is None or (write and match[2]) or self.command not in {"GET", "POST"}:
             raise RequestError(404, "Endpoint not found")
         space, entry = match.groups()
         roles = {"write"} if write else {"read", "write", "sync"}
-        kind = catalog.authorize(authorization, space, roles)
+        kind = catalog.authorize(authorization, space, roles, app_only=app_only)
         store = catalog.store(space)
         if write:
             if url.query:
@@ -236,9 +283,14 @@ class ScopedHandler(JsonHandler):
             query = parse_qs(raw_query, max_num_fields=3)
             if query.keys() - {"q", "limit", "offset"} or any(len(values) != 1 for values in query.values()):
                 raise ValueError("Unknown or repeated search parameter")
-            result = store.search(collection="memories", query=query.get("q", [""])[0],
-                                  limit=query.get("limit", [20])[0], offset=query.get("offset", [0])[0],
-                                  source="coforge-team" if kind == "team" else "", connection=db)
+            text = query.get("q", [""])[0]
+            offset = max(0, int(query.get("offset", ["0"])[0]))
+            criteria = {"collection": "memories", "query": text, "connection": db,
+                        "source": "coforge-team" if kind == "team" else ""}
+            limit = query.get("limit", [20])[0]
+            result = store.search(**criteria, limit=limit, offset=offset)
+            if text and not result["items"] and (not offset or not store.search(**criteria, limit=1)["items"]):
+                result = store.search(**criteria, limit=limit, offset=offset, relaxed=True)
             result["items"] = [self.entry_view(db, item, space, kind) for item in result["items"]]
             return result
 
@@ -260,33 +312,68 @@ def main():
     commands = parser.add_subparsers(dest="command", required=True)
     serve = commands.add_parser("serve")
     serve.add_argument("--port", type=int, default=14244)
+    serve.add_argument("--coforge-issuer")
+    serve.add_argument("--coforge-audience")
+    serve.add_argument("--app-origin")
     create = commands.add_parser("create-space")
     create.add_argument("--workspace", required=True)
     create.add_argument("--kind", choices=SPACE_ROLES, required=True)
     create.add_argument("--owner", required=True)
+    create.add_argument("--issuer")
     issue = commands.add_parser("issue")
     issue.add_argument("--space", required=True)
     issue.add_argument("--subject", required=True)
     issue.add_argument("--role", choices=("read", "write", "sync"), required=True)
     revoke = commands.add_parser("revoke")
     revoke.add_argument("--credential", required=True)
+    modes = commands.add_parser("coforge-agent")
+    team_access = commands.add_parser("coforge-team-access")
+    for command in (modes, team_access):
+        command.add_argument("--issuer", required=True)
+        command.add_argument("--workspace", required=True)
+        command.add_argument("--agent", required=True)
+    modes.add_argument("--personal", action=argparse.BooleanOptionalAction)
+    modes.add_argument("--team", action=argparse.BooleanOptionalAction)
+    team_access.add_argument("--space", required=True)
+    team_access.add_argument("--seconds", type=int, required=True)
     args = parser.parse_args()
     try:
-        catalog = SpaceCatalog(args.data)
+        verifier = None
+        app = None
+        if args.command == "serve" and (args.coforge_issuer or args.coforge_audience):
+            if not (args.coforge_issuer and args.coforge_audience):
+                raise ValueError("Supply both --coforge-issuer and --coforge-audience")
+            verifier = CoForgeVerifier(args.coforge_issuer, args.coforge_audience)
+        if args.command == "serve" and args.app_origin:
+            if verifier is None:
+                raise ValueError("--app-origin requires CoForge token configuration")
+            app = manifest(args.app_origin)
+        catalog = SpaceCatalog(args.data, coforge=verifier)
         match args.command:
             case "serve":
                 with ThreadingHTTPServer(("127.0.0.1", args.port), ScopedHandler) as server:
                     server.catalog = catalog
+                    server.app_manifest = app
                     server.verbose = False
                     print(f"MARS Space API http://127.0.0.1:{server.server_port}", flush=True)
                     server.serve_forever()
                 return
             case "create-space":
-                result = catalog.create_space(args.workspace, args.kind, args.owner)
+                result = catalog.create_space(args.workspace, args.kind, args.owner, issuer=args.issuer)
             case "issue":
                 result = catalog.issue(args.space, args.subject, args.role)
             case "revoke":
                 result = catalog.revoke(args.credential)
+            case "coforge-agent" | "coforge-team-access":
+                issuer = trusted_issuer(args.issuer)
+                workspace = string(args.workspace, "workspace", 200, True)
+                agent = string(args.agent, "agent", 200, True)
+                with closing(catalog.connect()) as db, db:
+                    if args.command == "coforge-agent":
+                        result = set_modes(db, issuer, workspace, agent, personal=args.personal, team=args.team)
+                    else:
+                        space = uuid_argument(args.space, "space")
+                        result = set_team_access(db, issuer, workspace, agent, space, args.seconds)
         print(json.dumps(result, ensure_ascii=False))
     except KeyboardInterrupt:
         pass

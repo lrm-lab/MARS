@@ -22,9 +22,10 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 @contextmanager
-def scoped_server(catalog):
+def scoped_server(catalog, app_manifest=None):
     with ThreadingHTTPServer(("127.0.0.1", 0), ScopedHandler) as server:
         server.catalog = catalog
+        server.app_manifest = app_manifest
         server.verbose = False
         worker = Thread(target=lambda: server.serve_forever(poll_interval=0.01), daemon=True)
         worker.start()

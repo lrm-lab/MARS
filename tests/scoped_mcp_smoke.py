@@ -4,6 +4,7 @@ from subprocess import run
 from tempfile import TemporaryDirectory
 from uuid import uuid4
 import json
+import os
 import sys
 
 from scoped_smoke import ROOT, scoped_server
@@ -87,6 +88,10 @@ def main():
             assert catalog.revoke(reader["credential"]) == {"revoked": True}
             _, (revoked,) = call_tools(guest, [("mars_search", {"space": "project", "q": "Orion"})])
             assert revoked.endswith("(HTTP 401)")
+            if os.name == "posix":
+                (path / "one-project.token").chmod(0o644)
+                _, (unsafe,) = call_tools(pi, [("mars_search", {"space": "project", "q": "Orion"})])
+                assert unsafe == "The Space credential file must be readable by its owner only"
     print("Scoped stdio MCP passed private handoff, isolated tool Space, collaboration, idempotence and revocation")
 
 

@@ -9,6 +9,7 @@ from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_ope
 import uuid
 
 from codex_mcp import TEXT, respond, serve
+from ledger.protocol import space_credential
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -65,9 +66,7 @@ class Profiles:
         ]
 
     def request(self, path, token_file, data=None):
-        token = token_file.read_text().strip()
-        if not token or any(char.isspace() for char in token):
-            raise ValueError("The configured Space credential is invalid")
+        token = space_credential(token_file)
         request = Request(self.endpoint + path, headers={
             "Authorization": "Bearer " + token, "Content-Type": "application/json",
         }, data=None if data is None else json.dumps(data, ensure_ascii=False).encode())

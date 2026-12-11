@@ -1,5 +1,7 @@
 import json
 import os
+import re
+import stat
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -8,6 +10,19 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 DATA = Path(os.environ.get("LEDGER_DATA", Path.home() / ".local/share/memory-ledger"))
 SPACE = os.environ.get("LEDGER_SPACE", "default")
+
+
+def space_credential(path):
+    descriptor = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
+    with os.fdopen(descriptor, "r", encoding="ascii") as handle:
+        attributes = os.fstat(handle.fileno())
+        if (not stat.S_ISREG(attributes.st_mode)
+                or os.name == "posix" and attributes.st_mode & 0o077):
+            raise ValueError("The Space credential file must be readable by its owner only")
+        token = handle.read(128).strip()
+    if not re.fullmatch(r"mars_[A-Za-z0-9_-]{43}", token):
+        raise ValueError("The Space credential is invalid")
+    return token
 
 
 def call(path, data=None, method=None, timeout=3):

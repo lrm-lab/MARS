@@ -10,6 +10,7 @@ from urllib.parse import urlsplit
 from urllib.request import ProxyHandler, Request, build_opener
 
 from .coforge_login import NoRedirect
+from .protocol import space_credential
 from .scoped import uuid_argument
 
 
@@ -58,9 +59,7 @@ class MirrorClient:
         self.opener = build_opener(ProxyHandler({}), NoRedirect())
 
     def send(self, source_id, event=None):
-        token = self.token_path.read_text().strip()
-        if not re.fullmatch(r"mars_[a-zA-Z0-9_-]{43}", token):
-            raise ValueError("Invalid MARS synchronization credential")
+        token = space_credential(self.token_path)
         request = Request(self.endpoint + source_id,
                           method="GET" if event is None else "PUT",
                           data=None if event is None else json.dumps(event, ensure_ascii=False).encode(),

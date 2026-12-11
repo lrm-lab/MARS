@@ -164,6 +164,10 @@ class IdentitySmoke(unittest.TestCase):
             self.assertTrue(result["team"])
             self.assertEqual(result["manifest"]["count"], 1)
             self.assertEqual(exchange(self.endpoint, private, self.bearer(), {"operation": "list"})[0], 200)
+            self.assertEqual(exchange(self.endpoint, private + "/manifest", self.bearer())[1],
+                             result["manifest"])
+            self.assertEqual(exchange(self.endpoint, private + "/manifest", self.bearer("agent-b"))[0], 403)
+            self.assertEqual(exchange(self.endpoint, private + "/manifest?content=1", self.bearer())[0], 404)
 
     def test_hosted_app_lists_only_authorized_spaces_and_uses_signed_identity(self):
         status, spec = exchange(self.endpoint, MANIFEST_PATH)

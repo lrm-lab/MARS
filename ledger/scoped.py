@@ -38,6 +38,7 @@ TOKEN = re.compile(r"Bearer (mars_[a-zA-Z0-9_-]{43})")
 ENTRY_ROUTE = re.compile(r"/v1/spaces/([a-f0-9-]{36})/entries(?:/([a-f0-9-]{36}))?")
 MIRROR_ROUTE = re.compile(r"/v1/spaces/([a-f0-9-]{36})/mirrors/([a-f0-9-]{36})")
 PRIVATE_ROUTE = re.compile(r"/v1/spaces/([a-f0-9-]{36})/private-memory")
+PRIVATE_MANIFEST_ROUTE = re.compile(r"/v1/spaces/([a-f0-9-]{36})/private-memory/manifest")
 BROWSER_SPACES_ROUTE = re.compile(PERSONAL_SPACES
                                   + r"(?:/([a-f0-9-]{36})/(clients|entries|members)(?:/([a-f0-9-]{36}))?)?")
 ENTRY_FIELDS = {"title", "body", "kind", "tags", "pinned"}
@@ -312,6 +313,15 @@ class ScopedHandler(JsonHandler):
             space = private[1]
             catalog.authorize(authorization, space, {"private"})
             result = catalog.private_records(space).execute(self.read_memory())
+            self.result(200, result)
+            return
+        private_manifest = PRIVATE_MANIFEST_ROUTE.fullmatch(path) if self.command == "GET" else None
+        if private_manifest:
+            if url.query or app_only:
+                raise RequestError(404, "Endpoint not found")
+            space = private_manifest[1]
+            catalog.authorize(authorization, space, {"private"})
+            result = catalog.private_records(space).manifest(catalog.agent_binding(space))
             self.result(200, result)
             return
         mirror = MIRROR_ROUTE.fullmatch(path) if self.command in {"GET", "PUT"} else None

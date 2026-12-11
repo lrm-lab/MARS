@@ -142,6 +142,7 @@ def score(entry, query, terms):
 def transfer_manifest(records, binding):
     keys = set()
     ordered = []
+    size = 0
     for record in records:
         key = key_name(record["key"])
         if key in keys or not isinstance(record["history"], list):
@@ -151,7 +152,13 @@ def transfer_manifest(records, binding):
         for value in (record["current"], *record["history"]):
             revision = revision_name(value["revision"])
             document = value["document"]
-            if not isinstance(document, str) or sha256(document.encode()).hexdigest() != revision:
+            if not isinstance(document, str):
+                raise ValueError("Invalid private memory revision document")
+            encoded = document.encode()
+            size += len(encoded)
+            if size > MAX_TRANSFER_BYTES:
+                raise ValueError("Private memory transfer is too large")
+            if sha256(encoded).hexdigest() != revision:
                 raise ValueError("Invalid private memory revision digest")
             revisions.append(revision)
         if len(set(revisions)) != len(revisions):
@@ -328,8 +335,12 @@ class PrivateRecords:
     @staticmethod
     def export_records(db):
         result = {}
+        size = 0
         for row in db.execute("""SELECT r.*, r.revision=h.revision AS is_current FROM private_heads h
                 JOIN private_revisions r ON r.key=h.key ORDER BY r.key, r.updated_at, r.revision"""):
+            size += len(row["document"].encode())
+            if size > MAX_TRANSFER_BYTES:
+                raise ValueError("Private memory transfer is too large")
             doc = {"revision": row["revision"], "document": row["document"]}
             memory = result.setdefault(row["key"], {"key": row["key"], "history": []})
             if row["is_current"]:
@@ -345,7 +356,8 @@ class PrivateRecords:
         if len(raw) > MAX_TRANSFER_BYTES:
             raise ValueError("Private memory transfer is too large")
         bundle = json.loads(raw)
-        if (not isinstance(bundle, dict) or bundle.get("binding") != binding or bundle.get("version") != 1
+        if (not isinstance(bundle, dict) or bundle.get("binding") != binding
+                or type(bundle.get("version")) is not int or bundle["version"] != 1
                 or not isinstance(bundle.get("records"), list)):
             raise ValueError("Private memory transfer belongs to another Agent or workspace")
         return bundle["records"]
@@ -358,6 +370,9 @@ class PrivateRecords:
         with self.store.connect() as db:
             self.verify_manifest(db, expected, binding)
         return expected
+
+    def manifest(self, binding):
+        return transfer_manifest(self.export_bundle(), binding)
 
     def verify_manifest(self, db, expected, binding):
         actual = transfer_manifest(self.export_records(db), binding)

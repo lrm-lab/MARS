@@ -14,6 +14,7 @@ from time import time
 from urllib.parse import parse_qs, urlsplit
 import uuid
 
+from .browser_spaces import BrowserSpaces, PERSONAL_SPACES, SCHEMA as BROWSER_SPACE_SCHEMA
 from .coforge_app import APP_PREFIX, MANIFEST_PATH, manifest
 from .coforge_identity import (
     CoForgeVerifier,
@@ -37,6 +38,7 @@ TOKEN = re.compile(r"Bearer (mars_[a-zA-Z0-9_-]{43})")
 ENTRY_ROUTE = re.compile(r"/v1/spaces/([a-f0-9-]{36})/entries(?:/([a-f0-9-]{36}))?")
 MIRROR_ROUTE = re.compile(r"/v1/spaces/([a-f0-9-]{36})/mirrors/([a-f0-9-]{36})")
 PRIVATE_ROUTE = re.compile(r"/v1/spaces/([a-f0-9-]{36})/private-memory")
+BROWSER_SPACES_ROUTE = re.compile(PERSONAL_SPACES + r"(?:/([a-f0-9-]{36})/(clients|entries)(?:/([a-f0-9-]{36}))?)?")
 ENTRY_FIELDS = {"title", "body", "kind", "tags", "pinned"}
 SPACE_ROLES = {
     "user": {"read", "write"},
@@ -100,6 +102,7 @@ class SpaceCatalog:
             db.execute("PRAGMA journal_mode=WAL")
             db.executescript(CATALOG_SCHEMA)
             db.executescript(COFORGE_SCHEMA)
+            db.executescript(BROWSER_SPACE_SCHEMA)
 
     def connect(self):
         db = sqlite3.connect(self.path, timeout=5)
@@ -126,15 +129,19 @@ class SpaceCatalog:
             raise ValueError("Unknown Space kind")
         if issuer and kind not in {"agent", "team"}:
             raise ValueError("CoForge can bind Agent and team Spaces")
-        space = str(uuid.uuid4())
         with closing(self.connect()) as db, db:
-            db.execute("INSERT INTO spaces VALUES (?, ?, ?, ?)", (space, workspace, kind, owner))
-            if issuer:
-                db.execute("INSERT INTO coforge_spaces VALUES (?, ?)", (space, trusted_issuer(issuer)))
-            store = Store(self.memory_path(space))
-            with store.connect(write=True) as records:
-                records.execute(REQUEST_SCHEMA)
+            space = self.insert_space(db, workspace, kind, owner, trusted_issuer(issuer) if issuer else None)
         return {"space": space, "workspace": workspace, "kind": kind, "owner": owner}
+
+    def insert_space(self, db, workspace, kind, owner, issuer=None):
+        space = str(uuid.uuid4())
+        db.execute("INSERT INTO spaces VALUES (?, ?, ?, ?)", (space, workspace, kind, owner))
+        if issuer:
+            db.execute("INSERT INTO coforge_spaces VALUES (?, ?)", (space, issuer))
+        store = Store(self.memory_path(space))
+        with store.connect(write=True) as records:
+            records.execute(REQUEST_SCHEMA)
+        return space
 
     def issue(self, space, subject, role):
         space = uuid_argument(space, "space")
@@ -147,10 +154,14 @@ class SpaceCatalog:
                 raise ValueError("Role is unavailable for this Space kind")
             if scope["kind"] in {"user", "agent"} and scope["owner"] != subject:
                 raise ValueError("A private Space only grants access to its owner")
-            token = "mars_" + secrets.token_urlsafe(32)
-            credential = str(uuid.uuid4())
-            db.execute("INSERT INTO credentials VALUES (?, ?, ?, ?, ?)",
-                       (credential, digest(token), subject, space, role))
+            return self.mint_credential(db, space, subject, role)
+
+    @staticmethod
+    def mint_credential(db, space, subject, role):
+        token = "mars_" + secrets.token_urlsafe(32)
+        credential = str(uuid.uuid4())
+        db.execute("INSERT INTO credentials VALUES (?, ?, ?, ?, ?)",
+                   (credential, digest(token), subject, space, role))
         return {"credential": credential, "space": space, "subject": subject, "role": role, "token": token}
 
     def revoke(self, credential):
@@ -262,6 +273,10 @@ class ScopedHandler(JsonHandler):
         if login and path in (LOGIN, CALLBACK, SESSION, LOGOUT):
             self.respond_login(login, path, url.query)
             return
+        personal = BROWSER_SPACES_ROUTE.fullmatch(path) if login else None
+        if personal:
+            self.respond_personal(login, personal.groups(), url.query)
+            return
         authorization = self.headers.get("Authorization", "")
         app = getattr(self.server, "app_manifest", None)
         if app and path == MANIFEST_PATH and self.command == "GET":
@@ -369,6 +384,32 @@ class ScopedHandler(JsonHandler):
             self.result(200, {"ok": True}, headers={"Set-Cookie": login.logout(cookie)})
         else:
             raise RequestError(404, "Endpoint not found")
+
+    def respond_personal(self, login, route, raw_query):
+        space, resource, child = route
+        if self.command != "GET" and self.headers.get("Origin") != login.origin:
+            raise RequestError(403, "Invalid CoForge session origin")
+        catalog = self.server.catalog
+        viewer = BrowserSpaces(catalog, login.verifier.issuer, login.current(self.headers.get("Cookie", "")))
+        if resource == "entries" and self.command == "GET":
+            with closing(catalog.connect()) as db:
+                viewer.require_space(db, space)
+            data = self.read_entries(catalog.store(space), space, "user", child, raw_query)
+        elif raw_query:
+            raise RequestError(404, "Endpoint not found")
+        elif space is None and self.command == "GET":
+            data = {"items": viewer.list()}
+        elif space is None and self.command == "POST":
+            data = viewer.create(self.read_memory())
+        elif resource == "clients" and child is None and self.command == "GET":
+            data = {"items": viewer.clients(space)}
+        elif resource == "clients" and child is None and self.command == "POST":
+            data = viewer.issue(space, self.read_memory())
+        elif resource == "clients" and child and self.command == "DELETE":
+            data = viewer.revoke(space, child)
+        else:
+            raise RequestError(404, "Endpoint not found")
+        self.result(200, data)
 
     do_GET = do_POST = do_PUT = do_PATCH = do_DELETE = dispatch
 

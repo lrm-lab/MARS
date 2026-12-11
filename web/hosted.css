@@ -24,6 +24,10 @@ body {
   box-shadow: 0 1rem 3rem #23352a12;
 }
 
+.card:has(#personal-spaces:not([hidden])) {
+  width: min(100%, 44rem);
+}
+
 .brand {
   margin: 0 0 2rem;
   font-size: 0.9rem;
@@ -90,6 +94,85 @@ dt {
 
 dd {
   margin: 0.15rem 0 0.9rem;
+}
+
+#personal-spaces {
+  margin-block: 1.5rem;
+}
+
+#personal-spaces h2 {
+  font-size: 1.25rem;
+  margin-block: 0 1rem;
+}
+
+.row {
+  display: flex;
+  gap: 0.65rem;
+  align-items: flex-end;
+  flex-wrap: wrap;
+  margin-block: 0.8rem;
+}
+
+.row label {
+  flex: 1 1 10rem;
+}
+
+label {
+  display: grid;
+  gap: 0.35rem;
+  font-size: 0.875rem;
+}
+
+input, select, textarea {
+  min-width: 0;
+  box-sizing: border-box;
+  width: 100%;
+  color: inherit;
+  background: transparent;
+  border: 1px solid #8b9b92;
+  border-radius: 0.5rem;
+  padding: 0.65rem;
+  font: inherit;
+}
+
+textarea {
+  resize: vertical;
+  overflow-wrap: anywhere;
+}
+
+summary {
+  cursor: pointer;
+  font-weight: 650;
+}
+
+.connection {
+  margin: 0.7rem 0;
+}
+
+.list {
+  list-style: none;
+  padding: 0;
+}
+
+.list li {
+  border-block-end: 1px solid #899b9166;
+  padding-block: 0.6rem;
+  overflow-wrap: anywhere;
+}
+
+#clients li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+
+#memories p {
+  white-space: pre-wrap;
+}
+
+#new-credential button {
+  margin-top: 0.5rem;
 }
 
 @media (prefers-color-scheme: dark) {

@@ -19,6 +19,40 @@
       <dt>工作区</dt>
       <dd id="workspace"></dd>
     </dl>
+    <section id="personal-spaces" aria-labelledby="spaces-heading" hidden>
+      <h2 id="spaces-heading">个人空间</h2>
+      <form id="create-space" class="row">
+        <label>新空间名称<input name="name" maxlength="80" required placeholder="例如 Pi 或个人共享"></label>
+        <button class="button" type="submit">创建</button>
+      </form>
+      <label id="space-picker">当前空间<select id="spaces"></select></label>
+      <p id="space-status" role="status"></p>
+      <div id="space-panel" hidden>
+        <details>
+          <summary>客户端连接</summary>
+          <dl class="connection">
+            <dt>服务地址</dt><dd id="endpoint"></dd>
+            <dt>Space ID</dt><dd id="space-id"></dd>
+          </dl>
+          <form id="create-client" class="row">
+            <label>客户端名称<input name="name" maxlength="80" required placeholder="例如 Codex"></label>
+            <label>权限<select name="role"><option value="read">只读</option><option value="write">读写</option></select></label>
+            <button class="button" type="submit">生成凭证</button>
+          </form>
+          <div id="new-credential" hidden>
+            <label>此凭证仅显示一次<textarea id="client-token" rows="2" readonly spellcheck="false"></textarea></label>
+            <button class="button secondary" id="hide-token" type="button">隐藏凭证</button>
+          </div>
+          <ul id="clients" class="list"></ul>
+        </details>
+        <form id="search" class="row">
+          <label>搜索记忆<input id="query" type="search" maxlength="400"></label>
+          <button class="button secondary" type="submit">搜索</button>
+        </form>
+        <ul id="memories" class="list"></ul>
+        <button class="button secondary" id="more" type="button" hidden>加载更多</button>
+      </div>
+    </section>
     <button id="logout" class="button secondary" type="button" hidden>退出登录</button>
   </main>
 </body>

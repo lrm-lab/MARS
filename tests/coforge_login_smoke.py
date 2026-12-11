@@ -7,11 +7,12 @@ from time import time
 from urllib.error import HTTPError
 from urllib.parse import parse_qs, urlencode, urlsplit
 from urllib.request import build_opener, Request
+from uuid import uuid4
 import json
 import unittest
 
 from coforge_identity_smoke import APP, ISSUER, FixtureKeys, jwt, ec
-from scoped_smoke import scoped_server
+from scoped_smoke import exchange, scoped_server, url
 
 from ledger.coforge_identity import CoForgeVerifier
 from ledger.coforge_login import BrowserLogin, CALLBACK, LOGIN, LOGOUT, SESSION, NoRedirect, base64url
@@ -72,11 +73,14 @@ class BrowserLoginSmoke(unittest.TestCase):
         self.endpoint = resources.enter_context(scoped_server(SpaceCatalog(root), browser_login=login))
         self.opener = build_opener(NoRedirect())
 
-    def fetch(self, path, *, cookie="", method="GET", origin=None):
+    def fetch(self, path, *, cookie="", method="GET", origin=None, data=None):
         headers = {"Cookie": cookie}
         if origin:
             headers["Origin"] = origin
-        request = Request(self.endpoint + path, headers=headers, method=method)
+        if data is not None:
+            headers["Content-Type"] = "application/json"
+        request = Request(self.endpoint + path, headers=headers, method=method,
+                          data=None if data is None else json.dumps(data).encode())
         try:
             response = self.opener.open(request, timeout=5)
         except HTTPError as error:
@@ -147,6 +151,59 @@ class BrowserLoginSmoke(unittest.TestCase):
             self.assertIn("使用 CoForge 登录", response.read().decode())
         with self.opener.open(self.endpoint + "/coforge/portal.js", timeout=5) as response:
             self.assertEqual(response.headers.get_content_type(), "application/javascript")
+
+    def test_personal_profiles_and_connectors_are_bound_to_the_current_login(self):
+        listing = "/coforge/personal-spaces"
+        self.assertEqual(self.fetch(listing)[0], 401)
+        flow_cookie, callback = self.begin()
+        _, headers, _ = self.fetch(callback, cookie=flow_cookie)
+        session = headers["Set-Cookie"].split(";", 1)[0]
+
+        def post(path, data, origin=ORIGIN):
+            return self.fetch(path, cookie=session, method="POST", origin=origin, data=data)
+
+        self.assertEqual(post(listing, {"name": "Pi"}, "https://other.test")[0], 403)
+        self.assertEqual(post(listing, {"name": "Pi", "owner": "other-human"})[0], 400)
+        profiles = [post(listing, {"name": name}) for name in ("Pi", "Codex", "共享")]
+        self.assertTrue(all(status == 200 for status, _, _ in profiles))
+        first, second, shared = (item["space"] for _, _, item in profiles)
+        self.assertEqual(len({first, second, shared}), 3)
+        self.assertEqual(post(listing, {"name": "Pi"})[2]["space"], first)
+        clients = listing + f"/{shared}/clients"
+        pi = post(clients, {"name": "Pi", "role": "write"})[2]
+        codex = post(clients, {"name": "Codex", "role": "read"})[2]
+        self.assertNotEqual(pi["token"], codex["token"])
+        self.assertEqual(exchange(self.endpoint, url(shared), pi["token"])[0], 200)
+        self.assertEqual(exchange(self.endpoint, url(first), pi["token"])[0], 403)
+        note = {"request_id": str(uuid4()), "title": "Shared preference", "body": "Work in small batches."}
+        self.assertEqual(exchange(self.endpoint, url(shared), pi["token"], note)[0], 200)
+        self.assertEqual(exchange(self.endpoint, url(shared), codex["token"], note)[0], 403)
+        entries = listing + f"/{shared}/entries"
+        self.assertEqual(self.fetch(entries + "?q=batches", cookie=session)[2]["items"][0]["title"],
+                         "Shared preference")
+        client_list = self.fetch(clients, cookie=session)[2]
+        self.assertEqual({row["name"] for row in client_list["items"]}, {"Pi", "Codex"})
+        self.assertNotIn("token", json.dumps(client_list))
+        self.provider.override_profile = {"workspace_id": "workspace-b"}
+        self.assertEqual(self.fetch(listing, cookie=session)[2], {"items": []})
+        self.assertEqual(self.fetch(clients, cookie=session)[0], 404)
+        self.assertEqual(self.fetch(entries, cookie=session)[0], 404)
+        self.provider.override_claims = {"sub": "human-b"}
+        self.provider.override_profile = {"sub": "human-b"}
+        other_flow, other_callback = self.begin()
+        _, other_headers, _ = self.fetch(other_callback, cookie=other_flow)
+        other_session = other_headers["Set-Cookie"].split(";", 1)[0]
+        self.assertEqual(self.fetch(listing, cookie=other_session)[2], {"items": []})
+        self.assertEqual(self.fetch(entries, cookie=other_session)[0], 404)
+        self.assertEqual(self.fetch(clients + "/" + codex["credential"], cookie=other_session,
+                                    method="DELETE", origin=ORIGIN)[0], 404)
+        self.provider.override_claims = {}
+        self.provider.override_profile = {}
+        status, _, _ = self.fetch(clients + "/" + pi["credential"], cookie=session,
+                                  method="DELETE", origin=ORIGIN)
+        self.assertEqual(status, 200)
+        self.assertEqual(exchange(self.endpoint, url(shared), pi["token"])[0], 401)
+        self.assertEqual(exchange(self.endpoint, url(shared), codex["token"])[0], 200)
 
 
 if __name__ == "__main__":

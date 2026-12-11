@@ -183,6 +183,8 @@ python3 -m ledger.scoped --data ./scoped-data serve
 
 浏览器授权使用 PKCE。服务验证 CoForge ID token 后，从 CoForge UserInfo 取得当前用户和工作区。会话凭证保存在服务进程内，正常情况最多一小时，服务重启后重新登录。受保护请求重新检查 CoForge 的工作区授权。Agent App 和本地连接器各自使用对应的凭证。
 
+登录后可在个人空间页面为 Pi 和 Codex 各建一个空间，也可在同一空间为两个客户端分别生成凭证。权限可以设置为只读或读写。每枚凭证只显示一次，请存入对应客户端的本机私有 token 文件。独立凭证可分别撤销。个人空间的目录和网页检索按登录的 CoForge 发行方、工作区及用户隔离；客户端凭证独立于浏览器会话，退出后仍有效，直到撤销。通过 HTTPS 入口把 `/coforge/personal-spaces` 和其子路径一起转发给 MARS。
+
 #### 通过 stdio MCP 连接已授权的 Space
 
 创建客户端 profile JSON。这里的 UUID 和文件路径用对应 Space 的实际配置替换。凭证存入仅用户可读的 token 文件。

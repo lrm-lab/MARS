@@ -139,6 +139,31 @@ def score(entry, query, terms):
     return 10 * (query in text) + sum((3 if len(term) > 2 else 1) for term in terms if term in text)
 
 
+def transfer_manifest(records, binding):
+    keys = set()
+    ordered = []
+    for record in records:
+        key = key_name(record["key"])
+        if key in keys or not isinstance(record["history"], list):
+            raise ValueError("Invalid private memory revision set")
+        keys.add(key)
+        revisions = []
+        for value in (record["current"], *record["history"]):
+            revision = revision_name(value["revision"])
+            document = value["document"]
+            if not isinstance(document, str) or sha256(document.encode()).hexdigest() != revision:
+                raise ValueError("Invalid private memory revision digest")
+            revisions.append(revision)
+        if len(set(revisions)) != len(revisions):
+            raise ValueError("Duplicate private memory revision")
+        ordered.append([key, revisions[0], sorted(revisions[1:])])
+    ordered.sort()
+    encoded = json.dumps(["coforge-private-memory/v1", binding["issuer"], binding["workspace"],
+                          binding["agent"], ordered], ensure_ascii=False, separators=(",", ":")).encode()
+    return {"count": len(ordered), "revisions": sum(1 + len(record[2]) for record in ordered),
+            "sha256": sha256(encoded).hexdigest()}
+
+
 class PrivateRecords:
     def __init__(self, store):
         self.store = store
@@ -297,27 +322,47 @@ class PrivateRecords:
 
     def export_bundle(self):
         """Export exact original and historical documents from an authorized Agent Space."""
-        result = {}
         with self.store.connect() as db:
-            for row in db.execute("""SELECT r.*, r.revision=h.revision AS is_current FROM private_heads h
+            return self.export_records(db)
+
+    @staticmethod
+    def export_records(db):
+        result = {}
+        for row in db.execute("""SELECT r.*, r.revision=h.revision AS is_current FROM private_heads h
                 JOIN private_revisions r ON r.key=h.key ORDER BY r.key, r.updated_at, r.revision"""):
-                doc = {"revision": row["revision"], "document": row["document"]}
-                memory = result.setdefault(row["key"], {"key": row["key"], "history": []})
-                if row["is_current"]:
-                    memory["current"] = doc
-                else:
-                    memory["history"].append(doc)
+            doc = {"revision": row["revision"], "document": row["document"]}
+            memory = result.setdefault(row["key"], {"key": row["key"], "history": []})
+            if row["is_current"]:
+                memory["current"] = doc
+            else:
+                memory["history"].append(doc)
         return list(result.values())
 
-    def import_file(self, path, binding):
+    @staticmethod
+    def read_transfer(path, binding):
         with path.open("rb") as source:
             raw = source.read(MAX_TRANSFER_BYTES + 1)
         if len(raw) > MAX_TRANSFER_BYTES:
             raise ValueError("Private memory transfer is too large")
         bundle = json.loads(raw)
-        if not isinstance(bundle, dict) or bundle.get("binding") != binding or bundle.get("version") != 1:
+        if (not isinstance(bundle, dict) or bundle.get("binding") != binding or bundle.get("version") != 1
+                or not isinstance(bundle.get("records"), list)):
             raise ValueError("Private memory transfer belongs to another Agent or workspace")
-        return self.import_bundle(bundle["records"])
+        return bundle["records"]
+
+    def import_file(self, path, binding):
+        return self.import_bundle(self.read_transfer(path, binding))
+
+    def verify_file(self, path, binding):
+        expected = transfer_manifest(self.read_transfer(path, binding), binding)
+        with self.store.connect() as db:
+            self.verify_manifest(db, expected, binding)
+        return expected
+
+    def verify_manifest(self, db, expected, binding):
+        actual = transfer_manifest(self.export_records(db), binding)
+        if expected != actual:
+            raise RevisionConflict("Destination does not match the source private memory snapshot")
 
     def export_file(self, path, binding):
         records = self.export_bundle()

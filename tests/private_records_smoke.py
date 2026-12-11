@@ -116,6 +116,28 @@ class PrivateRecordsSmoke(unittest.TestCase):
         self.assertEqual(destination.import_file(path, binding), {"count": 1})
         self.assertEqual(destination.export_bundle(), self.memory.export_bundle())
 
+    def test_verification_detects_a_different_head_and_any_additional_destination_history(self):
+        binding = {"issuer": "https://coforge.test/oidc", "workspace": "workspace-a", "agent": "agent-a"}
+        created = self.memory.save("launch", "new", fields=FIELDS)
+        path = self.root / "baseline.json"
+        self.memory.export_file(path, binding)
+        report = self.memory.verify_file(path, binding)
+        self.assertEqual((report["count"], report["revisions"]), (1, 1))
+        self.assertRegex(report["sha256"], "^[a-f0-9]{64}$")
+        self.memory.save("launch", created["revision"], archive=True, inspect_all=True)
+        with self.assertRaises(RevisionConflict):
+            self.memory.verify_file(path, binding)
+        destination = PrivateRecords(Store(self.root / "additional.db"))
+        destination.import_file(path, binding)
+        destination.save("unapproved", "new", fields=FIELDS)
+        with self.assertRaises(RevisionConflict):
+            destination.verify_file(path, binding)
+        changed = json.loads(path.read_text())
+        changed["records"][0]["current"]["document"] += "modified"
+        path.write_text(json.dumps(changed))
+        with self.assertRaises(ValueError):
+            self.memory.verify_file(path, binding)
+
 
 if __name__ == "__main__":
     unittest.main()

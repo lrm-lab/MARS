@@ -1,5 +1,6 @@
 """Exercise signed CoForge Agent claims, independent switches and team grants."""
 from contextlib import ExitStack, closing
+from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import time
 from types import SimpleNamespace
@@ -13,6 +14,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 
 from ledger.coforge_app import APP_PREFIX, MANIFEST_PATH, manifest
 from ledger.coforge_identity import CoForgeVerifier, set_modes, set_team_access
+from ledger.private_records import RevisionConflict
 from ledger.scoped import SpaceCatalog
 
 ISSUER = "https://coforge.test/oidc"
@@ -141,6 +143,27 @@ class IdentitySmoke(unittest.TestCase):
         self.assertEqual(exchange(self.endpoint, endpoint(self.a), bearer, listing)[0], 403)
         self.assertEqual(exchange(self.endpoint, APP_PREFIX + "/spaces", bearer)[1],
                          {"items": [{"id": self.team, "kind": "team"}]})
+
+    def test_activation_requires_an_exactly_verified_snapshot(self):
+        with TemporaryDirectory() as directory:
+            records = self.catalog.private_records(self.a)
+            binding = self.catalog.agent_binding(self.a)
+            path = Path(directory) / "native-transfer.json"
+            records.export_file(path, binding)
+            records.save("pending", "new", fields={"kind": "fact", "title": "Migration unit",
+                                                   "content": "Fictional", "source": "Test", "applicability": ""})
+            private = f"/v1/spaces/{self.a}/private-memory"
+            self.configure(team=True)
+            with self.assertRaises(RevisionConflict):
+                self.catalog.activate_private(self.a, path)
+            self.assertEqual(exchange(self.endpoint, private, self.bearer(), {"operation": "list"})[0], 403)
+            correct = Path(directory) / "verified-transfer.json"
+            records.export_file(correct, binding)
+            result = self.catalog.activate_private(self.a, correct)
+            self.assertTrue(result["personal"])
+            self.assertTrue(result["team"])
+            self.assertEqual(result["manifest"]["count"], 1)
+            self.assertEqual(exchange(self.endpoint, private, self.bearer(), {"operation": "list"})[0], 200)
 
     def test_hosted_app_lists_only_authorized_spaces_and_uses_signed_identity(self):
         status, spec = exchange(self.endpoint, MANIFEST_PATH)

@@ -175,7 +175,7 @@ python3 -m ledger.scoped --data ./scoped-data serve
 
 受信 CoForge 宿主通过 `POST /v1/spaces/{space}/private-memory` 调用结构化个人记忆。服务接收显式 `list`、`search`、`get`、`history`、`save`、`archive` 操作，支持单 Space 的 `private` 凭证，以及为 MARS App 签发的短期 CoForge Agent token。签名 token 只能访问发行方、工作区与 Agent 主体全部匹配且已启用个人记忆的 Space。关闭个人开关会立即拒绝已有 Agent token 的后续私有操作。宿主负责确认请求的会话范围。原始文档、历史版本及归档状态可由管理员在单个 Agent Space 内迁移。
 
-管理员可在受控存储中运行 `python3 -m ledger.scoped --data /path/to/data private-export --space <Agent Space UUID> --file /path/to/new-bundle.json`。导出的文件绑定 CoForge issuer、工作区和 Agent ID，并保留原始记录字节。用同一组绑定在目标 Space 运行 `private-import`，对账通过后再由 CoForge 侧切换后端。
+管理员可在受控存储中运行 `python3 -m ledger.scoped --data /path/to/data private-export --space <Agent Space UUID> --file /path/to/new-bundle.json`。导出的文件绑定 CoForge issuer、工作区和 Agent ID，并保留原始记录字节。用同一组绑定在目标 Space 运行 `private-import`，再运行 `private-verify` 取得条目数、版本数和摘要。迁移时用 `private-activate` 对同一个文件再次验证，在确认目标内容完全一致后为该 Agent 开启 MARS 个人访问。CoForge 侧切换写入口前应同时核对来源状态。
 
 #### 托管用户通过 CoForge 登录
 

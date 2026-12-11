@@ -28,7 +28,7 @@ from .coforge_identity import (
 from .coforge_login import BrowserLogin, CALLBACK, LOGIN, LOGOUT, SESSION, LoginDenied
 from .protocol import ROOT
 from .server import JsonHandler
-from .private_records import PrivateRecords, RevisionConflict
+from .private_records import PrivateRecords, RevisionConflict, transfer_manifest
 from .store import Store, string
 from .team_mirror import MirrorConflict, SCHEMA as MIRROR_SCHEMA, apply_event, provenance, status
 
@@ -212,6 +212,18 @@ class SpaceCatalog:
     @lru_cache(maxsize=128)
     def private_records(self, space):
         return PrivateRecords(self.store(space))
+
+    def activate_private(self, space, path):
+        binding = self.agent_binding(space)
+        if binding["issuer"] is None:
+            raise ValueError("Agent Space must be bound to a CoForge issuer")
+        records = self.private_records(space)
+        expected = transfer_manifest(records.read_transfer(path, binding), binding)
+        with records.store.connect(write=True) as snapshot:
+            records.verify_manifest(snapshot, expected, binding)
+            with closing(self.connect()) as db, db:
+                modes = set_modes(db, binding["issuer"], binding["workspace"], binding["agent"], personal=True)
+        return {"manifest": expected, **modes}
 
 
 def save_memory(store, data):
@@ -445,7 +457,7 @@ def main():
     modes.add_argument("--team", action=argparse.BooleanOptionalAction)
     team_access.add_argument("--space", required=True)
     team_access.add_argument("--seconds", type=int, required=True)
-    for name in ("private-import", "private-export"):
+    for name in ("private-import", "private-export", "private-verify", "private-activate"):
         transfer = commands.add_parser(name)
         transfer.add_argument("--space", required=True)
         transfer.add_argument("--file", required=True, type=Path)
@@ -493,12 +505,16 @@ def main():
                     else:
                         space = uuid_argument(args.space, "space")
                         result = set_team_access(db, issuer, workspace, agent, space, args.seconds)
-            case "private-import" | "private-export":
+            case "private-import" | "private-export" | "private-verify" | "private-activate":
                 space = uuid_argument(args.space, "space")
                 binding = catalog.agent_binding(space)
                 records = catalog.private_records(space)
                 if args.command == "private-import":
                     result = records.import_file(args.file, binding)
+                elif args.command == "private-verify":
+                    result = records.verify_file(args.file, binding)
+                elif args.command == "private-activate":
+                    result = catalog.activate_private(space, args.file)
                 else:
                     result = records.export_file(args.file, binding)
         print(json.dumps(result, ensure_ascii=False))

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm, utimes, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { homedir, tmpdir } from "node:os";
 import path from "node:path";
@@ -156,6 +156,33 @@ try {
   await fresh.waitForFunction(() => document.querySelector("#space").value === "lab-1" && new URLSearchParams(location.search).get("space") === "lab-1");
   await fresh.getByRole("link", { name: /^缓存配置参考/ }).waitFor();
   await fresh.close();
+
+  const transcript = path.join(data, "reimport.jsonl");
+  async function importTranscript(text, modifiedAt) {
+    const records = [
+      { type: "session", id: "web-reimport", cwd: "/fixture" },
+      { type: "message", id: "q", message: { role: "user", content: "核对导入版本" } },
+      { type: "message", id: "a", parentId: "q", message: { role: "assistant", content: text } },
+    ];
+    await writeFile(transcript, records.map(record => JSON.stringify(record)).join("\n"));
+    await utimes(transcript, modifiedAt, modifiedAt);
+    await page.getByRole("link", { name: "连接与备份" }).click();
+    await page.getByRole("button", { name: "导入对话", exact: true }).click();
+    const dialog = page.getByRole("dialog");
+    await dialog.getByLabel("会话文件").setInputFiles(transcript);
+    await dialog.getByRole("button", { name: "预览导入" }).click();
+    await dialog.getByText(/找到 2 条消息/).waitFor();
+    await dialog.getByRole("button", { name: "保存", exact: true }).click();
+    return dialog;
+  }
+  const modifiedAt = 1735689600;
+  await importTranscript("最早的正文", modifiedAt);
+  await page.getByLabel("记录详情").getByText("最早的正文", { exact: true }).waitFor();
+  const conflict = await importTranscript("发生冲突的正文", modifiedAt);
+  await conflict.getByText(/相同版本.*内容不同/).waitFor();
+  await conflict.getByRole("button", { name: "取消", exact: true }).click();
+  await importTranscript("更新后的正文", modifiedAt + 1);
+  await page.getByLabel("记录详情").getByText("更新后的正文", { exact: true }).waitFor();
   assert.deepEqual(errors, []);
   if (process.env.LEDGER_SCREENSHOT) {
     await page.setViewportSize({ width: 390, height: 880 });

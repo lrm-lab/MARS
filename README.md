@@ -173,6 +173,12 @@ python3 -m ledger.scoped --data ./scoped-data serve
 
 受信 CoForge 宿主通过内部 `POST /v1/spaces/{space}/private-memory` 调用结构化个人记忆。服务接收显式 `list`、`search`、`get`、`history`、`save`、`archive` 操作。凭证绑定单个 Agent Space，宿主负责确认请求的会话范围。原生导入和导出的文件字节、历史版本及归档状态留在单个 Agent Space 内。
 
+#### 托管用户通过 CoForge 登录
+
+注册 CoForge App 时使用 `<app-origin>/coforge/login/callback` 作为回调，并授权 `openid profile identity`。有受信 HTTPS 入口时，给同一个 `serve` 命令再加 `--coforge-client-secret-file`，用该文件提供 App 的客户端密钥。对浏览器公开 `/coforge/login`、`/coforge/login/callback`、`/coforge/session` 和 `/coforge/logout`。
+
+浏览器授权使用 PKCE。服务验证 CoForge ID token 后，从 CoForge UserInfo 取得当前用户和工作区。会话凭证保存在服务进程内，正常情况最多一小时，服务重启后重新登录。受保护请求重新检查 CoForge 的工作区授权。Agent App 和本地连接器各自使用对应的凭证。
+
 #### 通过 stdio MCP 连接已授权的 Space
 
 创建客户端 profile JSON。这里的 UUID 和文件路径用对应 Space 的实际配置替换。凭证存入仅用户可读的 token 文件。
@@ -228,4 +234,4 @@ node --check web/app.js
 
 接口行为参考 [Pi 扩展文档](https://docs.pi.dev/latest/extensions) 和 [Codex Hook 文档](https://learn.chatgpt.com/docs/hooks)。
 
-安装可选的 CoForge 签名验证依赖后，运行 `python3 tests/coforge_identity_smoke.py`。测试在本地签发临时密钥，不要求安装真实 App。
+安装可选的 CoForge 签名验证依赖后，运行 `python3 tests/coforge_identity_smoke.py` 和 `python3 tests/coforge_login_smoke.py`。测试在本地签发临时密钥，无需安装真实 App。

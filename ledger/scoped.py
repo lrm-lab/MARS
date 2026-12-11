@@ -23,6 +23,7 @@ from .coforge_identity import (
     set_team_access,
     trusted_issuer,
 )
+from .coforge_login import BrowserLogin, CALLBACK, LOGIN, LOGOUT, SESSION, LoginDenied
 from .server import JsonHandler
 from .private_records import PrivateRecords, RevisionConflict
 from .store import Store, string
@@ -219,6 +220,8 @@ class ScopedHandler(JsonHandler):
     def dispatch(self):
         try:
             self.respond()
+        except LoginDenied as error:
+            self.result(401, {"error": str(error)})
         except (MirrorConflict, RevisionConflict) as error:
             self.result(409, {"error": str(error)})
         except RequestError as error:
@@ -235,6 +238,10 @@ class ScopedHandler(JsonHandler):
         url = urlsplit(self.path)
         path = url.path
         catalog = self.server.catalog
+        login = getattr(self.server, "browser_login", None)
+        if login and path in (LOGIN, CALLBACK, SESSION, LOGOUT):
+            self.respond_login(login, path, url.query)
+            return
         authorization = self.headers.get("Authorization", "")
         app = getattr(self.server, "app_manifest", None)
         if app and path == MANIFEST_PATH and self.command == "GET":
@@ -318,6 +325,26 @@ class ScopedHandler(JsonHandler):
         item["space"] = space
         return item
 
+    def respond_login(self, login, path, raw_query):
+        cookie = self.headers.get("Cookie", "")
+        if self.command == "GET" and path == CALLBACK:
+            params = parse_qs(raw_query, max_num_fields=6)
+            if any(len(values) != 1 for values in params.values()):
+                raise LoginDenied("Invalid CoForge callback")
+            session = login.finish(cookie, params.get("state", [None])[0], params.get("code", [None])[0])
+            self.result(303, {}, headers={"Location": SESSION, "Set-Cookie": session})
+        elif self.command == "GET" and path == LOGIN and not raw_query:
+            location, state_cookie = login.begin()
+            self.result(302, {}, headers={"Location": location, "Set-Cookie": state_cookie})
+        elif self.command == "GET" and path == SESSION and not raw_query:
+            self.result(200, {"user": login.current(cookie)})
+        elif self.command == "POST" and path == LOGOUT and not raw_query:
+            if self.headers.get("Origin") != login.origin:
+                raise RequestError(403, "Invalid CoForge session origin")
+            self.result(200, {"ok": True}, headers={"Set-Cookie": login.logout(cookie)})
+        else:
+            raise RequestError(404, "Endpoint not found")
+
     do_GET = do_POST = do_PUT = do_PATCH = do_DELETE = dispatch
 
 
@@ -330,6 +357,7 @@ def main():
     serve.add_argument("--coforge-issuer")
     serve.add_argument("--coforge-audience")
     serve.add_argument("--app-origin")
+    serve.add_argument("--coforge-client-secret-file", type=Path)
     create = commands.add_parser("create-space")
     create.add_argument("--workspace", required=True)
     create.add_argument("--kind", choices=SPACE_ROLES, required=True)
@@ -355,6 +383,7 @@ def main():
     try:
         verifier = None
         app = None
+        login = None
         if args.command == "serve" and (args.coforge_issuer or args.coforge_audience):
             if not (args.coforge_issuer and args.coforge_audience):
                 raise ValueError("Supply both --coforge-issuer and --coforge-audience")
@@ -363,12 +392,17 @@ def main():
             if verifier is None:
                 raise ValueError("--app-origin requires CoForge token configuration")
             app = manifest(args.app_origin)
+        if args.command == "serve" and args.coforge_client_secret_file:
+            if app is None:
+                raise ValueError("CoForge browser login requires --app-origin and token configuration")
+            login = BrowserLogin(args.app_origin, verifier, args.coforge_client_secret_file.read_text().strip())
         catalog = SpaceCatalog(args.data, coforge=verifier)
         match args.command:
             case "serve":
                 with ThreadingHTTPServer(("127.0.0.1", args.port), ScopedHandler) as server:
                     server.catalog = catalog
                     server.app_manifest = app
+                    server.browser_login = login
                     server.verbose = False
                     print(f"MARS Space API http://127.0.0.1:{server.server_port}", flush=True)
                     server.serve_forever()

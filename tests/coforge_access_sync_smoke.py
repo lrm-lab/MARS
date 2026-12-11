@@ -66,6 +66,22 @@ class AccessSyncSmoke(unittest.TestCase):
         with patch("ledger.coforge_identity.time", return_value=time() + 31):
             self.assertEqual(self.read(self.first, self.a), 403)
 
+    def test_remote_mcp_keeps_the_other_team_available_after_one_channel_revokes(self):
+        self.grant(self.first, self.a, self.b)
+        self.grant(self.second, self.b, self.c)
+        request = {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}
+        token = self.token(self.b)
+
+        def list_tools(scope):
+            return exchange(self.endpoint, f"/v1/spaces/{scope['space']}/mcp", token, request)
+
+        status, reply = list_tools(self.first)
+        self.assertEqual(status, 200)
+        self.assertEqual({tool["name"] for tool in reply["result"]["tools"]}, {"mars_search", "mars_read"})
+        self.grant(self.first, self.a)
+        self.assertEqual(list_tools(self.first)[0], 403)
+        self.assertEqual(list_tools(self.second)[0], 200)
+
     def test_older_response_cannot_restore_revoked_membership(self):
         self.grant(self.first, self.a, self.b)
 

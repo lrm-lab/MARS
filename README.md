@@ -228,6 +228,25 @@ MARS_PROFILE=/path/to/profile.json pi -e /path/to/MARS/connectors/pi-scoped.ts
 
 WorkBuddy 可用相同命令和参数配置一个 `stdio` MCP 服务。选择当前机器的 Python 可执行文件和绝对文件路径。[WorkBuddy MCP 配置](https://open.workbuddy.cn/docs/connector)
 
+托管版也可以在 WorkBuddy 添加一个 `streamableHttp` MCP。每个连接绑定一个 Space，使用
+可信 HTTPS 入口和该 Space 单独生成的客户端凭证。协作空间可授权读写，CoForge 团队投影只读。
+可通过 WorkBuddy 用户自填凭证配置把 `MARS_SPACE_TOKEN` 绑定到本地密码字段。
+
+```json
+{
+  "mcpServers": {
+    "mars-space": {
+      "type": "streamableHttp",
+      "url": "https://mars.example/v1/spaces/92be7265-b634-44bc-a178-d155d40ba983/mcp",
+      "headers": { "Authorization": "Bearer ${MARS_SPACE_TOKEN}" }
+    }
+  }
+}
+```
+
+服务端使用无状态 JSON 响应，搜索与读取沿用 Space 的权限和来源。撤销某客户端凭证后，该连接的
+下一次请求立即失效。配置反向代理时把相同 `/v1/spaces/…/mcp` 路径转发到托管 Space API。
+
 ## 验证
 
 ```bash
@@ -238,6 +257,7 @@ python3 tests/background_smoke.py
 python3 tests/scoped_smoke.py
 python3 tests/private_records_smoke.py
 python3 tests/scoped_mcp_smoke.py
+python3 tests/scoped_http_mcp_smoke.py
 python3 tests/coforge_sync_smoke.py
 python3 tests/team_workflow_benchmark.py
 python3 tests/connectors_smoke.py

@@ -26,7 +26,9 @@ from .coforge_identity import (
     trusted_issuer,
 )
 from .coforge_login import BrowserLogin, CALLBACK, LOGIN, LOGOUT, SESSION, LoginDenied
+from .mcp_rpc import SUPPORTED_VERSIONS
 from .protocol import ROOT
+from .scoped_mcp import mcp_reply
 from .server import JsonHandler
 from .private_records import PrivateRecords, PrivateWriteFrozen, RevisionConflict, transfer_manifest
 from .store import Store, string
@@ -39,6 +41,7 @@ ENTRY_ROUTE = re.compile(r"/v1/spaces/([a-f0-9-]{36})/entries(?:/([a-f0-9-]{36})
 MIRROR_ROUTE = re.compile(r"/v1/spaces/([a-f0-9-]{36})/mirrors/([a-f0-9-]{36})")
 PRIVATE_ROUTE = re.compile(r"/v1/spaces/([a-f0-9-]{36})/private-memory")
 PRIVATE_MANIFEST_ROUTE = re.compile(r"/v1/spaces/([a-f0-9-]{36})/private-memory/manifest")
+MCP_ROUTE = re.compile(r"/v1/spaces/([a-f0-9-]{36})/mcp")
 BROWSER_SPACES_ROUTE = re.compile(PERSONAL_SPACES
                                   + r"(?:/([a-f0-9-]{36})/(clients|entries|members)(?:/([a-f0-9-]{36}))?)?")
 ENTRY_FIELDS = {"title", "body", "kind", "tags", "pinned"}
@@ -316,6 +319,10 @@ class ScopedHandler(JsonHandler):
         if app and path == MANIFEST_PATH and self.command == "GET":
             self.result(200, app)
             return
+        connector = MCP_ROUTE.fullmatch(path)
+        if connector:
+            self.respond_mcp(authorization, connector[1], url.query, app)
+            return
         app_only = app is not None and path.startswith(APP_PREFIX + "/")
         if app_only:
             if self.command != "GET":
@@ -381,6 +388,47 @@ class ScopedHandler(JsonHandler):
             self.result(200, item)
         else:
             self.result(200, self.read_entries(store, space, kind, entry, url.query))
+
+    def respond_mcp(self, authorization, space, raw_query, app):
+        origin = self.headers.get("Origin")
+        if origin is not None and (app is None or origin != app["app_origin"]):
+            raise RequestError(403, "Invalid MCP origin")
+        if raw_query:
+            raise RequestError(404, "Endpoint not found")
+        if self.command != "POST":
+            self.result(405, {"error": "MCP requires POST"}, headers={"Allow": "POST"})
+            return
+        protocol = self.headers.get("MCP-Protocol-Version", "2025-03-26")
+        if protocol not in SUPPORTED_VERSIONS:
+            raise RequestError(400, "Unsupported MCP protocol version")
+        want = self.headers.get("Accept", "*/*")
+        if not any(media.strip().split(";", 1)[0].strip() in {"application/json", "application/*", "*/*"}
+                   for media in want.split(",")):
+            raise RequestError(406, "MCP requires application/json")
+        try:
+            kind = self.server.catalog.authorize(authorization, space, {"write"})
+            writable = True
+        except RequestError as error:
+            if error.status != 403:
+                raise
+            kind = self.server.catalog.authorize(authorization, space, {"read"})
+            writable = False
+        request = self.read_memory()
+        if (not isinstance(request, dict) or request.get("jsonrpc") != "2.0"
+                or not isinstance(request.get("method"), str)
+                or not isinstance(request.get("params", {}), dict)
+                or ("id" in request and type(request["id"]) not in (str, int))):
+            self.result(400, {"jsonrpc": "2.0", "id": None,
+                              "error": {"code": -32600, "message": "Invalid MCP request"}})
+            return
+        store = self.server.catalog.store(space)
+        reply = mcp_reply(request, space=space,
+                          read=lambda entry, query: self.read_entries(store, space, kind, entry, query),
+                          write=(lambda data: {**save_memory(store, data), "space": space}) if writable else None)
+        if reply is None:
+            self.result(202, b"")
+        else:
+            self.result(200, reply)
 
     def read_entries(self, store, space, kind, entry, raw_query):
         now = time()

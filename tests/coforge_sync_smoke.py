@@ -1,4 +1,6 @@
 """Exercise an allowlisted CoForge source, MARS mirror, expiry and cross-team recall."""
+from contextlib import redirect_stdout
+from io import StringIO
 import json
 from pathlib import Path
 from subprocess import CompletedProcess
@@ -8,10 +10,39 @@ from uuid import uuid4
 
 from scoped_smoke import exchange, scoped_server, url
 
-from ledger.coforge_sync import replicate, source_entry
+from ledger.coforge_sync import main as sync_main, replicate, source_entry
 from ledger.scoped import SpaceCatalog
 
 ISSUER_ORIGIN = "https://coforge.test"
+
+
+def check_watch_reload(config, source, endpoint, search_route, viewer):
+    approved = config.read_text()
+    config.write_text('{"records": [')
+    edits = iter(["[]", approved, None])
+    stdout = StringIO()
+
+    def edit_configuration(_):
+        edit = next(edits)
+        if edit is None:
+            raise KeyboardInterrupt
+        assert exchange(endpoint, search_route, viewer)[1]["items"] == []
+        config.write_text(edit)
+
+    completed = CompletedProcess(args=[], returncode=0, stderr="",
+                                 stdout=json.dumps({"status": "ok", "entries": [source]}))
+    with (patch("sys.argv", ["coforge_sync", "--config", str(config), "--watch"]),
+          patch("ledger.coforge_sync.sleep", side_effect=edit_configuration),
+          patch("ledger.coforge_sync.subprocess.run", return_value=completed) as cli,
+          patch("ledger.team_mirror.time", return_value=135), patch("ledger.scoped.time", return_value=135),
+          redirect_stdout(stdout)):
+        assert sync_main() == 0
+        assert cli.call_count == 1
+        assert exchange(endpoint, search_route, viewer)[1]["items"]
+    invalid_json, invalid_shape, good = map(json.loads, stdout.getvalue().splitlines())
+    assert invalid_json == {"failed": "JSONDecodeError"}
+    assert invalid_shape == {"failed": "ValueError"}
+    assert good["active"] == 1
 
 
 def main():
@@ -51,9 +82,14 @@ def main():
                 raise OSError("Source timed out")
 
             assert replicate(config, read_source=unavailable)[0]["failed"] == 1
+            malformed = CompletedProcess(args=[], returncode=0, stderr="",
+                                         stdout=json.dumps({"status": "ok", "entries": ["malformed"]}))
+            with patch("ledger.coforge_sync.subprocess.run", return_value=malformed):
+                assert replicate(config)[0]["failed"] == 1
             with patch("ledger.scoped.time", return_value=131):
                 assert exchange(endpoint, search_route, viewer)[1]["items"] == []
                 assert exchange(endpoint, url(space, "/" + first["id"]), viewer)[0] == 404
+            check_watch_reload(config, source, endpoint, search_route, viewer)
             with patch("ledger.team_mirror.time", return_value=150), patch("ledger.scoped.time", return_value=155):
                 assert replicate(config, read_source=lambda _: source)[0]["active"] == 1
                 refreshed = exchange(endpoint, search_route, viewer)[1]["items"][0]
@@ -83,7 +119,7 @@ def main():
                 archived = {**v2, "revision": 3, "status": "archived"}
                 assert replicate(config, read_source=lambda _: archived)[0]["archived"] == 1
                 assert exchange(endpoint, search_route, viewer)[1]["items"] == []
-    print("CoForge allowlisted sync passed revision fidelity, scope change, outage expiry, refresh and archive")
+    print("CoForge allowlisted sync passed config recovery, revision fidelity, scope change, lease expiry and archive")
 
 
 if __name__ == "__main__":

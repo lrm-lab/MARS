@@ -172,6 +172,7 @@ python3 -m ledger.scoped --data ./scoped-data serve
 启动时为 `serve` 提供 `--coforge-issuer`、`--coforge-audience` 和 `--app-origin`。通过受信 HTTPS 入口发布 `/.well-known/coforge-agent-manifest.json` 和 `/coforge/actions/` 下的三个团队只读操作。源同步、私有操作和 Space 管理由内部服务访问。接入真实数据前，需要有实时的 CoForge 访问校验与同步事件来维护本地授权，试用令牌由本机管理员管理。
 
 可用 `python3 -m ledger.coforge_sync --config /path/to/approved-records.json --watch` 从有权限的 CoForge Agent 持续读取已审核条目。配置包含 `coforge_origin`、`mars_origin`、目标 `space`、`token_file`、`lease_seconds` 和显式 `records`。每个条目指定 `id`、`channel_id`、`project_id`、`source_url`，无归属字段用 `null`。把原条目标成 `enabled: false` 可立刻撤回。范围变化、原记录归档或权限拒绝会退出召回。同步暂时失败时，上次确认的内容在租期截止后从检索与直读失效。同一 CoForge 版本连续刷新保留原来源版本。
+`--watch` 在配置暂时无法读取或校验失败时，每隔 10 秒重读文件。已同步的条目仍按原租期失效，配置恢复后继续同步。
 
 以频道成员为准的 Space 使用 `create-space --kind team --issuer <CoForge issuer> --channel-id <频道 UUID>`。在同一个目录运行 `python3 -m ledger.coforge_access_sync --data /path/to/data --config /path/to/roster.json --watch`，由有频道读取权的 CoForge Agent 读取成员。配置包含 `issuer`、工作区 UUID `workspace`、`space`、`channel_id`、`channel_target` 和可选的 `agents` 白名单。每个 Agent 仍需自行启用团队检索。退出频道的成员在下一次成功读取成员表时撤权，过时响应无法恢复授权。临时无法读取时，到期的租期自动退出授权。该 Space 只接受带相同频道 UUID 的源记录，频道归档后停止跨工具访问。
 

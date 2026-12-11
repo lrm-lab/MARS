@@ -57,13 +57,16 @@ def source_entry(source_id):
     if len(process.stdout.encode()) > MAX_RESPONSE:
         raise OSError("CoForge team source response was too large")
     data = json.loads(process.stdout)
-    if (not isinstance(data, dict) or data.get("status") != "ok" or not isinstance(data.get("entries"), list)
-            or len(data["entries"]) != 1 or data["entries"][0].get("id") != source_id):
+    entries = data.get("entries") if isinstance(data, dict) and data.get("status") == "ok" else None
+    if (not isinstance(entries, list) or len(entries) != 1
+            or not isinstance(entries[0], dict) or entries[0].get("id") != source_id):
         raise ValueError("CoForge returned an invalid current memory")
-    return data["entries"][0]
+    return entries[0]
 
 
 def http_origin(value, *, loopback=False):
+    if not isinstance(value, str):
+        raise ValueError("Invalid service origin")
     url = urlsplit(value)
     allow_http = loopback and url.scheme == "http" and url.hostname in {"127.0.0.1", "localhost", "::1"}
     if ((url.scheme != "https" and not allow_http) or not url.hostname or url.username is not None
@@ -115,6 +118,8 @@ def approved_records(config):
             if value is not None:
                 uuid_argument(value, field)
         source_url = item["source_url"]
+        if not isinstance(source_url, str):
+            raise ValueError("Use an authorized CoForge reference URL")
         url = urlsplit(source_url)
         if not source_url.startswith(origin + "/") or not url.path.lstrip("/") or url.username is not None:
             raise ValueError("Use an authorized CoForge reference URL")
@@ -156,6 +161,8 @@ def sync_record(client, source_id, approved, lease, read_source):
 
 def replicate(config_path, *, read_source=source_entry):
     settings = json.loads(config_path.read_text())
+    if not isinstance(settings, dict):
+        raise ValueError("Expected a synchronization configuration object")
     lease = settings.get("lease_seconds", 300)
     if type(lease) is not int or not 30 <= lease <= 3600:
         raise ValueError("Lease must be between 30 and 3600 seconds")
@@ -178,15 +185,18 @@ def main():
     args = parser.parse_args()
     try:
         while True:
-            counts, lease = replicate(args.config)
+            try:
+                counts, lease = replicate(args.config)
+            except (OSError, KeyError, TypeError, ValueError) as error:
+                if not args.watch:
+                    parser.exit(1, f"CoForge MARS synchronization could not start ({type(error).__name__})\n")
+                counts, lease = {"failed": type(error).__name__}, 30
             print(json.dumps(counts), flush=True)
             if not args.watch:
                 return min(counts["failed"], 1)
             sleep(lease / 3)
     except KeyboardInterrupt:
         return 0
-    except (OSError, KeyError, TypeError, ValueError) as error:
-        parser.exit(1, f"CoForge MARS synchronization could not start ({type(error).__name__})\n")
 
 
 if __name__ == "__main__":

@@ -62,7 +62,7 @@ python3 -m ledger import-history pi --limit 20
 python3 -m ledger import-history codex --limit 20 --apply
 ```
 
-网页的「连接与备份」也接受一个 Pi 或 Codex JSONL 文件，先预览再导入。会话以来源和原生会话 ID 去重。命令行导入与实时采集共用一套索引。删除会话后，该会话的标记会阻止运行中的连接器重新导入。不同编辑器的会话格式由各自适配器解析。
+网页的「连接与备份」也接受一个 Pi 或 Codex JSONL 文件，先预览再导入。会话以来源和原生会话 ID 去重，文件修改时间用于判断版本。命令行导入与实时采集共用一套索引。删除会话后，该会话的标记会阻止运行中的连接器重新导入。不同编辑器的会话格式由各自适配器解析。
 
 ## 日常使用
 
@@ -119,7 +119,7 @@ python3 -m ledger.server
 
 Pi 和 Codex 走同一个采集 API。以后给 Raft、Multica、CoForge 或其他工具写适配器时，只需把宿主会话转换成下面的格式。宿主对话格式或 hook 变化的处理集中在 `ledger/adapters.py` 和 `connectors/`。
 
-向 `POST /api/capture` 发送 JSON。连接器从自己的数据目录读取 `access-token` 文件，放在 `Authorization: Bearer …` 请求头。完整快照的 `revision` 要单调递增。没有原生自增版本时可用会话文件的微秒级修改时间。重试时沿用相同消息 ID。连续追加可发送新增消息，并把上次确认的 `revision`、`count`、`checkpoint` 分别作为 `base_revision`、`base_count`、`base_checkpoint`。服务返回 `checkpoint mismatch` 时重试完整快照。新增来源使用不同的 `source` 标识。可向 `POST /api/connectors/{source}` 发送空对象记录连接状态。
+向 `POST /api/capture` 发送 JSON。连接器从自己的数据目录读取 `access-token` 文件，放在 `Authorization: Bearer …` 请求头。完整快照的 `revision` 要随消息内容变更递增。没有原生自增版本时可用会话文件的微秒级修改时间。重试时沿用相同版本与消息 ID。相同版本的原样重试返回 `unchanged` 和原检查点。相同版本的消息有变化时返回 `revision conflict`，保留已保存的快照。连续追加可发送新增消息，并把上次确认的 `revision`、`count`、`checkpoint` 分别作为 `base_revision`、`base_count`、`base_checkpoint`。服务返回 `checkpoint mismatch` 时重试完整快照。新增来源使用不同的 `source` 标识。可向 `POST /api/connectors/{source}` 发送空对象记录连接状态。
 
 ```json
 {

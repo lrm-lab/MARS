@@ -120,7 +120,12 @@ def main():
                                 {"id": "a", "role": "assistant", "text": "Use SQLite locally"}]}
         thread = store.capture(capture)
         assert thread["saved"]
-        assert store.capture(capture)["reason"] == "unchanged"
+        assert store.capture(capture) == {**thread, "saved": False, "reason": "unchanged"}
+        competing = {**capture, "messages": [capture["messages"][0],
+                     {**capture["messages"][1], "text": "Use PostgreSQL locally"}]}
+        assert store.capture(competing) == {"id": thread["id"], "saved": False, "reason": "revision conflict"}
+        assert store.get(thread["id"], "a")["message"]["text"] == "Use SQLite locally"
+        assert not store.search("default", "threads", "PostgreSQL")["items"]
         assert store.capture({**capture, "revision": 2})["reason"] == "older snapshot"
         ai = Intelligence(store)
         try:

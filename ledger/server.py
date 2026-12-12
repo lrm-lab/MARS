@@ -221,7 +221,7 @@ class Handler(BaseHTTPRequestHandler):
                 raw = data.get("content", "")
                 if not isinstance(raw, str):
                     raise ValueError("Expected a JSONL transcript")
-                snapshot = normalize(raw.splitlines(), data.get("source"), data.get("space", "default"), 0)
+                snapshot = normalize(raw.splitlines(), data.get("source"), data.get("space", "default"), data.get("revision", 0))
                 if data.get("apply"):
                     result = db.capture(snapshot)
                 else:

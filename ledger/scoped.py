@@ -453,9 +453,7 @@ class ScopedHandler(JsonHandler):
                         "source": "coforge-team" if kind == "team" else "",
                         "team_visible_at": now if kind == "team" else None}
             limit = query.get("limit", [20])[0]
-            result = store.search(**criteria, limit=limit, offset=offset)
-            if text and not result["items"] and (not offset or not store.search(**criteria, limit=1)["items"]):
-                result = store.search(**criteria, limit=limit, offset=offset, relaxed=True)
+            result = store.search(**criteria, limit=limit, offset=offset, fill=True)
             result["items"] = [self.entry_view(db, item, space, kind, now) for item in result["items"]]
             return result
 

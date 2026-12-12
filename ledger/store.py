@@ -52,6 +52,20 @@ def keyword_terms(query, relaxed=False):
     return list(dict.fromkeys(terms))[:32]
 
 
+def keyword_filter(parts, relaxed):
+    conditions, values = [], []
+    long_parts = [term for term in parts if len(term) >= 3]
+    if long_parts:
+        conditions.append("entry_fts MATCH ?")
+        operator = " OR " if relaxed else " AND "
+        values.append(operator.join('"' + term.replace('"', '""') + '"' for term in long_parts))
+    for term in parts:
+        if len(term) < 3:
+            conditions.append("(instr(lower(e.title),lower(?))>0 OR instr(lower(f.body),lower(?))>0 OR instr(lower(f.tags),lower(?))>0)")
+            values.extend([term] * 3)
+    return conditions, values
+
+
 def matching_excerpt(body, terms, size=850):
     lowered = body.lower()
     positions = [lowered.find(term.lower()) for term in terms]
@@ -402,7 +416,7 @@ class Store:
             return item
 
     def search(self, space="default", collection="", query="", source="", limit=50, offset=0, relaxed=False,
-               *, connection=None, team_visible_at=None):
+               *, connection=None, team_visible_at=None, fill=False):
         if collection and collection not in COLLECTIONS:
             raise ValueError("Unknown collection")
         query = string(query, "search", 400)
@@ -425,54 +439,75 @@ class Store:
         if query:
             where.append("NOT EXISTS (SELECT 1 FROM topic_reviews r WHERE r.topic=e.id AND r.state='dismissed')")
             where.append("NOT EXISTS (SELECT 1 FROM consolidated_memories d WHERE d.duplicate=e.id)")
+        with self.connect() if connection is None else nullcontext(connection) as db:
+            if query and fill and connection is None:
+                db.execute("BEGIN")
+            hits = self._search_hits(db, query, where, args, limit + 1, offset, relaxed)
+            if query and fill and not relaxed and len(hits) <= limit:
+                # Fetch one extra even on an exact page boundary to discover a relaxed next page.
+                hits.extend(self._search_hits(db, query, where, args, limit + 1 - len(hits), offset,
+                                              relaxed=True, exclude_strict=bool(hits or offset)))
+        return {"items": hits[:limit], "next_offset": offset + limit if len(hits) > limit else None}
+
+    def _search_hits(self, db, query, where, args, count, offset, relaxed, exclude_strict=False):
+        where, args = list(where), list(args)
+        prefix, skip = "", "?"
+        if query:
             parts = keyword_terms(query, relaxed)
             if relaxed:
                 parts = [term for term in parts if len(term) >= 3]
                 if not parts:
-                    return {"items": [], "next_offset": None}
-            long_parts = [term for term in parts if len(term) >= 3]
-            short_parts = [term for term in parts if len(term) < 3]
-            excerpts = "snippet(entry_fts,2,'','',' … ',18)" if long_parts else "substr(f.body,1,350)"
+                    return []
+            from_table = "entry_fts f JOIN entries e ON e.id=f.id"
+            if exclude_strict:
+                # Remove strict hits from all pages, using the same visibility filters for the
+                # count and for the candidates. The public offset spans both result sets.
+                conditions, values = keyword_filter(keyword_terms(query), False)
+                prefix = f"WITH strict_ids AS (SELECT e.id FROM {from_table} WHERE {' AND '.join(where + conditions)})"
+                where.append("e.id NOT IN (SELECT id FROM strict_ids)")
+                skip = "max(0, ? - (SELECT count(*) FROM strict_ids))"
+                args = [*args, *values, query, *args]
+            else:
+                args.insert(0, query)
+            conditions, values = keyword_filter(parts, relaxed)
+            where.extend(conditions)
+            args.extend(values)
+            ranked = any(len(term) >= 3 for term in parts)
+            excerpts = "snippet(entry_fts,2,'','',' … ',18)" if ranked else "substr(f.body,1,350)"
             select = f"""e.*, {excerpts} AS excerpt,
                 CASE WHEN instr(lower(e.title), lower(?))>0 THEN 0 ELSE 1 END AS title_rank"""
-            from_table = "entry_fts f JOIN entries e ON e.id=f.id"
-            if long_parts:
-                where.append("entry_fts MATCH ?")
-                operator = " OR " if relaxed else " AND "
-                args.append(operator.join('"' + term.replace('"', '""') + '"' for term in long_parts))
-            for term in short_parts:
-                where.append("(instr(lower(e.title),lower(?))>0 OR instr(lower(f.body),lower(?))>0 OR instr(lower(f.tags),lower(?))>0)")
-                args.extend([term] * 3)
-            order = "title_rank, bm25(entry_fts,0,5,1,2), e.updated_at DESC" if long_parts else "title_rank, e.updated_at DESC"
-            args.insert(0, query)
+            order = "title_rank, bm25(entry_fts,0,5,1,2), e.updated_at DESC" if ranked else "title_rank, e.updated_at DESC"
         else:
             select = """e.*, CASE WHEN e.collection='threads' THEN
                 (SELECT substr(m.text,1,350) FROM messages m WHERE m.thread=e.id ORDER BY ordinal LIMIT 1)
                 ELSE substr(e.body,1,350) END AS excerpt"""
             from_table = "entries e"
             order = "e.pinned DESC, e.updated_at DESC"
-        with self.connect() if connection is None else nullcontext(connection) as db:
-            cursor = db.execute(f"""SELECT {select}, (SELECT state FROM topic_reviews WHERE topic=e.id) AS topic_state
-                , (SELECT count(*) FROM topic_sources s WHERE s.topic=e.id) AS topic_source_count
-                FROM {from_table} WHERE {' AND '.join(where)}
-                ORDER BY {order}, e.id LIMIT ? OFFSET ?""", (*args, limit + 1, offset))
-            hits = []
-            for row in cursor:
-                item = self.unpack(row)
-                if query and item["collection"] != "threads":
-                    _, passage, _ = matching_excerpt(item["body"], parts)
-                    item["excerpt"] = passage or item["body"][:350]
-                item.pop("body")
-                item.pop("title_rank", None)
-                hits.append(item)
-        return {"items": hits[:limit], "next_offset": offset + limit if len(hits) > limit else None}
+        cursor = db.execute(f"""{prefix} SELECT {select}, (SELECT state FROM topic_reviews WHERE topic=e.id) AS topic_state
+            , (SELECT count(*) FROM topic_sources s WHERE s.topic=e.id) AS topic_source_count
+            FROM {from_table} WHERE {' AND '.join(where)}
+            ORDER BY {order}, e.id LIMIT ? OFFSET {skip}""", (*args, count, offset))
+        hits = []
+        for row in cursor:
+            item = self.unpack(row)
+            if query and item["collection"] != "threads":
+                _, passage, _ = matching_excerpt(item["body"], parts)
+                item["excerpt"] = passage or item["body"][:350]
+            if query and relaxed:
+                item["relaxed"] = True
+            item.pop("body")
+            item.pop("title_rank", None)
+            hits.append(item)
+        return hits
 
-    def keyword_evidence(self, items, query, relaxed):
-        terms = keyword_terms(query, relaxed)
+    def keyword_evidence(self, items, query, relaxed=False):
+        exact_terms = keyword_terms(query)
+        broad_terms = [term for term in keyword_terms(query, True) if len(term) >= 3]
         with self.connect() as db:
             for item in items:
                 if item["collection"] != "threads":
                     continue
+                terms = broad_terms if item.get("relaxed", relaxed) else exact_terms
                 best = 0
                 for row in db.execute("SELECT id,ordinal,text FROM messages WHERE thread=? ORDER BY ordinal", (item["id"],)):
                     score, excerpt, start = matching_excerpt(row["text"], terms)

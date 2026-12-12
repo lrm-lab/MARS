@@ -1,0 +1,697 @@
+"""Opt-in, space-scoped memory API and local credential administration."""
+import argparse
+from contextlib import closing
+from functools import lru_cache
+from hashlib import sha256
+from http.server import ThreadingHTTPServer
+import json
+import logging
+from pathlib import Path
+import re
+import secrets
+import sqlite3
+from time import time
+from urllib.parse import parse_qs, urlsplit
+import uuid
+
+from .browser_spaces import BrowserSpaces, PERSONAL_SPACES, SCHEMA as BROWSER_SPACE_SCHEMA
+from .coforge_app import APP_PREFIX, MANIFEST_PATH, manifest
+from .coforge_identity import (
+    CoForgeVerifier,
+    InvalidAgentToken,
+    SCHEMA as COFORGE_SCHEMA,
+    accessible_spaces,
+    set_modes,
+    set_team_access,
+    trusted_issuer,
+)
+from .coforge_login import BrowserLogin, CALLBACK, LOGIN, LOGOUT, SESSION, LoginDenied
+from .mcp_rpc import SUPPORTED_VERSIONS
+from .protocol import ROOT
+from .scoped_mcp import mcp_reply
+from .publications import SCHEMA as PUBLICATION_SCHEMA, PreviewChanged, publish
+from .server import JsonHandler
+from .private_records import PrivateRecords, PrivateWriteFrozen, RevisionConflict, transfer_manifest
+from .store import Store, string
+from .task_recall import inventory, task_recall
+from .team_mirror import MirrorConflict, SCHEMA as MIRROR_SCHEMA, apply_event, provenance, status
+
+
+MAX_BODY = 1024 * 1024
+TOKEN = re.compile(r"Bearer (mars_[a-zA-Z0-9_-]{43})")
+TASK_RECALL_ROUTE = re.compile(r"/v1/spaces/([a-f0-9-]{36})/task-recall")
+ENTRY_ROUTE = re.compile(r"/v1/spaces/([a-f0-9-]{36})/entries(?:/([a-f0-9-]{36}))?")
+MIRROR_ROUTE = re.compile(r"/v1/spaces/([a-f0-9-]{36})/mirrors/([a-f0-9-]{36})")
+PRIVATE_ROUTE = re.compile(r"/v1/spaces/([a-f0-9-]{36})/private-memory")
+PRIVATE_MANIFEST_ROUTE = re.compile(r"/v1/spaces/([a-f0-9-]{36})/private-memory/manifest")
+MCP_ROUTE = re.compile(r"/v1/spaces/([a-f0-9-]{36})/mcp")
+BROWSER_SPACES_ROUTE = re.compile(PERSONAL_SPACES
+                                  + r"(?:/([a-f0-9-]{36})/(clients|entries|members|publications)(?:/([a-f0-9-]{36}))?)?")
+ENTRY_FIELDS = {"title", "body", "kind", "tags", "pinned"}
+SPACE_ROLES = {
+    "user": {"read", "write"},
+    "agent": {"read", "write", "private"},
+    "shared": {"read", "write"},
+    "team": {"read", "sync"},
+}
+COFORGE_ROLES = {"agent": {"write", "private"}, "team": {"read"}}
+CATALOG_SCHEMA = """
+CREATE TABLE IF NOT EXISTS spaces (
+    id TEXT PRIMARY KEY, workspace TEXT NOT NULL, kind TEXT NOT NULL, owner TEXT NOT NULL,
+    UNIQUE (workspace, kind, owner)
+);
+CREATE TABLE IF NOT EXISTS credentials (
+    id TEXT PRIMARY KEY, token_digest TEXT NOT NULL UNIQUE, subject TEXT NOT NULL,
+    space TEXT NOT NULL REFERENCES spaces(id), role TEXT NOT NULL
+);
+"""
+REQUEST_SCHEMA = """
+CREATE TABLE IF NOT EXISTS scoped_creates (
+    request_id TEXT PRIMARY KEY, payload_digest TEXT NOT NULL, entry TEXT NOT NULL REFERENCES entries(id)
+);
+"""
+HOSTED_STATIC = {
+    "/": ("hosted.html", "text/html; charset=utf-8"),
+    "/coforge/portal.css": ("hosted.css", "text/css; charset=utf-8"),
+    "/coforge/portal.js": ("hosted.js", "application/javascript; charset=utf-8"),
+}
+
+
+class RequestError(Exception):
+    def __init__(self, status, message):
+        super().__init__(message)
+        self.status = status
+
+
+class RequestIdConflict(ValueError):
+    """A retry used an existing request ID with a different entry."""
+
+
+def uuid_argument(value, field):
+    if not isinstance(value, str):
+        raise ValueError(f"{field} must be a UUID")
+    try:
+        parsed = uuid.UUID(value)
+    except ValueError:
+        raise ValueError(f"{field} must be a UUID") from None
+    if str(parsed) != value:
+        raise ValueError(f"{field} must be a lowercase canonical UUID")
+    return value
+
+
+def digest(value):
+    return sha256(value.encode()).hexdigest()
+
+
+class SpaceCatalog:
+    def __init__(self, directory, *, coforge=None):
+        self.root = Path(directory) / "scoped"
+        self.coforge = coforge
+        self.preview_key = secrets.token_bytes(32)
+        self.root.mkdir(parents=True, exist_ok=True, mode=0o700)
+        self.path = self.root / "catalog.sqlite3"
+        self.path.touch(mode=0o600, exist_ok=True)
+        with closing(self.connect()) as db:
+            db.execute("PRAGMA journal_mode=WAL")
+            db.executescript(CATALOG_SCHEMA)
+            db.executescript(COFORGE_SCHEMA)
+            db.executescript(BROWSER_SPACE_SCHEMA)
+
+    def connect(self):
+        db = sqlite3.connect(self.path, timeout=5)
+        db.row_factory = sqlite3.Row
+        db.execute("PRAGMA foreign_keys=ON")
+        return db
+
+    def agent_binding(self, space):
+        with closing(self.connect()) as db:
+            row = db.execute("""SELECT s.workspace, s.owner AS agent, c.issuer FROM spaces s
+                LEFT JOIN coforge_spaces c ON c.space=s.id WHERE s.id=? AND s.kind='agent'""",
+                             (space,)).fetchone()
+        if row is None:
+            raise ValueError("Expected an Agent-private Space")
+        return dict(row)
+
+    def memory_path(self, space):
+        return self.root / space / "memories.sqlite3"
+
+    def create_space(self, workspace, kind, owner, *, issuer=None, channel=None):
+        workspace = string(workspace, "workspace", 200, True)
+        owner = string(owner, "owner", 200, True)
+        if kind not in SPACE_ROLES:
+            raise ValueError("Unknown Space kind")
+        if issuer and kind not in {"agent", "team"}:
+            raise ValueError("CoForge can bind Agent and team Spaces")
+        if channel is not None and (not issuer or kind != "team"):
+            raise ValueError("Only a CoForge team Space can bind a channel")
+        if channel is not None:
+            channel = uuid_argument(channel, "channel")
+            workspace = uuid_argument(workspace, "workspace")
+        with closing(self.connect()) as db, db:
+            space = self.insert_space(db, workspace, kind, owner, trusted_issuer(issuer) if issuer else None)
+            if channel is not None:
+                db.execute("INSERT INTO coforge_channel_spaces VALUES (?, ?)", (space, channel))
+        return {"space": space, "workspace": workspace, "kind": kind, "owner": owner}
+
+    def insert_space(self, db, workspace, kind, owner, issuer=None):
+        space = str(uuid.uuid4())
+        db.execute("INSERT INTO spaces VALUES (?, ?, ?, ?)", (space, workspace, kind, owner))
+        if issuer:
+            db.execute("INSERT INTO coforge_spaces VALUES (?, ?)", (space, issuer))
+        store = Store(self.memory_path(space))
+        with store.connect(write=True) as records:
+            records.execute(REQUEST_SCHEMA)
+        return space
+
+    def issue(self, space, subject, role):
+        space = uuid_argument(space, "space")
+        subject = string(subject, "subject", 200, True)
+        with closing(self.connect()) as db, db:
+            scope = db.execute("SELECT kind, owner FROM spaces WHERE id=?", (space,)).fetchone()
+            if scope is None:
+                raise ValueError("Unknown Space")
+            if db.execute("SELECT 1 FROM browser_personal_spaces WHERE space=?", (space,)).fetchone():
+                raise ValueError("Use the signed-in portal for hosted credentials")
+            if role not in SPACE_ROLES[scope["kind"]]:
+                raise ValueError("Role is unavailable for this Space kind")
+            if scope["kind"] in {"user", "agent"} and scope["owner"] != subject:
+                raise ValueError("A private Space only grants access to its owner")
+            return self.mint_credential(db, space, subject, role)
+
+    @staticmethod
+    def mint_credential(db, space, subject, role):
+        token = "mars_" + secrets.token_urlsafe(32)
+        credential = str(uuid.uuid4())
+        db.execute("INSERT INTO credentials VALUES (?, ?, ?, ?, ?)",
+                   (credential, digest(token), subject, space, role))
+        return {"credential": credential, "space": space, "subject": subject, "role": role, "token": token}
+
+    def revoke(self, credential):
+        credential = uuid_argument(credential, "credential")
+        with closing(self.connect()) as db, db:
+            removed = db.execute("DELETE FROM credentials WHERE id=?", (credential,)).rowcount
+        return {"revoked": bool(removed)}
+
+    def coforge_spaces(self, authorization, space=None, *, team_only=False):
+        if self.coforge is None:
+            raise RequestError(401, "A Space credential is required")
+        try:
+            identity = self.coforge.verify(authorization)
+        except InvalidAgentToken:
+            raise RequestError(401, "Invalid CoForge Agent credential") from None
+        with closing(self.connect()) as db:
+            return accessible_spaces(db, identity, space, team_only=team_only)
+
+    def authorize(self, authorization, space, roles, *, app_only=False):
+        bearer = None if app_only else TOKEN.fullmatch(authorization)
+        if bearer is None:
+            spaces = self.coforge_spaces(authorization, space)
+            if spaces:
+                kind = spaces[0]["kind"]
+                if roles & COFORGE_ROLES[kind] and (not app_only or kind == "team"):
+                    return kind
+            raise RequestError(403, "Space permission denied")
+        with closing(self.connect()) as db:
+            grant = db.execute("""SELECT c.space, c.role, s.kind FROM credentials c
+                JOIN spaces s ON s.id=c.space WHERE c.token_digest=?
+                AND (NOT EXISTS (SELECT 1 FROM browser_personal_spaces WHERE space=c.space)
+                  OR EXISTS (SELECT 1 FROM browser_personal_clients WHERE credential=c.id))""",
+                               (digest(bearer[1]),)).fetchone()
+        if grant is None:
+            raise RequestError(401, "Invalid Space credential")
+        if grant["space"] != space or grant["role"] not in roles:
+            raise RequestError(403, "Space permission denied")
+        return grant["kind"]
+
+    @lru_cache(maxsize=128)
+    def store(self, space):
+        path = self.memory_path(space)
+        if not path.is_file():
+            raise OSError("Space database is missing")
+        store = Store(path)
+        with store.connect() as db:
+            db.executescript(MIRROR_SCHEMA)
+            db.executescript(PUBLICATION_SCHEMA)
+        return store
+
+    @lru_cache(maxsize=128)
+    def private_records(self, space):
+        return PrivateRecords(self.store(space))
+
+    def coforge_channel(self, space):
+        with closing(self.connect()) as db:
+            row = db.execute("SELECT channel FROM coforge_channel_spaces WHERE space=?", (space,)).fetchone()
+            return row["channel"] if row is not None else None
+
+    def activate_private(self, space, path, *, freeze_id=None):
+        binding = self.agent_binding(space)
+        if binding["issuer"] is None:
+            raise ValueError("Agent Space must be bound to a CoForge issuer")
+        expected = transfer_manifest(PrivateRecords.read_transfer(path, binding), binding)
+        return self.activate_snapshot(space, expected, freeze_id=freeze_id)
+
+    def activate_snapshot(self, space, expected, *, freeze_id=None):
+        binding = self.agent_binding(space)
+        if binding["issuer"] is None:
+            raise ValueError("Agent Space must be bound to a CoForge issuer")
+        records = self.private_records(space)
+        with records.store.connect(write=True) as snapshot:
+            if freeze_id is None:
+                records.require_writes(snapshot)
+            else:
+                records.require_freeze(snapshot, freeze_id)
+            records.verify_manifest(snapshot, expected, binding)
+            with closing(self.connect()) as db, db:
+                modes = set_modes(db, binding["issuer"], binding["workspace"], binding["agent"], personal=True)
+            if freeze_id is not None:
+                snapshot.execute("DELETE FROM private_write_freeze WHERE id=?", (freeze_id,))
+        return {"manifest": expected, **modes}
+
+
+def save_memory(store, data):
+    if not isinstance(data, dict):
+        raise ValueError("Expected a JSON object")
+    if data.keys() - ENTRY_FIELDS - {"request_id"}:
+        raise ValueError("Unknown memory field")
+    request_id = uuid_argument(data.get("request_id"), "request_id")
+    fields = {key: value for key, value in data.items() if key in ENTRY_FIELDS}
+    payload_digest = digest(json.dumps(fields, sort_keys=True, allow_nan=False))
+    with store.connect(write=True) as db:
+        previous = db.execute("SELECT payload_digest, entry FROM scoped_creates WHERE request_id=?",
+                              (request_id,)).fetchone()
+        if previous:
+            if previous["payload_digest"] != payload_digest:
+                raise RequestIdConflict("Request ID was used with different content")
+            entry_id = previous["entry"]
+        else:
+            entry_id = store.save_entry(db, fields)
+            db.execute("INSERT INTO scoped_creates VALUES (?, ?, ?)", (request_id, payload_digest, entry_id))
+    return store.get(entry_id)
+
+
+class ScopedHandler(JsonHandler):
+    def read_memory(self):
+        size = int(self.headers.get("Content-Length", "0"))
+        if size > MAX_BODY:
+            raise RequestError(413, "Request exceeds the size limit")
+        if size <= 0 or self.headers.get_content_type() != "application/json":
+            raise ValueError("Expected an application/json body")
+        return json.loads(self.rfile.read(size))
+
+    def dispatch(self):
+        try:
+            self.respond()
+        except LoginDenied as error:
+            self.result(401, {"error": str(error)})
+        except (PreviewChanged, MirrorConflict, RevisionConflict, RequestIdConflict) as error:
+            self.result(409, {"error": str(error)})
+        except PrivateWriteFrozen as error:
+            self.result(503, {"error": str(error)})
+        except RequestError as error:
+            self.result(error.status, {"error": str(error)})
+        except KeyError:
+            self.result(404, {"error": "Memory not found"})
+        except (TypeError, ValueError):
+            self.result(400, {"error": "Invalid memory request"})
+        except (OSError, sqlite3.DatabaseError):
+            logging.exception("Scoped memory request failed")
+            self.result(503, {"error": "Space data is temporarily unavailable"})
+
+    def respond(self):
+        url = urlsplit(self.path)
+        path = url.path
+        catalog = self.server.catalog
+        login = getattr(self.server, "browser_login", None)
+        if login and self.command == "GET" and path in HOSTED_STATIC and not url.query:
+            filename, mime = HOSTED_STATIC[path]
+            self.result(200, (ROOT / "web" / filename).read_bytes(), mime)
+            return
+        if login and path in (LOGIN, CALLBACK, SESSION, LOGOUT):
+            self.respond_login(login, path, url.query)
+            return
+        personal = BROWSER_SPACES_ROUTE.fullmatch(path) if login else None
+        if personal:
+            self.respond_personal(login, personal.groups(), url.query)
+            return
+        authorization = self.headers.get("Authorization", "")
+        app = getattr(self.server, "app_manifest", None)
+        if app and path == MANIFEST_PATH and self.command == "GET":
+            self.result(200, app)
+            return
+        if path == "/v1/agent-shared-spaces" and self.command == "GET":
+            query = parse_qs(url.query, keep_blank_values=True, strict_parsing=True, max_num_fields=1)
+            if query.keys() - {"after", "space"}:
+                raise ValueError("Unexpected inventory filter")
+            selection = {key: uuid_argument(values[0], key) for key, values in query.items()}
+            try:
+                self.result(200, inventory(catalog, authorization, **selection))
+            except InvalidAgentToken:
+                raise RequestError(403, "Inventory denied") from None
+            return
+        recall = TASK_RECALL_ROUTE.fullmatch(path)
+        if recall and self.command == "POST" and not url.query:
+            try:
+                result = task_recall(catalog, authorization, recall[1], self.read_memory())
+            except InvalidAgentToken:
+                raise RequestError(403, "Task recall denied") from None
+            self.result(200, result)
+            return
+        connector = MCP_ROUTE.fullmatch(path)
+        if connector:
+            self.respond_mcp(authorization, connector[1], url.query, app)
+            return
+        app_only = app is not None and path.startswith(APP_PREFIX + "/")
+        if app_only:
+            if self.command != "GET":
+                raise RequestError(404, "Endpoint not found")
+            path = path[len(APP_PREFIX):]
+            if path == "/spaces" and not url.query:
+                self.result(200, {"items": catalog.coforge_spaces(authorization, team_only=True)})
+                return
+            path = "/v1" + path
+        private = PRIVATE_ROUTE.fullmatch(path) if self.command == "POST" else None
+        if private:
+            if url.query:
+                raise ValueError("Unexpected query")
+            space = private[1]
+            catalog.authorize(authorization, space, {"private"})
+            result = catalog.private_records(space).execute(self.read_memory())
+            self.result(200, result)
+            return
+        private_manifest = PRIVATE_MANIFEST_ROUTE.fullmatch(path) if self.command == "GET" else None
+        if private_manifest:
+            if url.query or app_only:
+                raise RequestError(404, "Endpoint not found")
+            space = private_manifest[1]
+            catalog.authorize(authorization, space, {"private"})
+            result = catalog.private_records(space).manifest(catalog.agent_binding(space))
+            self.result(200, result)
+            return
+        mirror = MIRROR_ROUTE.fullmatch(path) if self.command in {"GET", "PUT"} else None
+        if mirror:
+            space, source = mirror.groups()
+            catalog.authorize(authorization, space, {"sync"}, app_only=app_only)
+            if url.query:
+                raise ValueError("Unexpected query")
+            source = uuid_argument(source, "source_id")
+            store = catalog.store(space)
+            if self.command == "PUT":
+                data = self.read_memory()
+                if not isinstance(data, dict):
+                    raise ValueError("Invalid mirror event")
+                source_channel = data.pop("source_channel_id", None)
+                channel = catalog.coforge_channel(space)
+                if channel is not None and source_channel != channel:
+                    raise RequestError(403, "Mirror source channel does not match this Space")
+                result = apply_event(store, source, data)
+            else:
+                result = status(store, source)
+            self.result(200, result)
+            return
+        match = ENTRY_ROUTE.fullmatch(path)
+        write = self.command == "POST"
+        if match is None or (write and match[2]) or self.command not in {"GET", "POST"}:
+            raise RequestError(404, "Endpoint not found")
+        space, entry = match.groups()
+        roles = {"write"} if write else {"read", "write", "sync"}
+        kind = catalog.authorize(authorization, space, roles, app_only=app_only)
+        store = catalog.store(space)
+        if write:
+            if url.query:
+                raise ValueError("Unexpected query")
+            item = save_memory(store, self.read_memory())
+            item["space"] = space
+            self.result(200, item)
+        else:
+            self.result(200, self.read_entries(store, space, kind, entry, url.query))
+
+    def respond_mcp(self, authorization, space, raw_query, app):
+        origin = self.headers.get("Origin")
+        if origin is not None and (app is None or origin != app["app_origin"]):
+            raise RequestError(403, "Invalid MCP origin")
+        if raw_query:
+            raise RequestError(404, "Endpoint not found")
+        if self.command != "POST":
+            self.result(405, {"error": "MCP requires POST"}, headers={"Allow": "POST"})
+            return
+        protocol = self.headers.get("MCP-Protocol-Version", "2025-03-26")
+        if protocol not in SUPPORTED_VERSIONS:
+            raise RequestError(400, "Unsupported MCP protocol version")
+        want = self.headers.get("Accept", "*/*")
+        if not any(media.strip().split(";", 1)[0].strip() in {"application/json", "application/*", "*/*"}
+                   for media in want.split(",")):
+            raise RequestError(406, "MCP requires application/json")
+        try:
+            kind = self.server.catalog.authorize(authorization, space, {"write"})
+            writable = True
+        except RequestError as error:
+            if error.status != 403:
+                raise
+            kind = self.server.catalog.authorize(authorization, space, {"read"})
+            writable = False
+        request = self.read_memory()
+        if (not isinstance(request, dict) or request.get("jsonrpc") != "2.0"
+                or not isinstance(request.get("method"), str)
+                or not isinstance(request.get("params", {}), dict)
+                or ("id" in request and type(request["id"]) not in (str, int))):
+            self.result(400, {"jsonrpc": "2.0", "id": None,
+                              "error": {"code": -32600, "message": "Invalid MCP request"}})
+            return
+        store = self.server.catalog.store(space)
+        reply = mcp_reply(request, space=space,
+                          read=lambda entry, query: self.read_entries(store, space, kind, entry, query),
+                          write=(lambda data: {**save_memory(store, data), "space": space}) if writable else None)
+        if reply is None:
+            self.result(202, b"")
+        else:
+            self.result(200, reply)
+
+    def read_entries(self, store, space, kind, entry, raw_query):
+        now = time()
+        with store.connect() as db:
+            db.execute("BEGIN")
+            if entry:
+                if raw_query:
+                    raise ValueError("Unexpected query")
+                item = store.get(entry, connection=db)
+                if item["collection"] != "memories":
+                    raise KeyError(entry)
+                return self.entry_view(db, item, space, kind, now)
+            query = parse_qs(raw_query, max_num_fields=3)
+            if query.keys() - {"q", "limit", "offset"} or any(len(values) != 1 for values in query.values()):
+                raise ValueError("Unknown or repeated search parameter")
+            text = query.get("q", [""])[0]
+            offset = max(0, int(query.get("offset", ["0"])[0]))
+            criteria = {"collection": "memories", "query": text, "connection": db,
+                        "source": "coforge-team" if kind == "team" else "",
+                        "team_visible_at": now if kind == "team" else None}
+            limit = query.get("limit", [20])[0]
+            result = store.search(**criteria, limit=limit, offset=offset, fill=True)
+            result["items"] = [self.entry_view(db, item, space, kind, now) for item in result["items"]]
+            return result
+
+    @staticmethod
+    def entry_view(db, item, space, kind, now):
+        if kind == "team":
+            item["provenance"] = provenance(db, item["id"], now)
+            if not item["provenance"]:
+                raise KeyError(item["id"])
+        item["space"] = space
+        return item
+
+    def respond_login(self, login, path, raw_query):
+        cookie = self.headers.get("Cookie", "")
+        if self.command == "GET" and path == CALLBACK:
+            params = parse_qs(raw_query, max_num_fields=6)
+            if any(len(values) != 1 for values in params.values()):
+                raise LoginDenied("Invalid CoForge callback")
+            session = login.finish(cookie, params.get("state", [None])[0], params.get("code", [None])[0])
+            self.result(303, {}, headers={"Location": "/", "Set-Cookie": session})
+        elif self.command == "GET" and path == LOGIN and not raw_query:
+            location, state_cookie = login.begin()
+            self.result(302, {}, headers={"Location": location, "Set-Cookie": state_cookie})
+        elif self.command == "GET" and path == SESSION and not raw_query:
+            self.result(200, {"user": login.current(cookie)})
+        elif self.command == "POST" and path == LOGOUT and not raw_query:
+            if self.headers.get("Origin") != login.origin:
+                raise RequestError(403, "Invalid CoForge session origin")
+            self.result(200, {"ok": True}, headers={"Set-Cookie": login.logout(cookie)})
+        else:
+            raise RequestError(404, "Endpoint not found")
+
+    def respond_personal(self, login, route, raw_query):
+        space, resource, child = route
+        if self.command != "GET" and self.headers.get("Origin") != login.origin:
+            raise RequestError(403, "Invalid CoForge session origin")
+        catalog = self.server.catalog
+        profile = login.current(self.headers.get("Cookie", ""))
+        # A tab's expected workspace is a precondition, never a source of authorization.
+        expected = self.headers.get("X-MARS-Workspace")
+        if expected is not None and expected != profile["workspace_id"]:
+            raise RequestError(412, "The active CoForge workspace has changed")
+        member = self.headers.get("X-MARS-Member")
+        if member is not None and member != profile["sub"]:
+            raise RequestError(412, "The active CoForge member has changed")
+        viewer = BrowserSpaces(catalog, login.verifier.issuer, profile)
+        if resource == "entries" and self.command == "GET":
+            with closing(catalog.connect()) as db:
+                kind = viewer.require_space(db, space)["kind"]
+            data = self.read_entries(catalog.store(space), space, kind, child, raw_query)
+        elif raw_query:
+            raise RequestError(404, "Endpoint not found")
+        elif space is None and self.command == "GET":
+            data = {"items": viewer.list()}
+        elif space is None and self.command == "POST":
+            data = viewer.create(self.read_memory())
+        elif resource == "publications" and child and self.command == "POST":
+            data = publish(viewer, space, child, self.read_memory())
+        elif resource == "clients" and child is None and self.command == "GET":
+            data = {"items": viewer.clients(space)}
+        elif resource == "clients" and child is None and self.command == "POST":
+            data = viewer.issue(space, self.read_memory())
+        elif resource == "clients" and child and self.command == "DELETE":
+            data = viewer.revoke(space, child)
+        elif resource == "members" and child is None and self.command == "GET":
+            data = {"items": viewer.members(space)}
+        elif resource == "members" and child is None and self.command == "POST":
+            data = viewer.grant(space, self.read_memory())
+        else:
+            raise RequestError(404, "Endpoint not found")
+        self.result(200, data)
+
+    do_GET = do_POST = do_PUT = do_PATCH = do_DELETE = dispatch
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Manage and run the Space-scoped MARS API")
+    parser.add_argument("--data", type=Path, required=True, help="Directory for scoped data")
+    commands = parser.add_subparsers(dest="command", required=True)
+    serve = commands.add_parser("serve")
+    serve.add_argument("--port", type=int, default=14244)
+    serve.add_argument("--coforge-issuer")
+    serve.add_argument("--coforge-audience")
+    serve.add_argument("--app-origin")
+    serve.add_argument("--coforge-client-secret-file", type=Path)
+    create = commands.add_parser("create-space")
+    create.add_argument("--workspace", required=True)
+    create.add_argument("--kind", choices=SPACE_ROLES, required=True)
+    create.add_argument("--owner", required=True)
+    create.add_argument("--issuer")
+    create.add_argument("--channel-id")
+    issue = commands.add_parser("issue")
+    issue.add_argument("--space", required=True)
+    issue.add_argument("--subject", required=True)
+    issue.add_argument("--role", choices=("read", "write", "sync", "private"), required=True)
+    revoke = commands.add_parser("revoke")
+    revoke.add_argument("--credential", required=True)
+    modes = commands.add_parser("coforge-agent")
+    team_access = commands.add_parser("coforge-team-access")
+    for command in (modes, team_access):
+        command.add_argument("--issuer", required=True)
+        command.add_argument("--workspace", required=True)
+        command.add_argument("--agent", required=True)
+    modes.add_argument("--personal", action=argparse.BooleanOptionalAction)
+    modes.add_argument("--team", action=argparse.BooleanOptionalAction)
+    team_access.add_argument("--space", required=True)
+    team_access.add_argument("--seconds", type=int, required=True)
+    for name in ("private-import", "private-export", "private-verify", "private-activate"):
+        transfer = commands.add_parser(name)
+        transfer.add_argument("--space", required=True)
+        transfer.add_argument("--file", required=True, type=Path)
+        if name in ("private-import", "private-activate"):
+            transfer.add_argument("--freeze-id", type=lambda value: uuid_argument(value, "freeze"))
+    for name in ("private-prepare", "private-stage-restore"):
+        local = commands.add_parser(name, help="Prepare an owner-approved same-host transfer")
+        local.add_argument("--computer", type=Path, required=True)
+        local.add_argument("--workspace-root", type=Path, required=True)
+        local.add_argument("--issuer", required=True)
+        local.add_argument("--workspace", required=True)
+        local.add_argument("--agent", required=True)
+        local.add_argument("--freeze-id", required=name == "private-stage-restore")
+        if name == "private-prepare":
+            local.add_argument("--activate", action="store_true",
+                               help="Enable MARS personal access after verifying the copy")
+    freeze = commands.add_parser("private-freeze")
+    thaw = commands.add_parser("private-thaw")
+    for command in (freeze, thaw):
+        command.add_argument("--space", required=True)
+    thaw.add_argument("--freeze-id", required=True)
+    args = parser.parse_args()
+    try:
+        verifier = None
+        app = None
+        login = None
+        if args.command == "serve" and (args.coforge_issuer or args.coforge_audience):
+            if not (args.coforge_issuer and args.coforge_audience):
+                raise ValueError("Supply both --coforge-issuer and --coforge-audience")
+            verifier = CoForgeVerifier(args.coforge_issuer, args.coforge_audience)
+        if args.command == "serve" and args.app_origin:
+            if verifier is None:
+                raise ValueError("--app-origin requires CoForge token configuration")
+            app = manifest(args.app_origin)
+        if args.command == "serve" and args.coforge_client_secret_file:
+            if app is None:
+                raise ValueError("CoForge browser login requires --app-origin and token configuration")
+            login = BrowserLogin(args.app_origin, verifier, args.coforge_client_secret_file.read_text().strip())
+        catalog = SpaceCatalog(args.data, coforge=verifier)
+        match args.command:
+            case "serve":
+                with ThreadingHTTPServer(("127.0.0.1", args.port), ScopedHandler) as server:
+                    server.catalog = catalog
+                    server.app_manifest = app
+                    server.browser_login = login
+                    server.verbose = False
+                    print(f"MARS Space API http://127.0.0.1:{server.server_port}", flush=True)
+                    server.serve_forever()
+                return
+            case "create-space":
+                result = catalog.create_space(args.workspace, args.kind, args.owner,
+                                              issuer=args.issuer, channel=args.channel_id)
+            case "issue":
+                result = catalog.issue(args.space, args.subject, args.role)
+            case "revoke":
+                result = catalog.revoke(args.credential)
+            case "coforge-agent" | "coforge-team-access":
+                issuer = trusted_issuer(args.issuer)
+                workspace = string(args.workspace, "workspace", 200, True)
+                agent = string(args.agent, "agent", 200, True)
+                with closing(catalog.connect()) as db, db:
+                    if args.command == "coforge-agent":
+                        result = set_modes(db, issuer, workspace, agent, personal=args.personal, team=args.team)
+                    else:
+                        space = uuid_argument(args.space, "space")
+                        result = set_team_access(db, issuer, workspace, agent, space, args.seconds)
+            case "private-import" | "private-export" | "private-verify" | "private-activate":
+                space = uuid_argument(args.space, "space")
+                binding = catalog.agent_binding(space)
+                records = catalog.private_records(space)
+                if args.command == "private-import":
+                    result = records.import_file(args.file, binding, freeze_id=args.freeze_id)
+                elif args.command == "private-verify":
+                    result = records.verify_file(args.file, binding)
+                elif args.command == "private-activate":
+                    result = catalog.activate_private(space, args.file, freeze_id=args.freeze_id)
+                else:
+                    result = records.export_file(args.file, binding)
+            case "private-prepare" | "private-stage-restore":
+                from .coforge_transfer import prepare
+                binding = {"issuer": args.issuer, "workspace": args.workspace, "agent": args.agent}
+                result = prepare(catalog, binding, args.computer, args.workspace_root,
+                                 restore=args.command == "private-stage-restore", freeze_id=args.freeze_id,
+                                 activate=args.command == "private-prepare" and args.activate)
+            case "private-freeze" | "private-thaw":
+                space = uuid_argument(args.space, "space")
+                catalog.agent_binding(space)
+                records = catalog.private_records(space)
+                result = (records.freeze() if args.command == "private-freeze"
+                          else records.thaw(uuid_argument(args.freeze_id, "freeze")))
+        print(json.dumps(result, ensure_ascii=False))
+    except KeyboardInterrupt:
+        pass
+    except (ValueError, OSError, sqlite3.DatabaseError, RevisionConflict, PrivateWriteFrozen,
+            KeyError, TypeError) as error:
+        parser.exit(1, f"MARS Space API: {error}\n")
+
+
+if __name__ == "__main__":
+    main()

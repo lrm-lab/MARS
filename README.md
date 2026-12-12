@@ -139,17 +139,178 @@ Pi 和 Codex 走同一个采集 API。以后给 Raft、Multica、CoForge 或其�
 
 首版提供本地单用户核心流程。移动客户端、托管云、团队权限、第三方原生连接器和专用二进制文档解析属于后续工作。
 
+### Space 授权 API 试用
+
+用独立的目录启动 Space 授权试用。入口仅监听回环地址。现有本地网页、连接器和 `/api` 继续使用原来的启动命令和数据目录。
+
+```bash
+python3 -m ledger.scoped --data ./scoped-data create-space --workspace demo --kind agent --owner agent-a
+python3 -m ledger.scoped --data ./scoped-data issue --space "<space UUID>" --subject agent-a --role write
+python3 -m ledger.scoped --data ./scoped-data serve
+```
+
+`issue` 仅在创建时返回 bearer 凭证。客户端通过 `Authorization` 请求头把凭证交给 `http://127.0.0.1:14244`。一个凭证只可访问一个 Space。一个人的 Pi 和 Codex 可各持一枚属于同一私有 Space 的凭证。
+
+| Space 类型 | 谁能获得凭证 |
+| --- | --- |
+| `user`、`agent` | 私有空间所有者可获得 `read` 或 `write`。受信 CoForge 宿主另用 `private` 凭证访问对应 Agent 的结构化个人记忆 |
+| `shared` | 受邀协作者可获得 `read` 或 `write` |
+| `team` | CoForge 团队投影成员可获得 `read`，专用同步主体可获得 `sync` |
+
+- `GET /v1/spaces/{space}/entries` 支持 `q`、`limit` 和 `offset`。
+- `GET /v1/spaces/{space}/entries/{id}` 读取该空间的长期记忆。
+- `POST /v1/spaces/{space}/entries` 保存长期记忆。提交 `request_id`（UUID）、`title` 和 `body`。用同一请求 ID 重试时沿用原内容。
+- `PUT /v1/spaces/{space}/mirrors/{source_id}` 由 `sync` 主体应用一条已审核的团队记录。源记录 ID 用 UUID。事件用整数 `version` 与 `state`；`active` 还带 `title`、`body`、HTTPS `source_url`。用 `archived` 或 `deleted` 让记录退出搜索和直读。旧事件重放时保留当前版本。通过团队检索或直读可获得来源 ID、版本和地址。
+- 用 `python3 -m ledger.scoped --data ./scoped-data revoke --credential "<credential UUID>"` 撤销凭证。撤销提交后发起的新请求会被拒绝。
+
+试用支持关键词检索、读取与幂等新建。自然语句严格匹配为空时，使用同一 Space 的候选词检索。
+
+#### CoForge App 团队检索
+
+用可选的 `requirements-coforge.txt` 安装 App 签名验证依赖。通过 `create-space --issuer` 将团队 Space 绑定到可信 CoForge issuer。用 `coforge-agent --team` 开启指定 Agent 的团队检索，用 `coforge-team-access --space … --seconds …` 添加短时团队授权，设 `--seconds 0` 可撤销。两个命令都要求 `--issuer`、`--workspace` 和 `--agent`。团队同步主体使用单独的凭证调用投影入口。
+
+启动时为 `serve` 提供 `--coforge-issuer`、`--coforge-audience` 和 `--app-origin`。通过受信 HTTPS 入口发布 `/.well-known/coforge-agent-manifest.json` 和 `/coforge/actions/` 下的三个团队只读操作。源同步、私有操作和 Space 管理由内部服务访问。接入真实数据前，需要有实时的 CoForge 访问校验与同步事件来维护本地授权，试用令牌由本机管理员管理。
+
+可用 `python3 -m ledger.coforge_sync --config /path/to/approved-records.json --watch` 从有权限的 CoForge Agent 持续读取已审核条目。配置包含 `coforge_origin`、`mars_origin`、目标 `space`、`token_file`、`lease_seconds` 和显式 `records`。每个条目指定 `id`、`channel_id`、`project_id`、`source_url`，无归属字段用 `null`。把原条目标成 `enabled: false` 可立刻撤回。范围变化、原记录归档或权限拒绝会退出召回。同步暂时失败时，上次确认的内容在租期截止后从检索与直读失效。同一 CoForge 版本连续刷新保留原来源版本。
+`--watch` 在配置暂时无法读取或校验失败时，每隔 10 秒重读文件。已同步的条目仍按原租期失效，配置恢复后继续同步。
+
+以频道成员为准的 Space 使用 `create-space --kind team --issuer <CoForge issuer> --channel-id <频道 UUID>`。在同一个目录运行 `python3 -m ledger.coforge_access_sync --data /path/to/data --config /path/to/roster.json --watch`，由有频道读取权的 CoForge Agent 读取成员。配置包含 `issuer`、工作区 UUID `workspace`、`space`、`channel_id`、`channel_target` 和可选的 `agents` 白名单。每个 Agent 仍需自行启用团队检索。退出频道的成员在下一次成功读取成员表时撤权，过时响应无法恢复授权。临时无法读取时，到期的租期自动退出授权。该 Space 只接受带相同频道 UUID 的源记录，频道归档后停止跨工具访问。
+
+受信 CoForge 宿主通过 `POST /v1/spaces/{space}/private-memory` 调用结构化个人记忆。服务接收显式 `list`、`search`、`get`、`history`、`save`、`archive` 操作，支持单 Space 的 `private` 凭证，以及为 MARS App 签发的短期 CoForge Agent token。签名 token 只能访问发行方、工作区与 Agent 主体全部匹配且已启用个人记忆的 Space。关闭个人开关会立即拒绝已有 Agent token 的后续私有操作。宿主负责确认请求的会话范围。原始文档、历史版本及归档状态可由管理员在单个 Agent Space 内迁移。
+
+管理员可在受控存储中运行 `python3 -m ledger.scoped --data /path/to/data private-export --space <Agent Space UUID> --file /path/to/new-bundle.json`。导出的文件绑定 CoForge issuer、工作区和 Agent ID，并保留原始记录字节。用同一组绑定在目标 Space 运行 `private-import`，再运行 `private-verify` 取得条目数、版本数和摘要。迁移时用 `private-activate` 对同一个文件再次验证，在确认目标内容完全一致后为该 Agent 开启 MARS 个人访问。CoForge 宿主可通过同一授权下的 `GET /v1/spaces/{space}/private-memory/manifest` 对账。该入口只返回条目数、版本数和摘要。
+
+回滚到 CoForge 原生后端前，管理员先用 `private-freeze --space <Agent Space UUID>` 暂停 MARS 内该 Agent 的写入，再导出。冻结期间可以读取与导出，摘要接口附带本次 `freezeId`。如需取消回滚并继续写 MARS，`private-thaw --space <Agent Space UUID> --freeze-id <freezeId>` 只解除匹配的一次冻结。
+
+回滚成功后，把 MARS 副本留在冻结状态。此后再从 CoForge 原生切回 MARS，使用最新原生导出，在 `private-import` 和 `private-activate` 上附带同一个 `--freeze-id`。导入要求原冻结副本的全部版本都包含在新快照中，并继续保留冻结。激活对账成功后才解除该次冻结。
+
+#### 同机准备 CoForge 个人记忆迁移
+
+当同一名获授权的操作员能在同一台主机上管理两个存储时，可用下列命令代替手动搬运文件。先取得所有者同意并停止目标 Agent。指定可信的、支持 `memory-transfer` 的 Computer 可执行文件绝对路径，以及包含各工作区 UUID 目录的根路径。跨主机仍使用上面的分步流程。
+
+```sh
+python3 -m ledger.scoped --data "$MARS_DATA" private-prepare \
+  --computer "$COMPUTER" --workspace-root "$WORKSPACE_ROOT" \
+  --issuer "$ISSUER" --workspace "$WORKSPACE_ID" --agent "$AGENT_ID"
+```
+
+默认只复制并校验，不修改个人或团队开关。命令按工作区和 Agent 找到或新建绑定的私有 Space，核对发行方、条目数、版本数和 SHA-256。已有非空且未冻结的目标必须与本次导出完全一致。临时快照位于 MARS 的私有数据目录，正常退出时清理。不要在共享存储上运行。
+
+明确允许该 Agent 访问 MARS 时，在同一命令后加 `--activate`。这只开启 MARS 侧个人访问。所有者仍须在 CoForge 使用返回的 `space` 完成两端校验，确认状态为 `active` 后再启动 Agent。安装 App 和准备副本均不会切换 CoForge 的记忆来源。
+
+回滚时先停机并按上文冻结。将命令中的 `private-prepare` 换成 `private-stage-restore`，加 `--freeze-id "$FREEZE_ID"`，不带 `--activate`。它校验冻结快照并返回 Computer 的 `stage`，保留冻结和当前目录。只有所有者在 CoForge 确认恢复、状态为 `native` 后才重启。下次切回同一个 MARS Space 时使用 `private-prepare` 加 `--freeze-id "$FREEZE_ID" --activate`，原有历史必须完整保留。
+
+恢复暂存需要工作区根目录可写，并且与目标 Agent 目录位于同一文件系统。Computer 先写入本次命令专用的临时工作区。只有磁盘回执、Agent 绑定、版本摘要和冻结编号全部匹配，才会把暂存目录移入目标 Agent 工作区。校验失败或 Computer 超时会清理本次临时副本。同名暂存目录会导致操作中止，已存在的暂存和回滚备份保持原样。
+
+#### 托管用户通过 CoForge 登录
+
+注册 CoForge App 时使用 `<app-origin>/coforge/login/callback` 作为回调，并授权 `openid profile identity`。有受信 HTTPS 入口时，给同一个 `serve` 命令再加 `--coforge-client-secret-file`，用该文件提供 App 的客户端密钥。对浏览器公开托管登录页 `/`、`/coforge/portal.css`、`/coforge/portal.js`、`/coforge/login`、`/coforge/login/callback`、`/coforge/session` 和 `/coforge/logout`。
+
+浏览器授权使用 PKCE。服务验证 CoForge ID token 后，从 CoForge UserInfo 取得当前用户和工作区。会话凭证保存在服务进程内，正常情况最多一小时，服务重启后重新登录。受保护请求重新检查 CoForge 的工作区授权。Agent App 和本地连接器各自使用对应的凭证。
+
+登录后可在个人空间页面为 Pi 和 Codex 各建一个空间，也可在同一空间为两个客户端分别生成凭证。权限可以设置为只读或读写。每枚凭证只显示一次，请存入对应客户端的本机私有 token 文件。独立凭证可分别撤销。个人空间的目录和网页检索按登录的 CoForge 发行方、工作区及用户隔离；客户端凭证独立于浏览器会话，退出后仍有效，直到撤销。通过 HTTPS 入口把 `/coforge/personal-spaces` 和其子路径一起转发给 MARS。
+
+从 CoForge 的「记忆 → 空间」打开 MARS 时，网页会提示已有登录会话是否与来源工作区一致。遇到工作区不符，可退出 MARS 后重新选择工作区登录。
+
+选择「新建空间」后，可以创建个人空间或协作小组。小组所有者可在「小组成员」使用对方 MARS「账号信息」中的 CoForge 用户 ID 添加成员，并在成员列表修改只读或读写权限。对方登录同一工作区即可看到空间，并可为自己的客户端生成对应权限的凭证。降为只读时撤销该用户的读写凭证，移除协作者时撤销其在这个空间取得的全部连接凭证。
+
+#### 把个人结论发布到协作小组
+
+从个人空间选择一条记忆，选定有写权限的小组，另填标题和结论。预览会列出小组所有者、人员和 Agent。确认前不会写入小组。小组只收到填写的内容，原始标题、对话和来源标识留在个人空间。请检查手写内容中是否包含敏感信息。小组里今后加入的成员也能看到已发布的记录，撤权不能收回已交付的内容。
+
+再次从同一条个人记忆发布到同一小组会更新原记录。检索返回最新版本。预览后若成员、权限、原文或已发布版本发生变化，请重新预览。重启服务也会使未提交的预览失效。托管空间请在登录后的门户管理客户端，命令行签发仅用于独立空间。升级前应先检查既有托管空间是否有命令行签发的凭证并改用门户凭证。
+
+CoForge 的成员选择链接只提供待确认对象。核对 ID 和类型后，由小组所有者确认授权。人员和 Agent 分开授权。Web 服务使用签名上下文请求 `GET /v1/agent-shared-spaces` 和 `POST /v1/spaces/{id}/task-recall`，部署时需在 HTTPS 网关转发这些路径。列表只返回 Agent 和其所有者都能访问的小组。任务查询需要执行 Agent、委托人和所有当前受众均有访问权，且请求摘要与签名一致。普通 Agent 令牌不能读取小组，专用令牌也不能访问个人空间。任务召回始终只读，包括授予读写权限的 Agent。
+
+小组清单每页最多返回 200 项，按名称和空间 ID 排序。响应包含 `nextAfter` 时，以 `?after=<nextAfter>` 取下一页。可用 `?space=<UUID>` 单独核验已选空间。两种操作都重新检查当前人员和 Agent 的权限。游标所在小组已撤权时请从首页刷新。
+
+检索先保留严格命中及其顺序，余下名额用较宽的关键词命中补齐，并标记 `relaxed`。翻页、团队来源和有效期过滤在同一空间内计算。
+
+#### 通过 stdio MCP 连接已授权的 Space
+
+创建客户端 profile JSON。这里的 UUID 和文件路径用对应 Space 的实际配置替换。凭证存入仅用户可读的 token 文件。
+
+```json
+{
+  "endpoint": "http://127.0.0.1:14244",
+  "spaces": {
+    "personal": {
+      "id": "92be7265-b634-44bc-a178-d155d40ba983",
+      "token_file": "personal.token",
+      "write": true
+    },
+    "project": {
+      "id": "c4e19bdc-1844-4d77-ad7e-adb06933e547",
+      "token_file": "project.token"
+    }
+  }
+}
+```
+
+Codex 可增加一个 MCP 连接，保留原有的本地连接器。
+
+```bash
+codex mcp add mars-spaces -- python3 /path/to/MARS/connectors/scoped_mcp.py --profile /path/to/profile.json
+```
+
+Pi 用同一份 profile 加载 Space 扩展。可以同时加载原有的 `connectors/pi.ts`，保留原生会话采集和启动简报。Space 扩展将目标空间放在每次记忆工具调用的参数里。
+
+```bash
+MARS_PROFILE=/path/to/profile.json pi -e /path/to/MARS/connectors/pi-scoped.ts
+```
+
+WorkBuddy 可用相同命令和参数配置一个 `stdio` MCP 服务。选择当前机器的 Python 可执行文件和绝对文件路径。[WorkBuddy MCP 配置](https://open.workbuddy.cn/docs/connector)
+
+托管版也可以在 WorkBuddy 添加一个 `streamableHttp` MCP。每个连接绑定一个 Space，使用
+可信 HTTPS 入口和该 Space 单独生成的客户端凭证。协作空间可授权读写，CoForge 团队投影只读。
+可通过 WorkBuddy 用户自填凭证配置把 `MARS_SPACE_TOKEN` 绑定到本地密码字段。
+
+```json
+{
+  "mcpServers": {
+    "mars-space": {
+      "type": "streamableHttp",
+      "url": "https://mars.example/v1/spaces/92be7265-b634-44bc-a178-d155d40ba983/mcp",
+      "headers": { "Authorization": "Bearer ${MARS_SPACE_TOKEN}" }
+    }
+  }
+}
+```
+
+服务端使用无状态 JSON 响应，搜索与读取沿用 Space 的权限和来源。撤销某客户端凭证后，该连接的
+下一次请求立即失效。配置反向代理时把相同 `/v1/spaces/…/mcp` 路径转发到托管 Space API。
+
 ## 验证
+
+[自动检查](.github/workflows/ci.yml) 在拉取请求更新、推送到 `main` 或手动触发时运行。先验证未安装可选依赖的本地记忆，再验证 CoForge 身份、迁移与回滚、空间隔离、撤权和跨客户端交接。Chromium 会检查同版本冲突保留原记录和新版导入。Pi 和 Codex 使用临时目录及本地模拟推理服务。检查不使用生产凭证，不部署服务。WorkBuddy 真机和真实 CoForge 部署需单独验收。
 
 ```bash
 python3 -m compileall -q ledger connectors tests
 python3 tests/storage_smoke.py
 python3 tests/knowledge_smoke.py
 python3 tests/background_smoke.py
+python3 tests/scoped_smoke.py
+python3 tests/private_records_smoke.py
+python3 tests/retrieval_fill_smoke.py
+python3 tests/scoped_mcp_smoke.py
+python3 tests/scoped_http_mcp_smoke.py
+python3 tests/coforge_sync_smoke.py
+python3 tests/team_workflow_benchmark.py
 python3 tests/connectors_smoke.py
+python3 tests/scoped_native_smoke.py
 node --check web/app.js
 ```
 
 连接器测试在临时目录使用真实 Pi 和 Codex CLI，双向验证启动上下文、自动提炼、检索与读取来源。推理使用确定性的本机测试端点。浏览器端测试由 `tests/web_smoke.mjs` 执行，需要 Playwright 和 Chromium。可以用 `LEDGER_PLAYWRIGHT` 指定 Playwright 安装目录，用 `LEDGER_CHROMIUM` 指定 Chromium 可执行文件，用 `LEDGER_TEST_HOST` 验证内网监听和浏览器登录。
 
 接口行为参考 [Pi 扩展文档](https://docs.pi.dev/latest/extensions) 和 [Codex Hook 文档](https://learn.chatgpt.com/docs/hooks)。
+
+在虚拟环境中验证 CoForge 集成。测试在本地签发临时密钥，迁移测试使用模拟 Computer，无需安装真实 App。
+
+```bash
+python3 -m pip install -r requirements-coforge.txt
+python3 tests/coforge_identity_smoke.py
+python3 tests/coforge_login_smoke.py
+python3 tests/coforge_access_sync_smoke.py
+python3 tests/coforge_transfer_smoke.py
+```

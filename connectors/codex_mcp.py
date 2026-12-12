@@ -4,9 +4,9 @@ from pathlib import Path
 from urllib.parse import quote, urlencode
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from ledger.mcp_rpc import TEXT, respond as rpc_response
 from ledger.protocol import SPACE, call
 
-TEXT = {"type": "string"}
 TEXTS = {"type": "array", "items": TEXT}
 KNOWLEDGE = {"type": "object", "properties": {
     key: {"type": "array", "items": {"type": "object", "properties": properties, "required": required,
@@ -79,37 +79,19 @@ def run_tool(name, args):
     raise ValueError("Unknown tool")
 
 
-def respond(request):
-    method = request.get("method")
-    if "id" not in request:
-        return None
-    identity = {"jsonrpc": "2.0", "id": request["id"]}
-    params = request.get("params", {})
-    if method == "initialize":
-        supported = {"2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"}
-        version = params.get("protocolVersion")
-        result = {"protocolVersion": version if version in supported else "2025-06-18",
-                  "serverInfo": {"name": "memory-ledger", "version": "0.1.1"}, "capabilities": {"tools": {}}}
-    elif method == "ping":
-        result = {}
-    elif method == "tools/list":
-        result = {"tools": listing()}
-    elif method == "tools/call":
-        try:
-            output = run_tool(params["name"], params.get("arguments") or {})
-            result = {"content": [{"type": "text", "text": json.dumps(output, ensure_ascii=False)}]}
-        except (OSError, ValueError, KeyError, TypeError) as error:
-            result = {"content": [{"type": "text", "text": str(error)}], "isError": True}
-    else:
-        return {**identity, "error": {"code": -32601, "message": "Method not found"}}
-    return {**identity, "result": result}
+def respond(request, *, list_tools=listing, call_tool=run_tool, server_name="memory-ledger"):
+    return rpc_response(request, list_tools=list_tools, call_tool=call_tool, server_name=server_name)
 
 
-if __name__ == "__main__":
+def serve(accept=respond):
     for line in sys.stdin:
         try:
-            reply = respond(json.loads(line))
+            reply = accept(json.loads(line))
         except (ValueError, TypeError, AttributeError):
             reply = {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "Invalid request"}}
         if reply is not None:
             print(json.dumps(reply, ensure_ascii=False), flush=True)
+
+
+if __name__ == "__main__":
+    serve()

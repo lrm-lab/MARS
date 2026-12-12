@@ -16,19 +16,27 @@ sys.path.insert(0, str(ROOT))
 from ledger.__main__ import configure_codex
 
 
-def find_hits(value):
+def search_results(value):
     if isinstance(value, str):
         try:
-            return find_hits(json.loads(value))
+            value = json.loads(value)
         except ValueError:
-            return []
+            return
+        yield from search_results(value)
+        return
     if isinstance(value, dict):
         if isinstance(value.get("items"), list):
-            return value["items"]
+            yield value["items"]
+            return
         value = value.values()
     elif not isinstance(value, list):
-        return []
-    return [item for part in value for item in find_hits(part)]
+        return
+    for part in value:
+        yield from search_results(part)
+
+
+def find_hits(value):
+    return [item for results in search_results(value) for item in results]
 
 
 def recall_action(tool_outputs, source, query, collection="memories"):
@@ -39,6 +47,28 @@ def recall_action(tool_outputs, source, query, collection="memories"):
         return "ledger_read", {"id": candidate["origin"] or candidate["id"],
                                "message_id": candidate["origin_message"] or candidate.get("message_id", "")}
     return None
+
+
+def scoped_recall(outputs, term, space):
+    if not outputs:
+        return "mars_search", {"space": space, "q": term}
+    if space == "tool":
+        results = list(search_results(outputs[0]))
+        assert results and not any(results), outputs[0]
+        return None
+    if len(outputs) == 1:
+        record = find_hits(outputs[0])[0]
+        return "mars_read", {"space": space, "id": record["id"]}
+    assert f"{term} approved evidence" in json.dumps(outputs[-1]), outputs[-1]
+    return None
+
+
+def scoped_space(prompt):
+    if "PRIVATE_SPACE" in prompt:
+        return "tool"
+    if "PERSONAL_SPACE" in prompt:
+        return "personal"
+    return "project"
 
 
 class InferenceFixture(BaseHTTPRequestHandler):
@@ -71,9 +101,18 @@ class InferenceFixture(BaseHTTPRequestHandler):
             base = {"object": "chat.completion.chunk", "id": "chatcmpl_test", "created": 1, "model": model}
             messages = payload["messages"]
             outputs = [message for message in messages if message["role"] == "tool"]
-            cross = any(message["role"] == "user" and "PI_RECALL_CODEX" in json.dumps(message) for message in messages)
-            explicit = any(message["role"] == "user" and "PI_EXPLICIT_SAVE" in json.dumps(message) for message in messages)
-            if explicit:
+            prompts = " ".join(json.dumps(message) for message in messages if message["role"] == "user")
+            cross = "PI_RECALL_CODEX" in prompts
+            explicit = "PI_EXPLICIT_SAVE" in prompts
+            scoped_save = "PI_SCOPED_SAVE" in prompts
+            scoped_read = "PI_SCOPED_READ" in prompts
+            space = scoped_space(prompts)
+            if scoped_save:
+                call = None if outputs else ("mars_remember", {"space": space, "title": "Amber note",
+                                                              "body": "Amber approved evidence"})
+            elif scoped_read:
+                call = scoped_recall(outputs, "Cerulean", space)
+            elif explicit:
                 call = None if outputs else ("ledger_remember", {"title": "Copper rehearsal", "body": "Leave 19 minutes between rehearsal and opening.", "kind": "decision"})
             elif cross:
                 call = recall_action(outputs, "codex", "CODEX_LEDGER_TEST_REPLY")
@@ -88,6 +127,8 @@ class InferenceFixture(BaseHTTPRequestHandler):
                 if cross:
                     assert "Keep spool records for seventeen days" in json.dumps(outputs[-1]), outputs[-1]
                 reply = "PI_EXPLICIT_SAVED" if explicit else "PI_RECALL_VERIFIED" if cross else "PI_LEDGER_TEST_REPLY. Retain calibration at 48000 Hz."
+                if scoped_save or scoped_read:
+                    reply = "PI_SCOPED_VERIFIED"
                 delta = {"role": "assistant", "content": reply}
                 finish_reason = "stop"
             events = [
@@ -102,9 +143,18 @@ class InferenceFixture(BaseHTTPRequestHandler):
             prompts = " ".join(json.dumps(item) for item in inputs if item.get("role") == "user")
             raw = "CODEX_RAW_PI" in prompts
             explicit = "CODEX_EXPLICIT_PI" in prompts
+            scoped_save = "CODEX_SCOPED_SAVE" in prompts
+            scoped_read = "CODEX_SCOPED_READ" in prompts
+            space = scoped_space(prompts)
             cross = "CODEX_RECALL_PI" in prompts or raw or explicit
             query = "Copper rehearsal" if explicit else "PI_LEDGER_TEST_REPLY"
-            call = recall_action(outputs, "pi", query, "threads" if raw else "memories") if cross else None
+            if scoped_save:
+                call = None if outputs else ("mars_remember", {"space": space, "title": "Cerulean note",
+                                                              "body": "Cerulean approved evidence"})
+            elif scoped_read:
+                call = scoped_recall(outputs, "Amber", space)
+            else:
+                call = recall_action(outputs, "pi", query, "threads" if raw else "memories") if cross else None
             if call:
                 definitions = payload["tools"]
                 tool = next((tool for tool in definitions if tool.get("name", "").endswith(call[0])), None)
@@ -134,6 +184,8 @@ class InferenceFixture(BaseHTTPRequestHandler):
                 expected = "Leave 19 minutes between rehearsal and opening" if explicit else "Retain calibration at 48000 Hz"
                 assert expected in json.dumps(outputs[-1]), outputs[-1]
             output = "CODEX_LEDGER_TEST_REPLY. Keep spool records for seventeen days."
+            if scoped_save or scoped_read:
+                output = "CODEX_SCOPED_VERIFIED"
             part = {"type": "output_text", "text": output, "annotations": []}
             message = {"type": "message", "role": "assistant", "id": "msg_ledger_test", "phase": "final_answer",
                        "status": "completed", "content": [part]}

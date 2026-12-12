@@ -1,0 +1,61 @@
+name: MARS CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mars-ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: "24"
+          package-manager-cache: false
+      - name: Check syntax and local memory without optional dependencies
+        run: |
+          python3 -m compileall -q ledger connectors tests
+          node --check web/app.js
+          python3 tests/storage_smoke.py
+          python3 tests/knowledge_smoke.py
+          python3 tests/background_smoke.py
+      - name: Test Spaces, CoForge identity, transfers and MCP
+        run: |
+          python3 -m pip install -r requirements-coforge.txt
+          for test in tests/*_smoke.py; do
+            case "$test" in
+              tests/storage_smoke.py|tests/knowledge_smoke.py|tests/background_smoke.py) continue ;;
+              tests/connectors_smoke.py|tests/scoped_native_smoke.py) continue ;;
+            esac
+            echo "Running $test"
+            python3 "$test"
+          done
+          python3 tests/team_workflow_benchmark.py
+      - name: Test browser imports, conflicts and version history
+        run: |
+          npm install --prefix "$RUNNER_TEMP/web" --ignore-scripts --no-audit --no-fund playwright@1.58.2
+          "$RUNNER_TEMP/web/node_modules/.bin/playwright" install --with-deps --only-shell chromium
+          LEDGER_PLAYWRIGHT="$RUNNER_TEMP/web/node_modules/playwright" node tests/web_smoke.mjs
+      - name: Test Pi and Codex with local inference fixtures
+        run: |
+          npm install --prefix "$RUNNER_TEMP/clients" --ignore-scripts --no-audit --no-fund \
+            @earendil-works/pi-coding-agent@0.84.3 @openai/codex@0.177.3
+          export PATH="$RUNNER_TEMP/clients/node_modules/.bin:$PATH"
+          python3 tests/connectors_smoke.py
+          python3 tests/scoped_native_smoke.py

@@ -2,7 +2,7 @@ import json
 import re
 import sqlite3
 import uuid
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -50,6 +50,20 @@ def keyword_terms(query, relaxed=False):
             if len(term) >= 3 and term.lower() not in QUERY_STOP_WORDS:
                 terms.append(term)
     return list(dict.fromkeys(terms))[:32]
+
+
+def keyword_filter(parts, relaxed):
+    conditions, values = [], []
+    long_parts = [term for term in parts if len(term) >= 3]
+    if long_parts:
+        conditions.append("entry_fts MATCH ?")
+        operator = " OR " if relaxed else " AND "
+        values.append(operator.join('"' + term.replace('"', '""') + '"' for term in long_parts))
+    for term in parts:
+        if len(term) < 3:
+            conditions.append("(instr(lower(e.title),lower(?))>0 OR instr(lower(f.body),lower(?))>0 OR instr(lower(f.tags),lower(?))>0)")
+            values.extend([term] * 3)
+    return conditions, values
 
 
 def matching_excerpt(body, terms, size=850):
@@ -220,8 +234,9 @@ class Store:
         return row
 
     @staticmethod
-    def index(db, entry_id, title, body, labels):
-        db.execute("DELETE FROM entry_fts WHERE id=?", (entry_id,))
+    def index(db, entry_id, title, body, labels, *, replace=True):
+        if replace:
+            db.execute("DELETE FROM entry_fts WHERE id=?", (entry_id,))
         db.execute("INSERT INTO entry_fts VALUES (?,?,?,?)", (entry_id, title, body, " ".join(labels)))
 
     @staticmethod
@@ -365,14 +380,15 @@ class Store:
                 db.execute("""UPDATE entries SET origin_message=NULL WHERE origin=? AND origin_message IS NOT NULL
                     AND NOT EXISTS (SELECT 1 FROM messages WHERE thread=? AND id=entries.origin_message)""", (entry_id, entry_id))
             full_text = (row["text"] for row in self.messages(db, entry_id)) if start else (item[2] for item in messages.values())
-            self.index(db, entry_id, title, "\n".join(full_text), labels)
+            self.index(db, entry_id, title, "\n".join(full_text), labels, replace=old is not None)
             db.execute("""INSERT INTO connector_events VALUES (?,?)
                 ON CONFLICT(source) DO UPDATE SET last_seen=excluded.last_seen""", (source, timestamp))
         return {"id": entry_id, "saved": True, "count": start + len(messages), "revision": revision, "checkpoint": timestamp}
 
-    def get(self, entry_id, message_id="", text_offset=0):
-        with self.connect() as db:
-            db.execute("BEGIN")
+    def get(self, entry_id, message_id="", text_offset=0, *, connection=None):
+        with self.connect() if connection is None else nullcontext(connection) as db:
+            if connection is None:
+                db.execute("BEGIN")
             item = self.unpack(self.need_entry(db, entry_id))
             if message_id:
                 message = db.execute("SELECT id,role,text,time,ordinal FROM messages WHERE thread=? AND id=?",
@@ -401,7 +417,8 @@ class Store:
                 WHERE a=? OR b=? ORDER BY entries.title""", (entry_id, entry_id, entry_id)))
             return item
 
-    def search(self, space="default", collection="", query="", source="", limit=50, offset=0, relaxed=False):
+    def search(self, space="default", collection="", query="", source="", limit=50, offset=0, relaxed=False,
+               *, connection=None, team_visible_at=None, fill=False, exclude_ids=()):
         if collection and collection not in COLLECTIONS:
             raise ValueError("Unknown collection")
         query = string(query, "search", 400)
@@ -415,57 +432,88 @@ class Store:
         if source:
             where.append("e.source=?")
             args.append(source)
+        if exclude_ids:
+            # Filter the already fused prefix before either branch computes offsets.
+            where.append("e.id NOT IN (SELECT value FROM json_each(?))")
+            args.append(json.dumps(list(exclude_ids)))
+        if team_visible_at is not None:
+            where.append("""EXISTS (SELECT 1 FROM team_mirror m
+                LEFT JOIN team_mirror_receipts r ON r.source_id=m.source_id
+                WHERE m.entry=e.id AND m.state='active'
+                    AND (r.refreshed_until IS NULL OR r.refreshed_until>?))""")
+            args.append(team_visible_at)
         if query:
             where.append("NOT EXISTS (SELECT 1 FROM topic_reviews r WHERE r.topic=e.id AND r.state='dismissed')")
             where.append("NOT EXISTS (SELECT 1 FROM consolidated_memories d WHERE d.duplicate=e.id)")
+        with self.connect() if connection is None else nullcontext(connection) as db:
+            if query and fill and connection is None:
+                db.execute("BEGIN")
+            hits = self._search_hits(db, query, where, args, limit + 1, offset, relaxed)
+            if query and fill and not relaxed and len(hits) <= limit:
+                # Fetch one extra even on an exact page boundary to discover a relaxed next page.
+                hits.extend(self._search_hits(db, query, where, args, limit + 1 - len(hits), offset,
+                                              relaxed=True, exclude_strict=bool(hits or offset)))
+        return {"items": hits[:limit], "next_offset": offset + limit if len(hits) > limit else None}
+
+    def _search_hits(self, db, query, where, args, count, offset, relaxed, exclude_strict=False):
+        where, args = list(where), list(args)
+        prefix, skip = "", "?"
+        if query:
             parts = keyword_terms(query, relaxed)
             if relaxed:
                 parts = [term for term in parts if len(term) >= 3]
                 if not parts:
-                    return {"items": [], "next_offset": None}
-            long_parts = [term for term in parts if len(term) >= 3]
-            short_parts = [term for term in parts if len(term) < 3]
-            excerpts = "snippet(entry_fts,2,'','',' … ',18)" if long_parts else "substr(f.body,1,350)"
+                    return []
+            from_table = "entry_fts f JOIN entries e ON e.id=f.id"
+            if exclude_strict:
+                # Remove strict hits from all pages, using the same visibility filters for the
+                # count and for the candidates. The public offset spans both result sets.
+                conditions, values = keyword_filter(keyword_terms(query), False)
+                prefix = f"WITH strict_ids AS (SELECT e.id FROM {from_table} WHERE {' AND '.join(where + conditions)})"
+                where.append("e.id NOT IN (SELECT id FROM strict_ids)")
+                skip = "max(0, ? - (SELECT count(*) FROM strict_ids))"
+                args = [*args, *values, query, *args]
+            else:
+                args.insert(0, query)
+            conditions, values = keyword_filter(parts, relaxed)
+            where.extend(conditions)
+            args.extend(values)
+            ranked = any(len(term) >= 3 for term in parts)
+            excerpts = "snippet(entry_fts,2,'','',' … ',18)" if ranked else "substr(f.body,1,350)"
             select = f"""e.*, {excerpts} AS excerpt,
                 CASE WHEN instr(lower(e.title), lower(?))>0 THEN 0 ELSE 1 END AS title_rank"""
-            from_table = "entry_fts f JOIN entries e ON e.id=f.id"
-            if long_parts:
-                where.append("entry_fts MATCH ?")
-                operator = " OR " if relaxed else " AND "
-                args.append(operator.join('"' + term.replace('"', '""') + '"' for term in long_parts))
-            for term in short_parts:
-                where.append("(instr(lower(e.title),lower(?))>0 OR instr(lower(f.body),lower(?))>0 OR instr(lower(f.tags),lower(?))>0)")
-                args.extend([term] * 3)
-            order = "title_rank, bm25(entry_fts,0,5,1,2), e.updated_at DESC" if long_parts else "title_rank, e.updated_at DESC"
-            args.insert(0, query)
+            order = "title_rank, bm25(entry_fts,0,5,1,2), e.updated_at DESC" if ranked else "title_rank, e.updated_at DESC"
         else:
             select = """e.*, CASE WHEN e.collection='threads' THEN
                 (SELECT substr(m.text,1,350) FROM messages m WHERE m.thread=e.id ORDER BY ordinal LIMIT 1)
                 ELSE substr(e.body,1,350) END AS excerpt"""
             from_table = "entries e"
             order = "e.pinned DESC, e.updated_at DESC"
-        with self.connect() as db:
-            cursor = db.execute(f"""SELECT {select}, (SELECT state FROM topic_reviews WHERE topic=e.id) AS topic_state
-                , (SELECT count(*) FROM topic_sources s WHERE s.topic=e.id) AS topic_source_count
-                FROM {from_table} WHERE {' AND '.join(where)}
-                ORDER BY {order}, e.id LIMIT ? OFFSET ?""", (*args, limit + 1, offset))
-            hits = []
-            for row in cursor:
-                item = self.unpack(row)
-                if query and item["collection"] != "threads":
-                    _, passage, _ = matching_excerpt(item["body"], parts)
-                    item["excerpt"] = passage or item["body"][:350]
-                item.pop("body")
-                item.pop("title_rank", None)
-                hits.append(item)
-        return {"items": hits[:limit], "next_offset": offset + limit if len(hits) > limit else None}
+        cursor = db.execute(f"""{prefix} SELECT {select}, (SELECT state FROM topic_reviews WHERE topic=e.id) AS topic_state
+            , (SELECT count(*) FROM topic_sources s WHERE s.topic=e.id) AS topic_source_count
+            FROM {from_table} WHERE {' AND '.join(where)}
+            ORDER BY {order}, e.id LIMIT ? OFFSET {skip}""", (*args, count, offset))
+        hits = []
+        for row in cursor:
+            item = self.unpack(row)
+            if query and item["collection"] != "threads":
+                _, passage, _ = matching_excerpt(item["body"], parts)
+                item["excerpt"] = passage or item["body"][:350]
+            if query and relaxed:
+                item["relaxed"] = True
+            item.pop("body")
+            item.pop("title_rank", None)
+            hits.append(item)
+        return hits
 
-    def keyword_evidence(self, items, query, relaxed):
-        terms = keyword_terms(query, relaxed)
+    def keyword_evidence(self, items, query, relaxed=False):
+        exact_terms = keyword_terms(query)
+        broad_terms = [term for term in keyword_terms(query, True) if len(term) >= 3]
         with self.connect() as db:
             for item in items:
                 if item["collection"] != "threads":
                     continue
+                terms = broad_terms if item.get("relaxed", relaxed) else exact_terms
                 best = 0
                 for row in db.execute("SELECT id,ordinal,text FROM messages WHERE thread=? ORDER BY ordinal", (item["id"],)):
                     score, excerpt, start = matching_excerpt(row["text"], terms)
@@ -551,7 +599,7 @@ class Store:
             db.execute("""INSERT INTO entries(id,collection,source,space,title,body,kind,tags,origin,origin_message,pinned,created_at,updated_at,project)
                 VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)""", (entry_id, collection, source, *fields, timestamp, timestamp, project))
         indexed_body = "\n".join(m["text"] for m in self.messages(db, entry_id)) if collection == "threads" else body
-        self.index(db, entry_id, title, indexed_body, labels)
+        self.index(db, entry_id, title, indexed_body, labels, replace=bool(old))
         if profile is not None:
             self.save_profile(db, entry_id, timestamp, profile)
         elif old and old["body"] == body:
@@ -569,15 +617,18 @@ class Store:
 
     def delete(self, entry_id):
         with self.connect(write=True) as db:
-            old = self.need_entry(db, entry_id)
-            if old["collection"] == "threads":
-                db.execute("INSERT OR IGNORE INTO ignored_threads VALUES (?,?)", (old["source"], old["native_id"]))
-            if old["collection"] == "topics":
-                db.execute("""INSERT OR IGNORE INTO suppressed_crystals(space,cluster)
-                    SELECT space,cluster FROM topic_reviews WHERE topic=?""", (entry_id,))
-            db.execute("UPDATE entries SET origin_message=NULL WHERE origin=?", (entry_id,))
-            db.execute("DELETE FROM entry_fts WHERE id=?", (entry_id,))
-            db.execute("DELETE FROM entries WHERE id=?", (entry_id,))
+            self.delete_entry(db, entry_id)
+
+    def delete_entry(self, db, entry_id):
+        old = self.need_entry(db, entry_id)
+        if old["collection"] == "threads":
+            db.execute("INSERT OR IGNORE INTO ignored_threads VALUES (?,?)", (old["source"], old["native_id"]))
+        if old["collection"] == "topics":
+            db.execute("""INSERT OR IGNORE INTO suppressed_crystals(space,cluster)
+                SELECT space,cluster FROM topic_reviews WHERE topic=?""", (entry_id,))
+        db.execute("UPDATE entries SET origin_message=NULL WHERE origin=?", (entry_id,))
+        db.execute("DELETE FROM entry_fts WHERE id=?", (entry_id,))
+        db.execute("DELETE FROM entries WHERE id=?", (entry_id,))
 
     def versions(self, entry_id):
         with self.connect() as db:

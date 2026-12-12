@@ -37,7 +37,7 @@ def load_token(directory, name="access-token"):
     return path.read_text().strip()
 
 
-class Handler(BaseHTTPRequestHandler):
+class JsonHandler(BaseHTTPRequestHandler):
     def log_message(self, format, *args):
         if self.server.verbose:
             # Keep search terms, path parameters and credentials out of logs.
@@ -61,6 +61,8 @@ class Handler(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError):
             pass
 
+
+class Handler(JsonHandler):
     def browser_allowed(self):
         host = self.headers.get("Host", "")
         # Also allow loopback port-forwarding in which the client-facing and server ports differ.

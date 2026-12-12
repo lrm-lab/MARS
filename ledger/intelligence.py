@@ -358,8 +358,11 @@ class Intelligence:
             return {**result, **({"semantic_unavailable": True} if semantic_unavailable else {})}
         matches = self.keyword_search(space, collection, query, source, 200, 0, evidence=False)
         combined = {}
-        keyword_weight = .65 if matches["relaxed"] else 1.3
-        for group, weight in (([item for _, item in ranked[:200]], 1), (matches["items"], keyword_weight), (graph, .75)):
+        # Preserve the established fusion order. Partial matches only fill gaps after fusion
+        # unless no strict keywords matched, in which case they retain their fallback weight.
+        strict = [item for item in matches["items"] if not item.get("relaxed")]
+        keywords = strict or matches["items"]
+        for group, weight in (([item for _, item in ranked[:200]], 1), (keywords, 1.3 if strict else .65), (graph, .75)):
             for placement, item in enumerate(group, 1):
                 rank, prior = combined.get(item["id"], (0, item))
                 if "graph_match" in item:
@@ -369,12 +372,29 @@ class Intelligence:
             boost = .004 if item.get("topic_state") == "confirmed" else 0
             combined[identifier] = (rank + self.conflict_rank(identifier, conflicts, query) + boost, item)
         items = [item for _, item in sorted(combined.values(), key=lambda pair: -pair[0])]
+        items.extend(item for item in matches["items"] if item["id"] not in combined)
         selected = items[offset:offset + limit]
-        exact_ids = {item["id"] for item in matches["items"]}
-        self.store.keyword_evidence([item for item in selected if item["id"] in exact_ids
-                                     and (not matches["relaxed"] or not item.get("message_id"))], query, matches["relaxed"])
+        keyword_ids = {item["id"] for item in keywords}
+        has_more = len(items) > offset + limit
+        if not has_more and matches["next_offset"] is not None:
+            # Keep the first fusion window fixed. Seek directly into the remaining
+            # keyword stream, excluding graph/semantic hits promoted from deeper pages.
+            room = limit - len(selected)
+            tail = self.store.search(space, collection, query, source, max(1, room),
+                                     max(0, offset - len(items)), fill=True,
+                                     exclude_ids=[item["id"] for item in items])
+            selected.extend(tail["items"][:room])
+            keyword_ids.update(item["id"] for item in tail["items"] if not item.get("relaxed"))
+            has_more = len(tail["items"]) > room or tail["next_offset"] is not None
+        if not strict:
+            for item in selected:
+                if item["id"] in keyword_ids:
+                    item["relaxed"] = True
+        self.store.keyword_evidence([item for item in selected if item["id"] in keyword_ids and strict
+                                     or item.get("relaxed") and not item.get("message_id")], query)
         self.attach_knowledge(selected, conflicts, evolution)
-        return {"items": selected, "next_offset": offset + limit if len(items) > offset + limit else None,
+        return {"items": selected, "next_offset": offset + limit if has_more else None,
+                "relaxed": any(item.get("relaxed") for item in selected),
                 **({"semantic_unavailable": True} if semantic_unavailable else {})}
 
     @staticmethod
@@ -558,14 +578,10 @@ class Intelligence:
         return ranked
 
     def keyword_search(self, space, collection, query, source, limit, offset, evidence=True):
-        result = self.store.search(space, collection, query, source, limit, offset)
-        relaxed = False
-        if query and not result["items"] and (not int(offset) or not self.store.search(space, collection, query, source, 1)["items"]):
-            result = self.store.search(space, collection, query, source, limit, offset, relaxed=True)
-            relaxed = True
+        result = self.store.search(space, collection, query, source, limit, offset, fill=True)
         if query and evidence:
-            self.store.keyword_evidence(result["items"], query, relaxed)
-        return {**result, "relaxed": relaxed}
+            self.store.keyword_evidence(result["items"], query)
+        return {**result, "relaxed": any(item.get("relaxed") for item in result["items"])}
 
     def ask(self, space, question):
         question = string(question, "question", 1000, True)

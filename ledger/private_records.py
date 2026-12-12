@@ -351,7 +351,7 @@ class PrivateRecords:
             self.set_head(db, entry)
         return self.result(entry)
 
-    def import_bundle(self, bundle, *, freeze_id=None, binding=None):
+    def import_bundle(self, bundle, *, freeze_id=None, binding=None, exact=False):
         """Import exported structured records atomically and retain source-byte revisions."""
         if not isinstance(bundle, list):
             raise ValueError("Expected a list of exported memory records")
@@ -360,6 +360,10 @@ class PrivateRecords:
                 self.require_writes(db)
             else:
                 self.require_freeze(db, freeze_id)
+            if exact and freeze_id is None and db.execute("SELECT 1 FROM private_heads LIMIT 1").fetchone():
+                # A retry can reuse an identical copy, never merge into an unfrozen live Space.
+                self.verify_manifest(db, transfer_manifest(bundle, binding), binding)
+                return {"count": len(bundle)}
             seen = set()
             for item in bundle:
                 key = key_name(item["key"])
@@ -382,7 +386,7 @@ class PrivateRecords:
                         raise ValueError("Exported memory failed integrity or scope validation")
                     self.insert(db, value["document"], entry, stamp)
                 self.set_head(db, head)
-            if freeze_id is not None:
+            if exact or freeze_id is not None:
                 self.verify_manifest(db, transfer_manifest(bundle, binding), binding)
         return {"count": len(seen)}
 

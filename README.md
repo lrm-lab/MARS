@@ -184,6 +184,22 @@ python3 -m ledger.scoped --data ./scoped-data serve
 
 回滚成功后，把 MARS 副本留在冻结状态。此后再从 CoForge 原生切回 MARS，使用最新原生导出，在 `private-import` 和 `private-activate` 上附带同一个 `--freeze-id`。导入要求原冻结副本的全部版本都包含在新快照中，并继续保留冻结。激活对账成功后才解除该次冻结。
 
+#### 同机准备 CoForge 个人记忆迁移
+
+当同一名获授权的操作员能在同一台主机上管理两个存储时，可用下列命令代替手动搬运文件。先取得所有者同意并停止目标 Agent。指定可信的、支持 `memory-transfer` 的 Computer 可执行文件绝对路径，以及包含各工作区 UUID 目录的根路径。跨主机仍使用上面的分步流程。
+
+```sh
+python3 -m ledger.scoped --data "$MARS_DATA" private-prepare \
+  --computer "$COMPUTER" --workspace-root "$WORKSPACE_ROOT" \
+  --issuer "$ISSUER" --workspace "$WORKSPACE_ID" --agent "$AGENT_ID"
+```
+
+默认只复制并校验，不修改个人或团队开关。命令按工作区和 Agent 找到或新建绑定的私有 Space，核对发行方、条目数、版本数和 SHA-256。已有非空且未冻结的目标必须与本次导出完全一致。临时快照位于 MARS 的私有数据目录，正常退出时清理。不要在共享存储上运行。
+
+明确允许该 Agent 访问 MARS 时，在同一命令后加 `--activate`。这只开启 MARS 侧个人访问。所有者仍须在 CoForge 使用返回的 `space` 完成两端校验，确认状态为 `active` 后再启动 Agent。安装 App 和准备副本均不会切换 CoForge 的记忆来源。
+
+回滚时先停机并按上文冻结。将命令中的 `private-prepare` 换成 `private-stage-restore`，加 `--freeze-id "$FREEZE_ID"`，不带 `--activate`。它校验冻结快照并返回 Computer 的 `stage`，保留冻结和当前目录。只有所有者在 CoForge 确认恢复、状态为 `native` 后才重启。下次切回同一个 MARS Space 时使用 `private-prepare` 加 `--freeze-id "$FREEZE_ID" --activate`，原有历史必须完整保留。
+
 #### 托管用户通过 CoForge 登录
 
 注册 CoForge App 时使用 `<app-origin>/coforge/login/callback` 作为回调，并授权 `openid profile identity`。有受信 HTTPS 入口时，给同一个 `serve` 命令再加 `--coforge-client-secret-file`，用该文件提供 App 的客户端密钥。对浏览器公开托管登录页 `/`、`/coforge/portal.css`、`/coforge/portal.js`、`/coforge/login`、`/coforge/login/callback`、`/coforge/session` 和 `/coforge/logout`。

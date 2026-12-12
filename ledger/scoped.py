@@ -247,8 +247,14 @@ class SpaceCatalog:
         binding = self.agent_binding(space)
         if binding["issuer"] is None:
             raise ValueError("Agent Space must be bound to a CoForge issuer")
+        expected = transfer_manifest(PrivateRecords.read_transfer(path, binding), binding)
+        return self.activate_snapshot(space, expected, freeze_id=freeze_id)
+
+    def activate_snapshot(self, space, expected, *, freeze_id=None):
+        binding = self.agent_binding(space)
+        if binding["issuer"] is None:
+            raise ValueError("Agent Space must be bound to a CoForge issuer")
         records = self.private_records(space)
-        expected = transfer_manifest(records.read_transfer(path, binding), binding)
         with records.store.connect(write=True) as snapshot:
             if freeze_id is None:
                 records.require_writes(snapshot)
@@ -594,6 +600,17 @@ def main():
         transfer.add_argument("--file", required=True, type=Path)
         if name in ("private-import", "private-activate"):
             transfer.add_argument("--freeze-id", type=lambda value: uuid_argument(value, "freeze"))
+    for name in ("private-prepare", "private-stage-restore"):
+        local = commands.add_parser(name, help="Prepare an owner-approved same-host transfer")
+        local.add_argument("--computer", type=Path, required=True)
+        local.add_argument("--workspace-root", type=Path, required=True)
+        local.add_argument("--issuer", required=True)
+        local.add_argument("--workspace", required=True)
+        local.add_argument("--agent", required=True)
+        local.add_argument("--freeze-id", required=name == "private-stage-restore")
+        if name == "private-prepare":
+            local.add_argument("--activate", action="store_true",
+                               help="Enable MARS personal access after verifying the copy")
     freeze = commands.add_parser("private-freeze")
     thaw = commands.add_parser("private-thaw")
     for command in (freeze, thaw):
@@ -656,6 +673,12 @@ def main():
                     result = catalog.activate_private(space, args.file, freeze_id=args.freeze_id)
                 else:
                     result = records.export_file(args.file, binding)
+            case "private-prepare" | "private-stage-restore":
+                from .coforge_transfer import prepare
+                binding = {"issuer": args.issuer, "workspace": args.workspace, "agent": args.agent}
+                result = prepare(catalog, binding, args.computer, args.workspace_root,
+                                 restore=args.command == "private-stage-restore", freeze_id=args.freeze_id,
+                                 activate=args.command == "private-prepare" and args.activate)
             case "private-freeze" | "private-thaw":
                 space = uuid_argument(args.space, "space")
                 catalog.agent_binding(space)

@@ -1,21 +1,27 @@
 """Verify per-Space Streamable HTTP with real MCP request and response envelopes."""
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 import json
+from pathlib import Path
 from tempfile import TemporaryDirectory
+from threading import Barrier
 import unittest
+from unittest.mock import patch
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 from uuid import uuid4
 
+from scoped_mcp_smoke import call_tools, profile
 from scoped_smoke import exchange, scoped_server, url
-from ledger.scoped import SpaceCatalog
+from ledger.scoped import SpaceCatalog, save_memory
 
 
 class ScopedHttpMcpSmoke(unittest.TestCase):
     def setUp(self):
         resources = ExitStack()
         self.addCleanup(resources.close)
-        self.catalog = SpaceCatalog(resources.enter_context(TemporaryDirectory()))
+        self.root = Path(resources.enter_context(TemporaryDirectory()))
+        self.catalog = SpaceCatalog(self.root)
         self.space = self.catalog.create_space("testing", "shared", "one")["space"]
         self.other = self.catalog.create_space("testing", "shared", "two")["space"]
         self.team = self.catalog.create_space("testing", "team", "approved")["space"]
@@ -97,6 +103,31 @@ class ScopedHttpMcpSmoke(unittest.TestCase):
         first = self.tool_content(self.call(self.writer, "mars_remember", args))
         retry = self.tool_content(self.call(self.writer, "mars_remember", args))
         self.assertEqual(first["id"], retry["id"])
+
+    def test_stdio_and_remote_mcp_concurrent_saves_share_one_record(self):
+        local = self.catalog.issue(self.space, "local-client", "write")
+        config = profile(self.root, self.url, "local", {"project": (local, True)})
+        args = {"title": "Indigo 交接", "body": "确认新一批样品将在 09:45 检查。"}
+        write_barrier = Barrier(2, timeout=4)
+
+        def save_together(store, data):
+            write_barrier.wait()
+            return save_memory(store, data)
+
+        with (patch("ledger.scoped.save_memory", side_effect=save_together),
+              ThreadPoolExecutor(max_workers=2) as pool):
+            local_call = pool.submit(call_tools, config, [("mars_remember", {"space": "project", **args})])
+            remote_call = pool.submit(self.call, self.writer, "mars_remember", args)
+            _, (local_save,) = local_call.result()
+            remote_save = self.tool_content(remote_call.result())
+        self.assertEqual(local_save["id"], remote_save["id"])
+
+        self.catalog.revoke(self.writer["credential"])
+        self.assertEqual(self.request(self.space, self.writer, "tools/list")[0], 401)
+        matches = self.tool_content(self.call(self.reader, "mars_search", {"q": "Indigo"}))["items"]
+        self.assertEqual([item["id"] for item in matches], [remote_save["id"]])
+        _, (entry,) = call_tools(config, [("mars_read", {"space": "project", "id": remote_save["id"]})])
+        self.assertEqual(entry["body"], args["body"])
 
     def test_team_tools_are_read_only_and_transport_validates_the_browser_origin(self):
         status, reply = self.request(self.team, self.team_reader, "tools/list")

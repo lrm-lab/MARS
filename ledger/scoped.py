@@ -29,21 +29,24 @@ from .coforge_login import BrowserLogin, CALLBACK, LOGIN, LOGOUT, SESSION, Login
 from .mcp_rpc import SUPPORTED_VERSIONS
 from .protocol import ROOT
 from .scoped_mcp import mcp_reply
+from .publications import SCHEMA as PUBLICATION_SCHEMA, PreviewChanged, publish
 from .server import JsonHandler
 from .private_records import PrivateRecords, PrivateWriteFrozen, RevisionConflict, transfer_manifest
 from .store import Store, string
+from .task_recall import inventory, task_recall
 from .team_mirror import MirrorConflict, SCHEMA as MIRROR_SCHEMA, apply_event, provenance, status
 
 
 MAX_BODY = 1024 * 1024
 TOKEN = re.compile(r"Bearer (mars_[a-zA-Z0-9_-]{43})")
+TASK_RECALL_ROUTE = re.compile(r"/v1/spaces/([a-f0-9-]{36})/task-recall")
 ENTRY_ROUTE = re.compile(r"/v1/spaces/([a-f0-9-]{36})/entries(?:/([a-f0-9-]{36}))?")
 MIRROR_ROUTE = re.compile(r"/v1/spaces/([a-f0-9-]{36})/mirrors/([a-f0-9-]{36})")
 PRIVATE_ROUTE = re.compile(r"/v1/spaces/([a-f0-9-]{36})/private-memory")
 PRIVATE_MANIFEST_ROUTE = re.compile(r"/v1/spaces/([a-f0-9-]{36})/private-memory/manifest")
 MCP_ROUTE = re.compile(r"/v1/spaces/([a-f0-9-]{36})/mcp")
 BROWSER_SPACES_ROUTE = re.compile(PERSONAL_SPACES
-                                  + r"(?:/([a-f0-9-]{36})/(clients|entries|members)(?:/([a-f0-9-]{36}))?)?")
+                                  + r"(?:/([a-f0-9-]{36})/(clients|entries|members|publications)(?:/([a-f0-9-]{36}))?)?")
 ENTRY_FIELDS = {"title", "body", "kind", "tags", "pinned"}
 SPACE_ROLES = {
     "user": {"read", "write"},
@@ -104,6 +107,7 @@ class SpaceCatalog:
     def __init__(self, directory, *, coforge=None):
         self.root = Path(directory) / "scoped"
         self.coforge = coforge
+        self.preview_key = secrets.token_bytes(32)
         self.root.mkdir(parents=True, exist_ok=True, mode=0o700)
         self.path = self.root / "catalog.sqlite3"
         self.path.touch(mode=0o600, exist_ok=True)
@@ -166,6 +170,8 @@ class SpaceCatalog:
             scope = db.execute("SELECT kind, owner FROM spaces WHERE id=?", (space,)).fetchone()
             if scope is None:
                 raise ValueError("Unknown Space")
+            if db.execute("SELECT 1 FROM browser_personal_spaces WHERE space=?", (space,)).fetchone():
+                raise ValueError("Use the signed-in portal for hosted credentials")
             if role not in SPACE_ROLES[scope["kind"]]:
                 raise ValueError("Role is unavailable for this Space kind")
             if scope["kind"] in {"user", "agent"} and scope["owner"] != subject:
@@ -207,7 +213,9 @@ class SpaceCatalog:
             raise RequestError(403, "Space permission denied")
         with closing(self.connect()) as db:
             grant = db.execute("""SELECT c.space, c.role, s.kind FROM credentials c
-                JOIN spaces s ON s.id=c.space WHERE c.token_digest=?""",
+                JOIN spaces s ON s.id=c.space WHERE c.token_digest=?
+                AND (NOT EXISTS (SELECT 1 FROM browser_personal_spaces WHERE space=c.space)
+                  OR EXISTS (SELECT 1 FROM browser_personal_clients WHERE credential=c.id))""",
                                (digest(bearer[1]),)).fetchone()
         if grant is None:
             raise RequestError(401, "Invalid Space credential")
@@ -223,6 +231,7 @@ class SpaceCatalog:
         store = Store(path)
         with store.connect() as db:
             db.executescript(MIRROR_SCHEMA)
+            db.executescript(PUBLICATION_SCHEMA)
         return store
 
     @lru_cache(maxsize=128)
@@ -288,7 +297,7 @@ class ScopedHandler(JsonHandler):
             self.respond()
         except LoginDenied as error:
             self.result(401, {"error": str(error)})
-        except (MirrorConflict, RevisionConflict, RequestIdConflict) as error:
+        except (PreviewChanged, MirrorConflict, RevisionConflict, RequestIdConflict) as error:
             self.result(409, {"error": str(error)})
         except PrivateWriteFrozen as error:
             self.result(503, {"error": str(error)})
@@ -322,6 +331,20 @@ class ScopedHandler(JsonHandler):
         app = getattr(self.server, "app_manifest", None)
         if app and path == MANIFEST_PATH and self.command == "GET":
             self.result(200, app)
+            return
+        if path == "/v1/agent-shared-spaces" and self.command == "GET" and not url.query:
+            try:
+                self.result(200, inventory(catalog, authorization))
+            except InvalidAgentToken:
+                raise RequestError(403, "Inventory denied") from None
+            return
+        recall = TASK_RECALL_ROUTE.fullmatch(path)
+        if recall and self.command == "POST" and not url.query:
+            try:
+                result = task_recall(catalog, authorization, recall[1], self.read_memory())
+            except InvalidAgentToken:
+                raise RequestError(403, "Task recall denied") from None
+            self.result(200, result)
             return
         connector = MCP_ROUTE.fullmatch(path)
         if connector:
@@ -496,6 +519,9 @@ class ScopedHandler(JsonHandler):
         expected = self.headers.get("X-MARS-Workspace")
         if expected is not None and expected != profile["workspace_id"]:
             raise RequestError(412, "The active CoForge workspace has changed")
+        member = self.headers.get("X-MARS-Member")
+        if member is not None and member != profile["sub"]:
+            raise RequestError(412, "The active CoForge member has changed")
         viewer = BrowserSpaces(catalog, login.verifier.issuer, profile)
         if resource == "entries" and self.command == "GET":
             with closing(catalog.connect()) as db:
@@ -507,6 +533,8 @@ class ScopedHandler(JsonHandler):
             data = {"items": viewer.list()}
         elif space is None and self.command == "POST":
             data = viewer.create(self.read_memory())
+        elif resource == "publications" and child and self.command == "POST":
+            data = publish(viewer, space, child, self.read_memory())
         elif resource == "clients" and child is None and self.command == "GET":
             data = {"items": viewer.clients(space)}
         elif resource == "clients" and child is None and self.command == "POST":

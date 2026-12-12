@@ -10,6 +10,13 @@ const memberControls = id("member-controls");
 const memberStatus = id("member-status");
 const shareForm = id("share-space");
 const retryMembers = id("retry-members");
+const invitation = id("invitation");
+const inviteGroup = id("invite-group");
+const inviteGrant = id("invite-grant");
+const dialog = id("publication");
+const publishForm = id("publish-form");
+const publishControls = id("publish-controls");
+const publishStatus = id("publish-status");
 const clientStatus = id("client-status");
 const retryClients = id("retry-clients");
 const memories = id("memories");
@@ -19,6 +26,10 @@ const personalRoute = "/coforge/personal-spaces";
 const kindLabels = { user: "个人空间", shared: "协作小组" };
 const roleLabels = { read: "只读", write: "读写" };
 const workspaceHintKey = "mars-workspace-launch";
+const memberHintKey = "mars-member-launch:";
+const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
+let invite = null;
+let publication = null;
 const expectedWorkspace = readWorkspaceHint();
 let scopeVersion = 0;
 let searchVersion = 0;
@@ -30,15 +41,38 @@ let currentWorkspace = "";
 let availableSpaces = new Map();
 let memberRoles = new Map();
 
+// The fragment can suggest a recipient, never a grant or a destination.
 function readWorkspaceHint() {
-  const incoming = new URLSearchParams(window.location.hash.slice(1)).get("workspace");
-  if (incoming && !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(incoming)) return null;
+  const params = new URLSearchParams(window.location.hash.slice(1));
+  const incoming = params.get("workspace")?.toLowerCase();
+  if (incoming && !uuid.test(incoming)) return null;
+  let workspace = incoming;
+  let hint = params;
   try {
-    if (incoming) sessionStorage.setItem(workspaceHintKey, incoming.toLowerCase());
-    return sessionStorage.getItem(workspaceHintKey);
+    if (incoming) {
+      sessionStorage.setItem(workspaceHintKey, incoming);
+      sessionStorage.removeItem(memberHintKey + incoming);
+    } else {
+      workspace = sessionStorage.getItem(workspaceHintKey);
+      hint = new URLSearchParams(sessionStorage.getItem(memberHintKey + workspace) || "");
+    }
   } catch {
-    return incoming?.toLowerCase() ?? null;
+    // A login redirect may lose the hint when storage is unavailable.
   }
+  if (!workspace || !uuid.test(workspace)) return null;
+  const member = hint.get("member")?.toLowerCase();
+  const kind = hint.get("kind");
+  const role = hint.get("role");
+  if (member && uuid.test(member) && ["agent", "user"].includes(kind) && ["read", "write"].includes(role)) {
+    invite = { member, kind, role, name: Array.from(hint.get("name") || "").slice(0, 100).join("") };
+    try {
+      sessionStorage.setItem(memberHintKey + workspace, new URLSearchParams(invite).toString());
+      history.replaceState(null, "", location.pathname + location.search);
+    } catch {
+      // The selection remains usable on this page only.
+    }
+  }
+  return workspace;
 }
 
 function hideToken() {
@@ -48,6 +82,12 @@ function hideToken() {
 
 function signedOut(message) {
   scopeVersion++;
+  closePublication();
+  if (currentMember) dismissInvite();
+  shareForm.reset();
+  memberStatus.textContent = "";
+  memoryStatus.textContent = "";
+  clientStatus.textContent = "";
   hideToken();
   closeSpaceForm();
   id("personal-spaces").hidden = true;
@@ -70,19 +110,20 @@ function signedOut(message) {
   id("status").textContent = message;
 }
 
-function showWorkspaceMismatch(workspace) {
+function showWorkspaceMismatch(workspace, stale = false) {
   try {
     sessionStorage.setItem(workspaceHintKey, workspace);
   } catch {
     // The authenticated session remains authoritative when storage is unavailable.
   }
-  signedOut("MARS 当前登录在另一个工作区。请退出后用 CoForge 重新登录，选择你打开的工作区。");
+  signedOut(stale ? "账号或工作区已切换，请刷新并重新核对。" : "MARS 当前登录在另一个工作区。请退出后用 CoForge 重新登录，选择你打开的工作区。");
   id("login").hidden = true;
   id("logout").hidden = false;
 }
 
 async function request(path, method = "GET", body) {
   const headers = currentWorkspace ? { "X-MARS-Workspace": currentWorkspace } : {};
+  if (currentMember) headers["X-MARS-Member"] = currentMember;
   if (body) headers["Content-Type"] = "application/json";
   const response = await fetch(path, {
     method,
@@ -91,9 +132,9 @@ async function request(path, method = "GET", body) {
     headers,
     ...(body ? { body: JSON.stringify(body) } : {}),
   });
-  if (response.status === 412 && currentWorkspace) showWorkspaceMismatch(currentWorkspace);
+  if (response.status === 412 && currentWorkspace) showWorkspaceMismatch(currentWorkspace, true);
   if (response.status === 401 && !id("personal-spaces").hidden) signedOut("请重新登录 CoForge。");
-  if (!response.ok) throw new Error("Request failed");
+  if (!response.ok) throw Object.assign(new Error("Request failed"), { status: response.status });
   return response.json();
 }
 
@@ -143,6 +184,7 @@ async function showSpaces() {
     if (version !== scopeVersion) return;
     availableSpaces = new Map(items.map((item) => [item.space, item]));
     renderSpacePicker();
+    renderInvite();
     newSpace.disabled = false;
     selectSpace();
   } catch {
@@ -154,6 +196,9 @@ async function showSpaces() {
 
 function selectSpace() {
   const version = ++scopeVersion;
+  closePublication();
+  inviteGroup.value = "";
+  updateInvite();
   const space = spaces.value;
   const profile = availableSpaces.get(space);
   query = "";
@@ -165,6 +210,7 @@ function selectSpace() {
   id("create-client").reset();
   id("create-client").querySelector("button").disabled = false;
   shareForm.reset();
+  showMemberHelp();
   id("space-panel").hidden = !profile;
   id("endpoint").textContent = window.location.origin;
   id("space-id").textContent = space;
@@ -188,9 +234,96 @@ function selectSpace() {
   void showMemories(space, version);
 }
 
+function groupOptions(filter) {
+  const groups = [...availableSpaces.values()].filter((item) => item.kind === "shared" && filter(item));
+  groups.sort((a, b) => a.name.localeCompare(b.name, "zh-CN"));
+  const names = new Set();
+  const duplicate = new Set();
+  for (const { name } of groups) {
+    if (names.has(name)) duplicate.add(name);
+    names.add(name);
+  }
+  return groups.map(({ name, space }) => new Option(duplicate.has(name) ? name + " · " + space : name, space));
+}
+
+function memberKey({ kind = "user", member }) {
+  return kind + ":" + member;
+}
+
+function identity({ member, name, kind = "user" }) {
+  const label = element("span", "");
+  label.className = "member-identity";
+  const heading = element("span", kind === "agent" ? "Agent" : "用户");
+  if (name) heading.append(" · ", element("bdi", name));
+  const identifier = element("bdi", member);
+  identifier.className = "caption";
+  label.append(heading, identifier);
+  return label;
+}
+
+function renderInvite() {
+  if (!invite) return;
+  const groups = groupOptions((item) => item.owner);
+  inviteGroup.replaceChildren(new Option("请选择协作小组", ""), ...groups);
+  inviteGroup.disabled = !groups.length;
+  id("invite-empty").hidden = !!groups.length;
+  id("invite-identity").replaceChildren(identity(invite));
+  id("invite-role").value = invite.role;
+  invitation.hidden = false;
+}
+
+function dismissInvite() {
+  invite = null;
+  invitation.hidden = true;
+  inviteGroup.replaceChildren();
+  id("invite-identity").replaceChildren();
+  id("invite-status").textContent = "";
+}
+
+function updateInvite() {
+  if (!invite) return;
+  const selected = inviteGroup.value && inviteGroup.value === spaces.value && !sharing.hidden;
+  const existing = memberRoles.has(memberKey(invite));
+  const self = invite.kind === "user" && invite.member === currentMember;
+  inviteGrant.disabled = !selected || memberControls.disabled || existing || self;
+  id("invite-status").textContent = self ? "你已是小组所有者，无需授权。"
+    : !selected ? "" : memberControls.disabled ? memberStatus.textContent
+    : existing ? "已有授权，请在下方成员列表中核对或修改权限。" : "";
+}
+
+inviteGroup.addEventListener("change", () => {
+  const selected = inviteGroup.value;
+  if (selected && selected !== spaces.value) {
+    spaces.value = selected;
+    selectSpace();
+    inviteGroup.value = selected;
+  }
+  updateInvite();
+});
+id("invite-dismiss").addEventListener("click", dismissInvite);
+inviteGrant.addEventListener("click", () => {
+  updateInvite();
+  if (!invite || inviteGrant.disabled) return;
+  void saveMember(invite, id("invite-role").value, "已添加小组成员。", "invite");
+});
+
+function showMemberHelp() {
+  const agent = shareForm.elements.kind.value === "agent";
+  id("member-label").textContent = agent ? "CoForge Agent ID" : "成员的 CoForge 用户 ID";
+  id("member-help").textContent = agent ? "请核对同一工作区内的 Agent ID，授权后它可读取小组的全部记忆。"
+    : "请向同一工作区的成员索取他们在 MARS「账号信息」中看到的用户 ID。";
+}
+
+shareForm.elements.kind.addEventListener("change", () => {
+  shareForm.elements.member.value = "";
+  showMemberHelp();
+});
+
 function renderMembers(focusMember) {
   let focusTarget;
-  const items = [...memberRoles].sort(([first], [second]) => first.localeCompare(second)).map(([member, role]) => {
+  const items = [...memberRoles].sort(([first], [second]) => first.localeCompare(second)).map(([key, entry]) => {
+    const { role } = entry;
+    const member = (entry.kind === "agent" ? "Agent " : "") + entry.member;
     const item = element("li", "");
     const form = element("form", "");
     form.className = "actions member-actions";
@@ -206,16 +339,16 @@ function renderMembers(focusMember) {
     permission.addEventListener("change", () => { save.disabled = permission.value === role; });
     form.addEventListener("submit", (event) => {
       event.preventDefault();
-      if (permission.value !== role) void saveMember(member, permission.value, "已更新成员权限。", false);
+      if (permission.value !== role) void saveMember(entry, permission.value, "已更新成员权限。");
     });
     const revoke = element("button", "移除");
     revoke.type = "button";
     revoke.className = "button secondary";
     revoke.setAttribute("aria-label", `移除 ${member} 的空间授权`);
-    revoke.addEventListener("click", () => void saveMember(member, null, "已移除该成员的空间授权。", false));
-    if (member === focusMember) focusTarget = permission;
+    revoke.addEventListener("click", () => void saveMember(entry, null, "已移除该成员的空间授权。"));
+    if (key === focusMember) focusTarget = permission;
     form.append(permission, save, revoke);
-    item.append(element("span", member), form);
+    item.append(identity(entry), form);
     return item;
   });
   if (!items.length) items.push(element("li", "还没有添加其他成员。"));
@@ -227,10 +360,11 @@ async function showMembers(space, version) {
   memberControls.disabled = true;
   retryMembers.hidden = true;
   memberStatus.textContent = "正在加载小组成员…";
+  updateInvite();
   try {
     const { items } = await request(spaceRoute(space) + "/members");
     if (version !== scopeVersion) return;
-    memberRoles = new Map(items.map(({ member, role }) => [member, role]));
+    memberRoles = new Map(items.map((entry) => [memberKey(entry), entry]));
     renderMembers();
     memberControls.disabled = false;
     memberStatus.textContent = "";
@@ -238,30 +372,42 @@ async function showMembers(space, version) {
     if (version !== scopeVersion) return;
     memberStatus.textContent = "暂时无法加载小组成员。";
     retryMembers.hidden = false;
+  } finally {
+    if (version === scopeVersion) updateInvite();
   }
 }
 
-async function saveMember(member, role, success, add) {
+async function saveMember(entry, role, success, action) {
   if (memberControls.disabled || sharing.hidden) return;
   const space = spaces.value;
   const version = scopeVersion;
   let focusTarget;
   memberControls.disabled = true;
   memberStatus.textContent = "正在保存小组授权…";
+  updateInvite();
   try {
-    const grant = await request(spaceRoute(space) + "/members", "POST", { member, role });
+    const data = { member: entry.member, role };
+    if (entry.kind === "agent") data.kind = "agent";
+    const grant = await request(spaceRoute(space) + "/members", "POST", data);
     if (version !== scopeVersion) return;
-    if (grant.role === null) memberRoles.delete(grant.member);
-    else memberRoles.set(grant.member, grant.role);
-    const permission = renderMembers(grant.member);
-    if (add) shareForm.reset();
-    focusTarget = add || !permission ? shareForm.elements.member : permission;
+    const key = memberKey(grant);
+    if (grant.role === null) memberRoles.delete(key);
+    else memberRoles.set(key, { ...memberRoles.get(key), ...grant });
+    const permission = renderMembers(key);
+    if (action === "invite") dismissInvite();
+    if (action === "add") {
+      shareForm.reset();
+      showMemberHelp();
+    }
+    focusTarget = action === "add" || !permission ? shareForm.elements.member : permission;
     memberStatus.textContent = success;
   } catch {
     if (version === scopeVersion) memberStatus.textContent = "未能保存小组授权，请重试。";
   } finally {
     if (version === scopeVersion) {
       memberControls.disabled = false;
+      updateInvite();
+      if (action === "invite" && invite) id("invite-status").textContent = memberStatus.textContent;
       if (document.activeElement === document.body) focusTarget?.focus();
     }
   }
@@ -304,6 +450,111 @@ async function showClients(space, version) {
   }
 }
 
+function closePublication() {
+  publication = null;
+  if (dialog.open) dialog.close();
+  publishForm.reset();
+  publishForm.elements.group.replaceChildren();
+  for (const name of ["preview-group", "preview-title", "preview-body", "preview-members", "publish-status"]) {
+    id(name).replaceChildren();
+  }
+}
+
+function editPublication(message = "") {
+  publication.confirmation = null;
+  id("publication-heading").textContent = "向小组发布结论";
+  id("publish-editor").hidden = false;
+  id("publish-preview").hidden = true;
+  id("publish-edit").hidden = true;
+  id("publish-submit").textContent = "预览发布";
+  publishStatus.textContent = message;
+}
+
+function openPublication(source, entry) {
+  const groups = groupOptions((item) => item.role === "write");
+  if (!groups.length) {
+    memoryStatus.textContent = "还没有可写入的协作小组，请先新建小组或向小组所有者申请读写权限。";
+    memoryStatus.tabIndex = -1;
+    memoryStatus.focus();
+    return;
+  }
+  publication = { path: spaceRoute(source) + "/publications/" + encodeURIComponent(entry) };
+  publishForm.elements.group.replaceChildren(new Option("请选择协作小组", ""), ...groups);
+  publishForm.elements.headline.value = "";
+  publishForm.elements.conclusion.value = "";
+  publishControls.disabled = false;
+  editPublication();
+  dialog.showModal();
+}
+
+function previewPublication(draft, data) {
+  if (!data.confirmation || !data.group || !data.title || !data.body ||
+      !Number.isInteger(data.revision) || !data.recipients?.length) throw new Error("Incomplete preview");
+  const members = data.recipients.map((entry) => {
+    const row = element("li", "");
+    row.append(identity(entry), element("span", roleLabels[entry.role]));
+    return row;
+  });
+  id("preview-members").replaceChildren(...members);
+  id("preview-group").textContent = "协作小组 · " + data.group + (data.revision ? " · 将更新第 " + data.revision + " 版" : "");
+  id("preview-title").textContent = data.title;
+  id("preview-body").textContent = data.body;
+  id("publication-heading").textContent = "核对结论和可见范围";
+  id("publish-editor").hidden = true;
+  id("publish-preview").hidden = false;
+  id("publish-edit").hidden = false;
+  id("publish-submit").textContent = data.revision ? "确认更新" : "确认发布";
+  publishStatus.textContent = "";
+  publication.group = data.group;
+  publication.confirmation = { ...draft, confirmation: data.confirmation };
+  id("publication-heading").focus();
+}
+
+id("publish-cancel").addEventListener("click", closePublication);
+dialog.addEventListener("cancel", (event) => {
+  event.preventDefault();
+  if (!publishControls.disabled) closePublication();
+});
+id("publish-edit").addEventListener("click", () => {
+  editPublication();
+  publishForm.elements.conclusion.focus();
+});
+publishForm.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  if (!publication || publishControls.disabled) return;
+  const active = publication;
+  const { group, headline, conclusion } = publishForm.elements;
+  const draft = active.confirmation || { target: group.value, title: headline.value.trim(), body: conclusion.value.trim() };
+  if (!draft.title || !draft.body || draft.title.length > 200) {
+    publishStatus.textContent = "请填写 200 字以内的标题和共享结论。";
+    return;
+  }
+  publishControls.disabled = true;
+  publishStatus.textContent = active.confirmation ? "正在发布…" : "正在核对可见范围…";
+  try {
+    const data = await request(active.path, "POST", draft);
+    if (publication !== active) return;
+    if (!active.confirmation) {
+      previewPublication(draft, data);
+      return;
+    }
+    if (!data.published) throw new Error("Publication not confirmed");
+    memoryStatus.textContent = "已发布到「" + active.group + "」，第 " + data.revision + " 版。";
+    closePublication();
+  } catch (error) {
+    if (publication !== active) return;
+    editPublication(error.status === 409 ? "小组成员或记忆版本已变化，请重新预览后确认。"
+      : error.status === 403 ? "没有发布权限，请核对目标小组。"
+      : active.confirmation ? "未能确认发布结果，请重新预览并核对版本。"
+      : "暂时无法预览，请检查内容后重试。");
+  } finally {
+    if (publication === active) {
+      publishControls.disabled = false;
+      if (!active.confirmation) id("publish-submit").focus();
+    }
+  }
+});
+
 async function showMemories(space, version, offset = 0) {
   if (!offset) searchVersion++;
   const requestVersion = searchVersion;
@@ -319,11 +570,20 @@ async function showMemories(space, version, offset = 0) {
     const { items, next_offset } = await request(route + "?" + params);
     if (version !== scopeVersion || requestVersion !== searchVersion) return;
     nextOffset = next_offset;
+    const profile = availableSpaces.get(space);
     for (const { id: entry, title, excerpt } of items) {
       const item = element("li", "");
       const details = element("details", "");
       const body = element("p", excerpt);
       details.append(element("summary", title), body);
+      if (profile?.kind === "user" && profile.owner) {
+        const publish = element("button", "向小组发布结论");
+        publish.type = "button";
+        publish.className = "button secondary";
+        publish.setAttribute("aria-haspopup", "dialog");
+        publish.addEventListener("click", () => openPublication(space, entry));
+        details.append(publish);
+      }
       details.addEventListener("toggle", async () => {
         if (!details.open || details.dataset.loaded) return;
         try {
@@ -393,6 +653,7 @@ spaceForm.addEventListener("submit", async (event) => {
   closeSpaceForm();
   availableSpaces.set(created.space, { ...created, owner: true, role: "write" });
   renderSpacePicker(created.space);
+  renderInvite();
   selectSpace();
   createStatus.textContent = existing ? `已选择「${created.name}」。` : `「${created.name}」已可使用。`;
   spaces.focus();
@@ -401,15 +662,16 @@ spaceForm.addEventListener("submit", async (event) => {
 shareForm.addEventListener("submit", (event) => {
   event.preventDefault();
   const member = shareForm.elements.member.value.trim();
-  if (!member || member === currentMember) {
+  const kind = shareForm.elements.kind.value;
+  if (!member || (kind === "user" && member === currentMember)) {
     memberStatus.textContent = "请输入另一位工作区成员的 CoForge 用户 ID。";
     return;
   }
-  if (memberRoles.has(member)) {
+  if (memberRoles.has(memberKey({ kind, member }))) {
     memberStatus.textContent = "该成员已有授权，可在成员列表中修改权限。";
     return;
   }
-  void saveMember(member, shareForm.elements.role.value, "已添加小组成员。", true);
+  void saveMember({ kind, member }, shareForm.elements.role.value, "已添加小组成员。", "add");
 });
 
 function submit(formId, messageTarget, failure, action) {
@@ -485,6 +747,7 @@ async function showSession() {
     }
     try {
       sessionStorage.removeItem(workspaceHintKey);
+      sessionStorage.removeItem(memberHintKey + user.workspace_id);
     } catch {
       // The workspace hint is only used to steer navigation; CoForge verifies the session.
     }

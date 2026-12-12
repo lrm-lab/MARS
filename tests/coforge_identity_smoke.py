@@ -6,12 +6,15 @@ from time import time
 from types import SimpleNamespace
 from uuid import uuid4
 import unittest
+import json
+from hashlib import sha256
 
 from scoped_smoke import exchange, scoped_server, url
 
 import jwt
 from cryptography.hazmat.primitives.asymmetric import ec
 
+from ledger.browser_spaces import BrowserSpaces
 from ledger.coforge_app import APP_PREFIX, MANIFEST_PATH, manifest
 from ledger.coforge_identity import CoForgeVerifier, set_modes, set_team_access
 from ledger.private_records import RevisionConflict
@@ -60,6 +63,58 @@ class IdentitySmoke(unittest.TestCase):
     def grant(self, seconds):
         with closing(self.catalog.connect()) as db, db:
             return set_team_access(db, ISSUER, WORK, "agent-a", self.team, seconds)
+
+    def test_task_recall_is_scoped_to_signed_audience_and_current_grants(self):
+        owner = BrowserSpaces(self.catalog, ISSUER, {"workspace_id": WORK, "sub": "owner"})
+        group = owner.create({"name": "Project", "kind": "shared"})["space"]
+        personal = owner.create({"name": "Private"})["space"]
+        self.catalog.store(group).save({"title": "Release", "body": "Monday"})
+        self.catalog.store(personal).save({"title": "Release", "body": "Personal budget"})
+        owner.grant(group, {"member": "reader", "role": "read"})
+        owner.grant(group, {"member": "agent-a", "role": "write", "kind": "agent"})
+        owner.grant(group, {"member": "agent-b", "role": "read", "kind": "agent"})
+        context = {"version": 1, "space": group, "requester": "owner", "users": ["owner", "reader"],
+                   "agents": ["agent-a", "agent-b"], "queryHash": sha256(b"Release").hexdigest()}
+
+        def token(**changes):
+            return self.bearer(claims={"mars_context": json.dumps({**context, **changes})})
+
+        def recall(auth, space=group, query="Release"):
+            return exchange(self.endpoint, f"/v1/spaces/{space}/task-recall", auth, {"query": query})
+
+        listing = "/v1/agent-shared-spaces"
+        self.assertEqual(exchange(self.endpoint, listing, self.bearer())[0], 403)
+        self.assertEqual(exchange(self.endpoint, listing, token())[0], 403)
+        inventory = token(purpose="inventory")
+        self.assertEqual(exchange(self.endpoint, listing, inventory),
+                         (200, {"items": [{"space": group, "name": "Project", "role": "write"}]}))
+        outsider = token(purpose="inventory", requester="stranger")
+        self.assertEqual(exchange(self.endpoint, listing, outsider), (200, {"items": []}))
+        self.assertEqual(recall(inventory)[0], 403)
+        signed = token()
+        status, result = recall(signed)
+        self.assertEqual(status, 200)
+        self.assertEqual(result["items"][0]["content"], "Monday")
+        self.assertNotIn("Personal budget", str(result))
+        self.assertEqual(recall(self.bearer())[0], 403)
+        self.assertEqual(recall(signed, query="budget")[0], 403)
+        self.assertEqual(recall(signed, personal)[0], 403)
+        self.assertEqual(recall(token(space=personal), personal)[0], 403)
+        self.configure(personal=True)
+        self.assertIn(exchange(self.endpoint, url(self.a), signed)[0], (401, 403))
+        self.assertIn(exchange(self.endpoint, url(group), signed)[0], (401, 403))
+        self.assertEqual(exchange(self.endpoint, url(group), self.bearer())[0], 403)
+        for change in ({"requester": "stranger"}, {"users": ["owner", "agent-b"]},
+                       {"agents": ["agent-b"]}, {"users": []}, {"agents": ["agent-a", "reader"]},
+                       {"users": ["owner", "outsider"]}, {"version": 2}):
+            self.assertEqual(recall(token(**change))[0], 403, change)
+        owner.grant(group, {"member": "agent-b", "role": None, "kind": "agent"})
+        self.assertEqual(recall(signed)[0], 403)
+        self.assertEqual(recall(token(agents=["agent-a"]))[0], 200)
+        owner.grant(group, {"member": "reader", "role": None})
+        self.assertEqual(recall(token(agents=["agent-a"]))[0], 403)
+        with self.assertRaises(ValueError):
+            self.catalog.issue(group, "ghost", "read")
 
     def test_signed_identity_and_independent_switches(self):
         bearer = self.bearer()

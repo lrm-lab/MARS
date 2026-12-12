@@ -11,6 +11,8 @@ from connectors_smoke import InferenceFixture, cli
 from scoped_mcp_smoke import profile
 from scoped_smoke import ROOT, exchange, scoped_server, url
 from ledger.scoped import SpaceCatalog
+from ledger.browser_spaces import BrowserSpaces
+from ledger.publications import publish
 
 
 def main():
@@ -23,6 +25,14 @@ def main():
         catalog = SpaceCatalog(root / "mars")
         project = catalog.create_space("work", "shared", "release")["space"]
         personal = catalog.create_space("work", "user", "alice")["space"]
+        def viewer(member):
+            return BrowserSpaces(catalog, "https://coforge.test/oidc", {"workspace_id": "work", "sub": member})
+        alice, bob, outsider = [viewer(member) for member in ("alice", "bob", "outsider")]
+        inbox = alice.create({"name": "Pi only"})["space"]
+        group = alice.create({"name": "Published decisions", "kind": "shared"})["space"]
+        alice.grant(group, {"member": "bob", "role": "read"})
+        pi_inbox = alice.issue(inbox, {"name": "Pi", "role": "write"})
+        codex_reader = bob.issue(group, {"name": "Codex", "role": "read"})
         pi_private = catalog.create_space("work", "agent", "alice/pi")["space"]
         codex_private = catalog.create_space("work", "agent", "alice/codex")["space"]
         pi_only = catalog.issue(pi_private, "alice/pi", "write")
@@ -90,6 +100,26 @@ default_tools_approval_mode = "approve"
                 assert "CODEX_SCOPED_VERIFIED" in cli(codex_args + ["CODEX_SCOPED_READ"], env, root)
                 assert "CODEX_SCOPED_VERIFIED" in cli(codex_args + ["CODEX_SCOPED_SAVE"], env, root)
                 assert "PI_SCOPED_VERIFIED" in cli(pi_args + ["PI_SCOPED_READ"], env, root)
+                # Move the two project aliases to a private Pi inbox and a separate Bob group.
+                profile(root, endpoint, "pi", {"project": (pi_inbox, True)})
+                profile(root, endpoint, "codex", {"project": (codex_reader, False)})
+                assert "PI_SCOPED_VERIFIED" in cli(pi_args + ["PI_SCOPED_SAVE"], env, root)
+                record = exchange(endpoint, url(inbox), pi_inbox["token"])[1]["items"][0]
+                assert exchange(endpoint, url(inbox), codex_reader["token"])[0] == 403
+                assert not exchange(endpoint, url(group), codex_reader["token"])[1]["items"]
+                assert outsider.list() == []
+                for version, date in enumerate(("Monday", "Friday"), start=1):
+                    conclusion = {"target": group, "title": "Amber deadline", "body": "Amber approved evidence: " + date}
+                    preview = publish(alice, inbox, record["id"], conclusion)
+                    saved = publish(alice, inbox, record["id"],
+                                    {**conclusion, "confirmation": preview["confirmation"]})
+                    assert saved["revision"] == version
+                    assert "CODEX_SCOPED_VERIFIED" in cli(codex_args + ["CODEX_SCOPED_READ"], env, root)
+                    items = exchange(endpoint, url(group), codex_reader["token"])[1]["items"]
+                    assert len(items) == 1 and items[0]["excerpt"] == conclusion["body"]
+                alice.grant(group, {"member": "bob", "role": None})
+                assert exchange(endpoint, url(group), codex_reader["token"])[0] == 401
+                assert bob.list() == []
         finally:
             provider.shutdown()
             worker.join()

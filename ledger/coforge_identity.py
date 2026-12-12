@@ -63,7 +63,7 @@ class CoForgeVerifier:
         self.audience = string(audience, "CoForge app client ID", 200, True)
         self.keys = keys if keys is not None else jwt.PyJWKClient(self.issuer + "/jwks", lifespan=60, timeout=4)
 
-    def verify(self, authorization):
+    def verify(self, authorization, *, task=False):
         if not authorization.startswith("Bearer ") or len(authorization) > 8192:
             raise InvalidAgentToken("Expected a CoForge Agent bearer token")
         token = authorization[7:]
@@ -91,6 +91,10 @@ class CoForgeVerifier:
             raise InvalidAgentToken("Invalid CoForge Agent identity") from None
         if workspace != claims["workspace_id"] or agent != claims["sub"]:
             raise InvalidAgentToken("Invalid CoForge Agent identity")
+        if task:
+            return self.issuer, workspace, agent, claims.get("mars_context")
+        if "mars_context" in claims:
+            raise InvalidAgentToken("Task credentials cannot access general endpoints")
         return self.issuer, workspace, agent
 
 

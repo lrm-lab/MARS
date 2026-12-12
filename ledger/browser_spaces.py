@@ -25,6 +25,12 @@ CREATE TABLE IF NOT EXISTS browser_space_members (
     role TEXT NOT NULL CHECK(role IN ('read', 'write')),
     PRIMARY KEY (space, member)
 );
+CREATE TABLE IF NOT EXISTS browser_space_agents (
+    space TEXT NOT NULL REFERENCES browser_personal_spaces(space),
+    member TEXT NOT NULL,
+    role TEXT NOT NULL CHECK(role IN ('read', 'write')),
+    PRIMARY KEY (space, member)
+);
 """
 MAX_SPACES = 50
 MAX_CLIENTS = 30
@@ -134,19 +140,31 @@ class BrowserSpaces:
     def members(self, space):
         with closing(self.catalog.connect()) as db:
             self.require_shared_owner(db, space)
-            return [dict(row) for row in db.execute("""SELECT member, role FROM browser_space_members
+            users = [dict(row) for row in db.execute("""SELECT member, role FROM browser_space_members
                 WHERE space=? ORDER BY member""", (space,))]
 
+            return users + [dict(row) for row in db.execute("""SELECT member, role, 'agent' AS kind
+                FROM browser_space_agents WHERE space=? ORDER BY member""", (space,))]
+
     def grant(self, space, data):
-        if not isinstance(data, dict) or data.keys() != {"member", "role"}:
+        if not isinstance(data, dict) or set(data) not in ({"member", "role"}, {"member", "role", "kind"}):
             raise ValueError("Expected a CoForge user ID and role")
         member = string(data["member"], "user ID", 200, True)
         role = data["role"]
-        if member == self.owner[2] or role not in ("read", "write", None):
+        kind = data.get("kind", "user")
+        if (kind not in ("user", "agent") or (kind == "user" and member == self.owner[2])
+                or role not in ("read", "write", None)):
             raise ValueError("Invalid member or role")
         with closing(self.catalog.connect()) as db, db:
             db.execute("BEGIN IMMEDIATE")
             self.require_shared_owner(db, space)
+            if kind == "agent":
+                if role:
+                    db.execute("""INSERT INTO browser_space_agents VALUES (?, ?, ?)
+                        ON CONFLICT(space, member) DO UPDATE SET role=excluded.role""", (space, member, role))
+                else:
+                    db.execute("DELETE FROM browser_space_agents WHERE space=? AND member=?", (space, member))
+                return {"member": member, "role": role, "kind": kind}
             if role:
                 db.execute("""INSERT INTO browser_space_members VALUES (?, ?, ?)
                     ON CONFLICT(space, member) DO UPDATE SET role=excluded.role""", (space, member, role))

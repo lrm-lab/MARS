@@ -49,6 +49,21 @@
         </div>
       </form>
       <p id="create-status" class="feedback" role="status"></p>
+      <section id="invitation" aria-labelledby="invite-heading" hidden>
+        <h2 id="invite-heading">核对小组授权</h2>
+        <p class="caption">名称由链接提供，仅供参考。请在 CoForge 核对身份和 ID。授权后，对方可读取所选小组的全部记忆。</p>
+        <p id="invite-identity"></p>
+        <p id="invite-empty" hidden>请先新建一个协作小组，再回来选择。</p>
+        <div class="row">
+          <label>你管理的小组<select id="invite-group"></select></label>
+          <label>授予权限<select id="invite-role"><option value="read">只读</option><option value="write">读写</option></select></label>
+        </div>
+        <div class="actions">
+          <button id="invite-grant" class="button" type="button" disabled>确认授权</button>
+          <button id="invite-dismiss" class="button secondary" type="button">取消</button>
+        </div>
+        <p id="invite-status" class="feedback" role="status"></p>
+      </section>
       <label id="space-picker" hidden>当前空间<select id="spaces"></select></label>
       <p id="space-status" class="feedback" role="status"></p>
       <button id="retry-spaces" class="button secondary" type="button" hidden>重试加载空间</button>
@@ -57,8 +72,11 @@
           <h2 id="sharing-heading">小组成员</h2>
           <fieldset id="member-controls" aria-labelledby="sharing-heading">
             <form id="share-space" class="row">
+              <label>成员类型
+                <select name="kind"><option value="user">用户</option><option value="agent">Agent</option></select>
+              </label>
               <div class="member-field">
-                <label for="member-input">成员的 CoForge 用户 ID</label>
+                <label for="member-input" id="member-label">成员的 CoForge 用户 ID</label>
                 <input id="member-input" name="member" maxlength="200" aria-describedby="member-help" required>
               </div>
               <label>空间权限
@@ -104,5 +122,34 @@
       </div>
     </section>
   </main>
+  <dialog id="publication" aria-labelledby="publication-heading">
+    <h2 id="publication-heading" tabindex="-1">向小组发布结论</h2>
+    <form id="publish-form" autocomplete="off">
+      <fieldset id="publish-controls">
+        <div id="publish-editor">
+          <p class="caption">只分享下方的标题和结论。请删去个人信息、密钥及其他不应公开的内容。</p>
+          <label>发布到<select name="group" required autofocus></select></label>
+          <label>共享标题<input name="headline" maxlength="200" required></label>
+          <label>共享结论<textarea name="conclusion" maxlength="4000" rows="5" required placeholder="用自己的话写下小组需要知道的结论"></textarea></label>
+        </div>
+        <div id="publish-preview" hidden>
+          <p id="preview-group"></p>
+          <div class="publication-copy">
+            <p id="preview-title"></p>
+            <p id="preview-body"></p>
+          </div>
+          <h3>当前可见成员</h3>
+          <ul id="preview-members" class="list controls"></ul>
+          <p class="caption">今后加入小组的成员也能读取这条结论。</p>
+        </div>
+        <div class="actions">
+          <button id="publish-submit" class="button" type="submit">预览发布</button>
+          <button id="publish-edit" class="button secondary" type="button" hidden>返回编辑</button>
+          <button id="publish-cancel" class="button secondary" type="button">取消</button>
+        </div>
+      </fieldset>
+      <p id="publish-status" class="feedback" role="status"></p>
+    </form>
+  </dialog>
 </body>
 </html>

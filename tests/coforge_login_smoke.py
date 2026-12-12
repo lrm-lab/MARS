@@ -73,10 +73,11 @@ class BrowserLoginSmoke(unittest.TestCase):
         self.provider = ProviderFixture(signing)
         verifier = CoForgeVerifier(ISSUER, APP, keys=FixtureKeys(signing.public_key()))
         login = BrowserLogin(ORIGIN, verifier, "fixture-app-secret", opener=self.provider)
-        self.endpoint = resources.enter_context(scoped_server(SpaceCatalog(root), browser_login=login))
+        self.catalog = SpaceCatalog(root)
+        self.endpoint = resources.enter_context(scoped_server(self.catalog, browser_login=login))
         self.opener = build_opener(NoRedirect())
 
-    def fetch(self, path, *, cookie="", method="GET", origin=None, data=None, workspace=None):
+    def fetch(self, path, *, cookie="", method="GET", origin=None, data=None, workspace=None, member=None):
         headers = {"Cookie": cookie}
         if origin:
             headers["Origin"] = origin
@@ -84,6 +85,8 @@ class BrowserLoginSmoke(unittest.TestCase):
             headers["Content-Type"] = "application/json"
         if workspace is not None:
             headers["X-MARS-Workspace"] = workspace
+        if member is not None:
+            headers["X-MARS-Member"] = member
         request = Request(self.endpoint + path, headers=headers, method=method,
                           data=None if data is None else json.dumps(data).encode())
         try:
@@ -243,6 +246,121 @@ class BrowserLoginSmoke(unittest.TestCase):
         self.assertEqual(self.fetch(listing, cookie=session, workspace="workspace-b")[2], {"items": []})
         self.assertEqual(self.fetch(listing, cookie=session, method="POST", origin=ORIGIN,
                                     data=data, workspace="workspace-b")[0], 200)
+
+    def browser(self, subject):
+        self.provider.override_claims = self.provider.override_profile = {"sub": subject}
+        flow, callback = self.begin()
+        status, headers, _ = self.fetch(callback, cookie=flow)
+        self.assertEqual(status, 303)
+        session = headers["Set-Cookie"].split(";", 1)[0]
+
+        def request(path="", data=None, *, expected=200, member=subject):
+            self.provider.override_profile = {"sub": subject}
+            status, _, result = self.fetch("/coforge/personal-spaces" + path, cookie=session,
+                                           origin=ORIGIN, method="GET" if data is None else "POST",
+                                           data=data, workspace="workspace-a", member=member)
+            self.assertEqual(status, expected, result.get("error"))
+            return result
+
+        return request
+
+    def private_note(self, browser):
+        source = browser("", {"name": "Pi"})["space"]
+        client = browser(f"/{source}/clients", {"name": "Pi", "role": "write"})
+        status, note = exchange(self.endpoint, url(source), client["token"],
+                                {"request_id": str(uuid4()), "title": "Private title", "body": "Private original"})
+        self.assertEqual(status, 200)
+        return source, note["id"]
+
+    def test_publication_preview_is_bound_to_the_member_content_and_audience(self):
+        owner = self.browser("human-a")
+        source, note = self.private_note(owner)
+        target = owner("", {"name": "Release", "kind": "shared"})["space"]
+        route = f"/{source}/publications/{note}"
+        members = f"/{target}/members"
+        draft = {"target": target, "title": "Checklist", "body": "Run tests"}
+        owner(route, draft, expected=412, member="different-member")
+        owner(members, expected=412, member="different-member")
+        preview = owner(route, draft)
+        self.assertEqual((preview["revision"], preview["group"]), (0, "Release"))
+        self.assertEqual((preview["title"], preview["body"]), ("Checklist", "Run tests"))
+        self.assertNotIn("Private", json.dumps(preview))
+        self.assertNotIn(note, json.dumps(preview))
+        self.assertEqual(preview["recipients"], [{"kind": "user", "member": "human-a", "role": "write"}])
+        commit = {**draft, "confirmation": preview["confirmation"]}
+        owner(route, {**commit, "body": "Unapproved text"}, expected=409)
+        owner(route, {**commit, "title": "Unapproved title"}, expected=409)
+        agent = {"kind": "agent", "member": str(uuid4()), "role": "read"}
+        owner(members, agent)
+        owner(route, commit, expected=409)
+        self.assertEqual(owner(members)["items"], [agent])
+        preview = owner(route, draft)
+        self.assertIn(agent, preview["recipients"])
+        owner(members, {**agent, "role": "write"})
+        owner(route, {**draft, "confirmation": preview["confirmation"]}, expected=409)
+        owner(members, {**agent, "role": None})
+        self.assertEqual(owner(members)["items"], [])
+        # Simulate the source being edited after opening a fresh preview.
+        fresh = owner(route, draft)
+        store = self.catalog.store(source)
+        with store.connect(write=True) as db:
+            store.save_entry(db, {"body": "Updated private note"}, note)
+        owner(route, {**draft, "confirmation": fresh["confirmation"]}, expected=409)
+        self.assertEqual(owner(f"/{target}/entries")["items"], [])
+
+    def test_publication_retries_and_updates_only_one_shared_conclusion(self):
+        owner, reader = self.browser("human-a"), self.browser("human-b")
+        source, note = self.private_note(owner)
+        target = owner("", {"name": "Release", "kind": "shared"})["space"]
+        owner(f"/{target}/members", {"member": "human-b", "role": "read"})
+        route, entries = f"/{source}/publications/{note}", f"/{target}/entries"
+        draft = {"target": target, "title": "Checklist", "body": "quartz"}
+        preview = owner(route, draft)
+        self.assertEqual(reader(entries)["items"], [])
+        first = {**draft, "confirmation": preview["confirmation"]}
+        result = owner(route, first)
+        self.assertTrue(result["published"])
+        self.assertEqual(result["revision"], 1)
+        self.assertEqual(owner(route, first), result)
+        public = result["entry"]
+        self.assertNotEqual(public, note)
+        self.assertEqual([row["id"] for row in reader(entries + "?q=quartz")["items"]], [public])
+        view = reader(entries + "/" + public)
+        self.assertEqual(view["body"], "quartz")
+        for private in ("Private", note, source, first["confirmation"]):
+            self.assertNotIn(private, json.dumps(view))
+        update = {**draft, "body": "osmium"}
+        preview = owner(route, update)
+        self.assertEqual(preview["revision"], 1)
+        second = {**update, "confirmation": preview["confirmation"]}
+        updated = owner(route, second)
+        self.assertEqual(updated, {**result, "revision": 2})
+        self.assertEqual(owner(route, second), updated)
+        owner(route, first, expected=409)
+        self.assertEqual(reader(entries + "?q=quartz")["items"], [])
+        self.assertEqual([row["id"] for row in reader(entries)["items"]], [public])
+        view = reader(entries + "/" + public)
+        self.assertEqual(view["body"], "osmium")
+        self.assertNotIn("quartz", json.dumps(view))
+        self.assertEqual(owner(f"/{source}/entries/{note}")["body"], "Private original")
+
+    def test_publication_checks_source_ownership_and_current_write_access(self):
+        owner, guest = self.browser("human-a"), self.browser("human-b")
+        source, note = self.private_note(guest)
+        target = owner("", {"name": "Release", "kind": "shared"})["space"]
+        grant = {"member": "human-b", "role": "write"}
+        members = f"/{target}/members"
+        owner(members, grant)
+        route = f"/{source}/publications/{note}"
+        draft = {"target": target, "title": "Checklist", "body": "Run tests"}
+        owner(route, draft, expected=404)
+        preview = guest(route, draft)
+        commit = {**draft, "confirmation": preview["confirmation"]}
+        owner(route, commit, expected=404)
+        owner(members, {**grant, "role": "read"})
+        guest(route, draft, expected=404)
+        guest(route, commit, expected=404)
+        self.assertEqual(owner(f"/{target}/entries")["items"], [])
 
     def test_shared_workspace_grants_revoke_only_one_collaborators_connectors(self):
         listing = "/coforge/personal-spaces"

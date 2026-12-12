@@ -375,6 +375,17 @@ class Intelligence:
         items.extend(item for item in matches["items"] if item["id"] not in combined)
         selected = items[offset:offset + limit]
         keyword_ids = {item["id"] for item in keywords}
+        has_more = len(items) > offset + limit
+        if not has_more and matches["next_offset"] is not None:
+            # Keep the first fusion window fixed. Seek directly into the remaining
+            # keyword stream, excluding graph/semantic hits promoted from deeper pages.
+            room = limit - len(selected)
+            tail = self.store.search(space, collection, query, source, max(1, room),
+                                     max(0, offset - len(items)), fill=True,
+                                     exclude_ids=[item["id"] for item in items])
+            selected.extend(tail["items"][:room])
+            keyword_ids.update(item["id"] for item in tail["items"] if not item.get("relaxed"))
+            has_more = len(tail["items"]) > room or tail["next_offset"] is not None
         if not strict:
             for item in selected:
                 if item["id"] in keyword_ids:
@@ -382,7 +393,7 @@ class Intelligence:
         self.store.keyword_evidence([item for item in selected if item["id"] in keyword_ids and strict
                                      or item.get("relaxed") and not item.get("message_id")], query)
         self.attach_knowledge(selected, conflicts, evolution)
-        return {"items": selected, "next_offset": offset + limit if len(items) > offset + limit else None,
+        return {"items": selected, "next_offset": offset + limit if has_more else None,
                 "relaxed": any(item.get("relaxed") for item in selected),
                 **({"semantic_unavailable": True} if semantic_unavailable else {})}
 

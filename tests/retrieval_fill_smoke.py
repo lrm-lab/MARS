@@ -72,6 +72,48 @@ class RetrievalFill(unittest.TestCase):
                     self.assertEqual(page["items"][0]["id"], exact["id"])
                 self.assertEqual(page["next_offset"], 1 if not query else None)
 
+    def test_fusion_keeps_paging_after_first_two_hundred_keyword_hits(self):
+        self.store.save_space({"id": "other", "name": "Other"})
+        with self.store.connect(write=True) as db:
+            ids = {self.store.save_entry(db, {"title": str(i), "body": "amber" if i else "amber quartz",
+                    "tags": [] if i else ["quartz"], "source": "pi"}) for i in range(205)}
+            for extra in ({"source": "codex"}, {"space": "other"}, {"collection": "library"}):
+                self.store.save_entry(db, {"title": "out", "body": "amber", "source": "pi", **extra})
+        criteria = ("default", "memories", "amber quartz", "pi")
+        first = self.engine.search(*criteria, 200, 0, "keyword")
+        self.assertTrue(any(item.get("graph_match") for item in first["items"]))
+        self.assertEqual(first["next_offset"], 200)
+        last = self.engine.search(*criteria, 200, 200, "keyword")
+        self.assertIsNone(last["next_offset"])
+        self.assertEqual(len(last["items"]), 5)
+        self.assertEqual({item["id"] for item in first["items"] + last["items"]}, ids)
+        self.assertEqual(self.engine.search(*criteria, 7, 198, "keyword")["items"],
+                         first["items"][-2:] + last["items"])
+        # A semantic hit that would otherwise be on page two must not reappear.
+        promoted = last["items"][-1]
+        with patch.object(self.engine.model, "configured", return_value={"semantic": True}), \
+             patch.object(self.engine.model, "embed", return_value=[[.1]]), \
+             patch.object(self.engine, "semantic_matches", return_value=[(1., promoted)]):
+            pages = [self.engine.search(*criteria, 41, offset, "hybrid") for offset in range(0, 205, 41)]
+        self.assertEqual([page["next_offset"] for page in pages], [41, 82, 123, 164, None])
+        self.assertEqual({item["id"] for page in pages for item in page["items"]}, ids)
+
+    def test_fused_pages_span_multiple_strict_and_partial_windows(self):
+        with self.store.connect(write=True) as db:
+            for index in range(425):
+                self.store.save_entry(db, {"title": str(index), "body": "amber quartz" if index < 207 else "amber",
+                                           "tags": [] if index else ["quartz"]})
+        criteria = ("default", "memories", "amber quartz", "")
+        rows = []
+        for offset in (0, 200, 400):
+            page = self.engine.search(*criteria, 200, offset, "keyword")
+            rows.extend(page["items"])
+            self.assertEqual(page["next_offset"], offset + 200 if offset < 400 else None)
+        self.assertEqual(len({item["id"] for item in rows}), 425)
+        self.assertEqual([bool(item.get("relaxed")) for item in rows], [False] * 207 + [True] * 218)
+        self.assertEqual(self.engine.search(*criteria, 5, 420, "keyword")["items"], rows[-5:])
+        self.assertFalse(self.engine.search(*criteria, 200, 425, "keyword")["items"])
+
     def test_keyword_evidence_uses_the_matching_branch(self):
         for name, texts in (("strict", ["the amber", "quartz"]), ("partial", ["the", "quartz"])):
             self.store.capture({"source": "pi", "native_id": name, "title": name, "revision": 1,

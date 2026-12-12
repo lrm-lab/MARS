@@ -1,16 +1,45 @@
 const id = (value) => document.getElementById(value);
-const status = id("status");
-const login = id("login");
-const logout = id("logout");
 const spaces = id("spaces");
+const newSpace = id("new-space");
+const spaceForm = id("create-space");
 const spaceStatus = id("space-status");
+const createStatus = id("create-status");
+const retrySpaces = id("retry-spaces");
+const sharing = id("sharing");
+const memberControls = id("member-controls");
+const memberStatus = id("member-status");
+const shareForm = id("share-space");
+const retryMembers = id("retry-members");
+const clientStatus = id("client-status");
+const retryClients = id("retry-clients");
 const memories = id("memories");
+const memoryStatus = id("memory-status");
+const more = id("more");
 const personalRoute = "/coforge/personal-spaces";
+const kindLabels = { user: "个人空间", shared: "协作小组" };
+const roleLabels = { read: "只读", write: "读写" };
+const workspaceHintKey = "mars-workspace-launch";
+const expectedWorkspace = readWorkspaceHint();
 let scopeVersion = 0;
 let searchVersion = 0;
+let clientVersion = 0;
 let nextOffset = null;
 let query = "";
+let currentMember = "";
+let currentWorkspace = "";
 let availableSpaces = new Map();
+let memberRoles = new Map();
+
+function readWorkspaceHint() {
+  const incoming = new URLSearchParams(window.location.hash.slice(1)).get("workspace");
+  if (incoming && !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(incoming)) return null;
+  try {
+    if (incoming) sessionStorage.setItem(workspaceHintKey, incoming.toLowerCase());
+    return sessionStorage.getItem(workspaceHintKey);
+  } catch {
+    return incoming?.toLowerCase() ?? null;
+  }
+}
 
 function hideToken() {
   id("client-token").value = "";
@@ -20,28 +49,51 @@ function hideToken() {
 function signedOut(message) {
   scopeVersion++;
   hideToken();
+  closeSpaceForm();
   id("personal-spaces").hidden = true;
-  id("clients").replaceChildren();
-  id("members").replaceChildren();
-  memories.replaceChildren();
-  spaces.replaceChildren();
+  id("space-panel").hidden = true;
+  id("space-picker").hidden = true;
+  id("account").open = false;
+  id("client-connections").open = false;
+  for (const name of ["user", "workspace", "member-id", "space-id", "session-status", "space-status"]) {
+    id(name).textContent = "";
+  }
+  for (const name of ["clients", "members", "memories", "spaces"]) id(name).replaceChildren();
+  currentMember = "";
+  currentWorkspace = "";
   availableSpaces.clear();
-  id("heading").textContent = "登录 MARS";
-  id("account").hidden = true;
-  logout.hidden = true;
-  login.hidden = false;
-  status.textContent = message;
+  memberRoles.clear();
+  createStatus.textContent = "";
+  id("logout").hidden = true;
+  id("login").hidden = false;
+  id("sign-in").hidden = false;
+  id("status").textContent = message;
+}
+
+function showWorkspaceMismatch(workspace) {
+  try {
+    sessionStorage.setItem(workspaceHintKey, workspace);
+  } catch {
+    // The authenticated session remains authoritative when storage is unavailable.
+  }
+  signedOut("MARS 当前登录在另一个工作区。请退出后用 CoForge 重新登录，选择你打开的工作区。");
+  id("login").hidden = true;
+  id("logout").hidden = false;
 }
 
 async function request(path, method = "GET", body) {
+  const headers = currentWorkspace ? { "X-MARS-Workspace": currentWorkspace } : {};
+  if (body) headers["Content-Type"] = "application/json";
   const response = await fetch(path, {
     method,
     credentials: "same-origin",
     cache: "no-store",
-    ...(body ? { headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) } : {}),
+    headers,
+    ...(body ? { body: JSON.stringify(body) } : {}),
   });
-  if (response.status === 401) signedOut("请重新登录 CoForge。");
-  if (!response.ok) throw new Error("request failed");
+  if (response.status === 412 && currentWorkspace) showWorkspaceMismatch(currentWorkspace);
+  if (response.status === 401 && !id("personal-spaces").hidden) signedOut("请重新登录 CoForge。");
+  if (!response.ok) throw new Error("Request failed");
   return response.json();
 }
 
@@ -55,99 +107,201 @@ function spaceRoute(space) {
   return personalRoute + "/" + encodeURIComponent(space);
 }
 
-async function showSpaces(selected) {
-  const current = scopeVersion;
-  const { items } = await request(personalRoute);
-  if (current !== scopeVersion) return;
-  availableSpaces = new Map(items.map((item) => [item.space, item]));
-  spaces.replaceChildren(...items.map(({ name, space, kind }) =>
-    new Option(kind === "shared" ? name + " · 协作" : name, space)));
-  id("space-picker").hidden = items.length === 0;
-  id("personal-spaces").hidden = false;
-  if (items.some(({ space }) => space === selected)) spaces.value = selected;
-  await selectSpace();
+function closeSpaceForm() {
+  spaceForm.reset();
+  spaceForm.hidden = true;
+  newSpace.setAttribute("aria-expanded", "false");
 }
 
-async function selectSpace() {
+function showKindHelp() {
+  id("kind-help").textContent = spaceForm.elements.kind.value === "shared"
+    ? "你将成为小组所有者。创建后可先自己使用，也可添加同一工作区的成员。"
+    : "用于你自己的工具。可以让 Pi 和 Codex 共用此空间，也可以各建一个。";
+}
+
+function renderSpacePicker(selected) {
+  const options = [...availableSpaces.values()].map(({ space, name, kind, owner, role }) => ({
+    space,
+    label: [name, kindLabels[kind], roleLabels[role], owner ? "所有者" : "获授权"].join(" · "),
+  }));
+  const labelCounts = new Map();
+  for (const { label } of options) labelCounts.set(label, (labelCounts.get(label) ?? 0) + 1);
+  options.sort((first, second) => first.label.localeCompare(second.label, "zh-CN"));
+  spaces.replaceChildren(...options.map(({ space, label }) =>
+    new Option(labelCounts.get(label) > 1 ? `${label} · ${space}` : label, space)));
+  if (availableSpaces.has(selected)) spaces.value = selected;
+  id("space-picker").hidden = options.length === 0;
+}
+
+async function showSpaces() {
+  const version = scopeVersion;
+  newSpace.disabled = true;
+  retrySpaces.hidden = true;
+  spaceStatus.textContent = "正在加载记忆空间…";
+  try {
+    const { items } = await request(personalRoute);
+    if (version !== scopeVersion) return;
+    availableSpaces = new Map(items.map((item) => [item.space, item]));
+    renderSpacePicker();
+    newSpace.disabled = false;
+    selectSpace();
+  } catch {
+    if (version !== scopeVersion) return;
+    spaceStatus.textContent = "暂时无法加载记忆空间。";
+    retrySpaces.hidden = false;
+  }
+}
+
+function selectSpace() {
   const version = ++scopeVersion;
   const space = spaces.value;
   const profile = availableSpaces.get(space);
   query = "";
-  id("query").value = "";
+  nextOffset = null;
+  memberRoles.clear();
   hideToken();
-  id("space-panel").hidden = !space;
+  id("search").reset();
+  id("search").querySelector("button").disabled = false;
+  id("create-client").reset();
+  id("create-client").querySelector("button").disabled = false;
+  shareForm.reset();
+  id("space-panel").hidden = !profile;
   id("endpoint").textContent = window.location.origin;
   id("space-id").textContent = space;
   id("clients").replaceChildren();
   id("members").replaceChildren();
   memories.replaceChildren();
-  id("more").hidden = true;
+  more.disabled = false;
+  more.hidden = true;
+  memberStatus.textContent = "";
+  clientStatus.textContent = "";
+  memoryStatus.textContent = "";
+  retryMembers.hidden = true;
+  retryClients.hidden = true;
   const canShare = profile?.kind === "shared" && profile.owner;
-  id("sharing").hidden = !canShare;
+  sharing.hidden = !canShare;
   id("client-write").disabled = profile?.role !== "write";
-  if (id("client-write").disabled) id("create-client").elements.role.value = "read";
-  spaceStatus.textContent = space ? "" : "创建一个空间后即可连接客户端。";
-  if (!space) return;
-  await Promise.all([showClients(space, version), showMemories(space, version),
-    canShare ? showMembers(space, version) : undefined]);
+  spaceStatus.textContent = profile ? "" : "创建一个空间后即可连接客户端。";
+  if (!profile) return;
+  if (canShare) void showMembers(space, version);
+  void showClients(space, version);
+  void showMemories(space, version);
 }
 
-async function showMembers(space, version) {
-  const route = spaceRoute(space) + "/members";
-  const { items } = await request(route);
-  if (version !== scopeVersion) return;
-  id("members").replaceChildren(...items.map(({ member, role }) => {
+function renderMembers(focusMember) {
+  let focusTarget;
+  const items = [...memberRoles].sort(([first], [second]) => first.localeCompare(second)).map(([member, role]) => {
     const item = element("li", "");
+    const form = element("form", "");
+    form.className = "actions member-actions";
+    const permission = element("select", "");
+    permission.setAttribute("aria-label", `${member} 的空间权限`);
+    permission.append(...Object.entries(roleLabels).map(([value, label]) => new Option(label, value)));
+    permission.value = role;
+    const save = element("button", "保存权限");
+    save.className = "button secondary";
+    save.type = "submit";
+    save.disabled = true;
+    save.setAttribute("aria-label", `保存 ${member} 的权限`);
+    permission.addEventListener("change", () => { save.disabled = permission.value === role; });
+    form.addEventListener("submit", (event) => {
+      event.preventDefault();
+      if (permission.value !== role) void saveMember(member, permission.value, "已更新成员权限。", false);
+    });
     const revoke = element("button", "移除");
     revoke.type = "button";
     revoke.className = "button secondary";
     revoke.setAttribute("aria-label", `移除 ${member} 的空间授权`);
-    revoke.addEventListener("click", async () => {
-      revoke.disabled = true;
-      try {
-        await request(route, "POST", { member, role: null });
-        if (version !== scopeVersion) return;
-        await showMembers(space, version);
-        spaceStatus.textContent = "已移除该协作者的空间授权。";
-      } catch {
-        if (version === scopeVersion) spaceStatus.textContent = "移除失败，请重试。";
-      } finally {
-        revoke.disabled = false;
-      }
-    });
-    item.append(element("span", `${member} · ${role === "write" ? "读写" : "只读"}`), revoke);
+    revoke.addEventListener("click", () => void saveMember(member, null, "已移除该成员的空间授权。", false));
+    if (member === focusMember) focusTarget = permission;
+    form.append(permission, save, revoke);
+    item.append(element("span", member), form);
     return item;
-  }));
+  });
+  if (!items.length) items.push(element("li", "还没有添加其他成员。"));
+  id("members").replaceChildren(...items);
+  return focusTarget;
+}
+
+async function showMembers(space, version) {
+  memberControls.disabled = true;
+  retryMembers.hidden = true;
+  memberStatus.textContent = "正在加载小组成员…";
+  try {
+    const { items } = await request(spaceRoute(space) + "/members");
+    if (version !== scopeVersion) return;
+    memberRoles = new Map(items.map(({ member, role }) => [member, role]));
+    renderMembers();
+    memberControls.disabled = false;
+    memberStatus.textContent = "";
+  } catch {
+    if (version !== scopeVersion) return;
+    memberStatus.textContent = "暂时无法加载小组成员。";
+    retryMembers.hidden = false;
+  }
+}
+
+async function saveMember(member, role, success, add) {
+  if (memberControls.disabled || sharing.hidden) return;
+  const space = spaces.value;
+  const version = scopeVersion;
+  let focusTarget;
+  memberControls.disabled = true;
+  memberStatus.textContent = "正在保存小组授权…";
+  try {
+    const grant = await request(spaceRoute(space) + "/members", "POST", { member, role });
+    if (version !== scopeVersion) return;
+    if (grant.role === null) memberRoles.delete(grant.member);
+    else memberRoles.set(grant.member, grant.role);
+    const permission = renderMembers(grant.member);
+    if (add) shareForm.reset();
+    focusTarget = add || !permission ? shareForm.elements.member : permission;
+    memberStatus.textContent = success;
+  } catch {
+    if (version === scopeVersion) memberStatus.textContent = "未能保存小组授权，请重试。";
+  } finally {
+    if (version === scopeVersion) {
+      memberControls.disabled = false;
+      if (document.activeElement === document.body) focusTarget?.focus();
+    }
+  }
 }
 
 async function showClients(space, version) {
+  const listVersion = ++clientVersion;
+  retryClients.hidden = true;
   const route = spaceRoute(space) + "/clients";
-  const { items } = await request(route);
-  if (version !== scopeVersion) return;
-  id("clients").replaceChildren(...items.map(({ name, credential, role }) => {
-    const item = element("li", "");
-    const revoke = element("button", "撤销");
-    revoke.type = "button";
-    revoke.className = "button secondary";
-    revoke.setAttribute("aria-label", `撤销 ${name} 的凭证`);
-    revoke.addEventListener("click", async () => {
-      revoke.disabled = true;
-      try {
-        await request(route + "/" + encodeURIComponent(credential), "DELETE");
-        if (version === scopeVersion) {
+  try {
+    const { items } = await request(route);
+    if (version !== scopeVersion || listVersion !== clientVersion) return;
+    id("clients").replaceChildren(...items.map(({ name, credential, role }) => {
+      const item = element("li", "");
+      const revoke = element("button", "撤销");
+      revoke.type = "button";
+      revoke.className = "button secondary";
+      revoke.setAttribute("aria-label", `撤销 ${name} 的凭证`);
+      revoke.addEventListener("click", async () => {
+        revoke.disabled = true;
+        try {
+          await request(route + "/" + encodeURIComponent(credential), "DELETE");
+          if (version !== scopeVersion) return;
           hideToken();
+          clientStatus.textContent = "已撤销客户端凭证。";
           await showClients(space, version);
-          spaceStatus.textContent = "已撤销客户端凭证。";
+        } catch {
+          if (version === scopeVersion) clientStatus.textContent = "撤销凭证失败，请重试。";
+        } finally {
+          revoke.disabled = false;
         }
-      } catch {
-        if (version === scopeVersion) spaceStatus.textContent = "撤销失败，请重试。";
-      } finally {
-        revoke.disabled = false;
-      }
-    });
-    item.append(element("span", `${name} · ${role === "write" ? "读写" : "只读"}`), revoke);
-    return item;
-  }));
+      });
+      item.append(element("span", `${name} · ${roleLabels[role]}`), revoke);
+      return item;
+    }));
+  } catch {
+    if (version !== scopeVersion || listVersion !== clientVersion) return;
+    clientStatus.textContent = "暂时无法加载客户端凭证列表。";
+    retryClients.hidden = false;
+  }
 }
 
 async function showMemories(space, version, offset = 0) {
@@ -155,102 +309,164 @@ async function showMemories(space, version, offset = 0) {
   const requestVersion = searchVersion;
   const route = spaceRoute(space) + "/entries";
   const params = new URLSearchParams({ q: query, limit: "10", offset: String(offset) });
-  if (!offset) id("more").hidden = true;
-  if (!offset) memories.replaceChildren();
-  const { items, next_offset } = await request(route + "?" + params);
-  if (version !== scopeVersion || requestVersion !== searchVersion) return;
-  nextOffset = next_offset;
-  for (const { id: entry, title, excerpt } of items) {
-    const item = element("li", "");
-    const details = element("details", "");
-    const body = element("p", excerpt);
-    details.append(element("summary", title), body);
-    details.addEventListener("toggle", async () => {
-      if (!details.open || details.dataset.loaded) return;
-      try {
-        const data = await request(route + "/" + encodeURIComponent(entry));
-        if (version !== scopeVersion || requestVersion !== searchVersion) return;
-        body.textContent = data.body;
-        details.dataset.loaded = "true";
-      } catch {
-        if (version === scopeVersion) body.textContent = "全文暂时无法读取。";
-      }
-    });
-    item.append(details);
-    memories.append(item);
+  memoryStatus.textContent = "正在加载记忆…";
+  if (!offset) {
+    nextOffset = null;
+    more.hidden = true;
+    memories.replaceChildren();
   }
-  if (!offset && !items.length) memories.append(element("li", "没有匹配的记忆。"));
-  id("more").hidden = nextOffset === null;
+  try {
+    const { items, next_offset } = await request(route + "?" + params);
+    if (version !== scopeVersion || requestVersion !== searchVersion) return;
+    nextOffset = next_offset;
+    for (const { id: entry, title, excerpt } of items) {
+      const item = element("li", "");
+      const details = element("details", "");
+      const body = element("p", excerpt);
+      details.append(element("summary", title), body);
+      details.addEventListener("toggle", async () => {
+        if (!details.open || details.dataset.loaded) return;
+        try {
+          const data = await request(route + "/" + encodeURIComponent(entry));
+          if (version !== scopeVersion || requestVersion !== searchVersion) return;
+          body.textContent = data.body;
+          details.dataset.loaded = "true";
+        } catch {
+          if (version === scopeVersion) body.textContent = "全文暂时无法读取。";
+        }
+      });
+      item.append(details);
+      memories.append(item);
+    }
+    memoryStatus.textContent = !offset && !items.length ? "没有匹配的记忆。" : "";
+    more.hidden = nextOffset === null;
+  } catch {
+    if (version === scopeVersion && requestVersion === searchVersion) {
+      memoryStatus.textContent = "暂时无法加载记忆，请重试。";
+    }
+  }
 }
 
-function reportSpaceError() {
-  if (!id("personal-spaces").hidden) spaceStatus.textContent = "操作暂未完成，请重试。";
-}
+newSpace.addEventListener("click", () => {
+  createStatus.textContent = "";
+  if (spaceForm.hidden) {
+    showKindHelp();
+    newSpace.setAttribute("aria-expanded", "true");
+    spaceForm.hidden = false;
+    spaceForm.elements.name.focus();
+  } else {
+    closeSpaceForm();
+  }
+});
+spaceForm.elements.kind.addEventListener("change", showKindHelp);
+id("cancel-space").addEventListener("click", () => {
+  closeSpaceForm();
+  createStatus.textContent = "";
+  newSpace.focus();
+});
+spaceForm.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const name = spaceForm.elements.name.value.trim();
+  const kind = spaceForm.elements.kind.value;
+  if (!name) {
+    createStatus.textContent = "请输入空间名称。";
+    return;
+  }
+  const existing = [...availableSpaces.values()].find((space) => space.owner && space.name === name);
+  if (existing && existing.kind !== kind) {
+    createStatus.textContent = "你已使用此名称创建另一个类型的空间，请换一个名称。";
+    return;
+  }
+  const version = scopeVersion;
+  const buttons = [newSpace, id("cancel-space"), spaceForm.querySelector("button[type=submit]"), spaces];
+  for (const button of buttons) button.disabled = true;
+  createStatus.textContent = "正在创建空间…";
+  let created;
+  try {
+    created = await request(personalRoute, "POST", { name, kind });
+  } catch {
+    if (version === scopeVersion) createStatus.textContent = "未能创建空间，请重试。";
+  } finally {
+    if (version === scopeVersion) for (const button of buttons) button.disabled = false;
+  }
+  if (!created || version !== scopeVersion) return;
+  closeSpaceForm();
+  availableSpaces.set(created.space, { ...created, owner: true, role: "write" });
+  renderSpacePicker(created.space);
+  selectSpace();
+  createStatus.textContent = existing ? `已选择「${created.name}」。` : `「${created.name}」已可使用。`;
+  spaces.focus();
+});
 
-function submit(formId, action) {
+shareForm.addEventListener("submit", (event) => {
+  event.preventDefault();
+  const member = shareForm.elements.member.value.trim();
+  if (!member || member === currentMember) {
+    memberStatus.textContent = "请输入另一位工作区成员的 CoForge 用户 ID。";
+    return;
+  }
+  if (memberRoles.has(member)) {
+    memberStatus.textContent = "该成员已有授权，可在成员列表中修改权限。";
+    return;
+  }
+  void saveMember(member, shareForm.elements.role.value, "已添加小组成员。", true);
+});
+
+function submit(formId, messageTarget, failure, action) {
   id(formId).addEventListener("submit", async (event) => {
     event.preventDefault();
     const form = event.currentTarget;
     const button = form.querySelector("button");
+    if (button.disabled) return;
+    const version = scopeVersion;
     button.disabled = true;
     try {
-      await action(form);
+      await action(form, spaces.value, version);
     } catch {
-      reportSpaceError();
+      if (version === scopeVersion) messageTarget.textContent = failure;
     } finally {
-      button.disabled = false;
+      if (version === scopeVersion) button.disabled = false;
     }
   });
 }
 
-submit("create-space", async (form) => {
-  const version = scopeVersion;
-  const { space } = await request(personalRoute, "POST", Object.fromEntries(new FormData(form)));
-  if (version !== scopeVersion) return;
-  form.reset();
-  await showSpaces(space);
-});
-
-submit("share-space", async (form) => {
-  const space = spaces.value;
-  const version = scopeVersion;
-  await request(spaceRoute(space) + "/members", "POST", Object.fromEntries(new FormData(form)));
-  if (version !== scopeVersion) return;
-  form.reset();
-  await showMembers(space, version);
-  spaceStatus.textContent = "已保存空间授权。";
-});
-
-submit("create-client", async (form) => {
-  const space = spaces.value;
-  const version = scopeVersion;
+submit("create-client", clientStatus, "未能生成客户端凭证，请重试。", async (form, space, version) => {
   hideToken();
+  clientStatus.textContent = "正在生成客户端凭证…";
   const data = Object.fromEntries(new FormData(form));
   const client = await request(spaceRoute(space) + "/clients", "POST", data);
   if (version !== scopeVersion) return;
   form.reset();
   id("client-token").value = client.token;
   id("new-credential").hidden = false;
+  clientStatus.textContent = "已生成客户端凭证。";
   await showClients(space, version);
 });
 
-submit("search", async () => {
+submit("search", memoryStatus, "暂时无法加载记忆，请重试。", async (form, space, version) => {
   query = id("query").value.trim();
-  await showMemories(spaces.value, scopeVersion);
+  await showMemories(space, version);
 });
 
-spaces.addEventListener("change", () => void selectSpace().catch(reportSpaceError));
+spaces.addEventListener("change", () => {
+  createStatus.textContent = "";
+  selectSpace();
+});
+retrySpaces.addEventListener("click", () => void showSpaces());
+retryMembers.addEventListener("click", () => void showMembers(spaces.value, scopeVersion));
+retryClients.addEventListener("click", () => {
+  clientStatus.textContent = "";
+  void showClients(spaces.value, scopeVersion);
+});
 id("hide-token").addEventListener("click", hideToken);
-id("more").addEventListener("click", async (event) => {
+more.addEventListener("click", async () => {
   if (nextOffset === null) return;
-  const button = event.currentTarget;
-  button.disabled = true;
+  const version = scopeVersion;
+  more.disabled = true;
   try {
-    await showMemories(spaces.value, scopeVersion, nextOffset);
-  } catch {
-    reportSpaceError();
+    await showMemories(spaces.value, version, nextOffset);
   } finally {
-    button.disabled = false;
+    if (version === scopeVersion) more.disabled = false;
   }
 });
 
@@ -261,31 +477,40 @@ async function showSession() {
       signedOut("使用 CoForge 账号进入所属工作区。");
       return;
     }
-    if (!response.ok) throw new Error("session unavailable");
+    if (!response.ok) throw new Error("Session unavailable");
     const { user } = await response.json();
-    id("heading").textContent = "已登录";
-    status.textContent = "已通过 CoForge 验证身份。";
+    if (expectedWorkspace && user.workspace_id !== expectedWorkspace) {
+      showWorkspaceMismatch(expectedWorkspace);
+      return;
+    }
+    try {
+      sessionStorage.removeItem(workspaceHintKey);
+    } catch {
+      // The workspace hint is only used to steer navigation; CoForge verifies the session.
+    }
+    currentMember = user.sub;
+    currentWorkspace = user.workspace_id;
     id("user").textContent = user.name || user.sub;
     id("workspace").textContent = user.workspace_slug || user.workspace_id;
-    id("member-id").textContent = user.sub;
-    id("account").hidden = false;
-    logout.hidden = false;
-    login.hidden = true;
+    id("member-id").textContent = currentMember;
+    id("logout").hidden = false;
+    id("sign-in").hidden = true;
     id("personal-spaces").hidden = false;
-    await showSpaces().catch(reportSpaceError);
+    await showSpaces();
   } catch {
     signedOut("暂时无法检查登录状态，请稍后刷新重试。");
   }
 }
 
-logout.addEventListener("click", async () => {
+id("logout").addEventListener("click", async () => {
+  const logout = id("logout");
   logout.disabled = true;
   try {
     const response = await fetch("/coforge/logout", { method: "POST", credentials: "same-origin" });
-    if (!response.ok) throw new Error("logout failed");
+    if (!response.ok) throw new Error("Logout failed");
     signedOut("你已退出 MARS。");
   } catch {
-    status.textContent = "退出未完成，请重试。";
+    id(id("sign-in").hidden ? "session-status" : "status").textContent = "退出未完成，请重试。";
   } finally {
     logout.disabled = false;
   }

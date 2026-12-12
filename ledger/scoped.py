@@ -493,7 +493,12 @@ class ScopedHandler(JsonHandler):
         if self.command != "GET" and self.headers.get("Origin") != login.origin:
             raise RequestError(403, "Invalid CoForge session origin")
         catalog = self.server.catalog
-        viewer = BrowserSpaces(catalog, login.verifier.issuer, login.current(self.headers.get("Cookie", "")))
+        profile = login.current(self.headers.get("Cookie", ""))
+        # A tab's expected workspace is a precondition, never a source of authorization.
+        expected = self.headers.get("X-MARS-Workspace")
+        if expected is not None and expected != profile["workspace_id"]:
+            raise RequestError(412, "The active CoForge workspace has changed")
+        viewer = BrowserSpaces(catalog, login.verifier.issuer, profile)
         if resource == "entries" and self.command == "GET":
             with closing(catalog.connect()) as db:
                 kind = viewer.require_space(db, space)["kind"]

@@ -76,12 +76,14 @@ class BrowserLoginSmoke(unittest.TestCase):
         self.endpoint = resources.enter_context(scoped_server(SpaceCatalog(root), browser_login=login))
         self.opener = build_opener(NoRedirect())
 
-    def fetch(self, path, *, cookie="", method="GET", origin=None, data=None):
+    def fetch(self, path, *, cookie="", method="GET", origin=None, data=None, workspace=None):
         headers = {"Cookie": cookie}
         if origin:
             headers["Origin"] = origin
         if data is not None:
             headers["Content-Type"] = "application/json"
+        if workspace is not None:
+            headers["X-MARS-Workspace"] = workspace
         request = Request(self.endpoint + path, headers=headers, method=method,
                           data=None if data is None else json.dumps(data).encode())
         try:
@@ -227,6 +229,20 @@ class BrowserLoginSmoke(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(exchange(self.endpoint, url(shared), pi["token"])[0], 401)
         self.assertEqual(exchange(self.endpoint, url(shared), codex["token"])[0], 200)
+
+    def test_workspace_precondition_rejects_writes_from_a_stale_tab(self):
+        listing = "/coforge/personal-spaces"
+        flow, callback = self.begin()
+        _, headers, _ = self.fetch(callback, cookie=flow)
+        session = headers["Set-Cookie"].split(";", 1)[0]
+        data = {"name": "Release", "kind": "shared"}
+        self.provider.override_profile = {"workspace_id": "workspace-b"}
+        self.assertEqual(self.fetch(listing, cookie=session, workspace="workspace-a")[0], 412)
+        self.assertEqual(self.fetch(listing, cookie=session, method="POST", origin=ORIGIN,
+                                    data=data, workspace="workspace-a")[0], 412)
+        self.assertEqual(self.fetch(listing, cookie=session, workspace="workspace-b")[2], {"items": []})
+        self.assertEqual(self.fetch(listing, cookie=session, method="POST", origin=ORIGIN,
+                                    data=data, workspace="workspace-b")[0], 200)
 
     def test_shared_workspace_grants_revoke_only_one_collaborators_connectors(self):
         listing = "/coforge/personal-spaces"

@@ -332,9 +332,13 @@ class ScopedHandler(JsonHandler):
         if app and path == MANIFEST_PATH and self.command == "GET":
             self.result(200, app)
             return
-        if path == "/v1/agent-shared-spaces" and self.command == "GET" and not url.query:
+        if path == "/v1/agent-shared-spaces" and self.command == "GET":
+            query = parse_qs(url.query, keep_blank_values=True, strict_parsing=True, max_num_fields=1)
+            if query.keys() - {"after", "space"}:
+                raise ValueError("Unexpected inventory filter")
+            selection = {key: uuid_argument(values[0], key) for key, values in query.items()}
             try:
-                self.result(200, inventory(catalog, authorization))
+                self.result(200, inventory(catalog, authorization, **selection))
             except InvalidAgentToken:
                 raise RequestError(403, "Inventory denied") from None
             return

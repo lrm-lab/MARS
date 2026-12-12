@@ -204,6 +204,8 @@ python3 -m ledger.scoped --data ./scoped-data serve
 
 CoForge 的成员选择链接只提供待确认对象。核对 ID 和类型后，由小组所有者确认授权。人员和 Agent 分开授权。Web 服务使用签名上下文请求 `GET /v1/agent-shared-spaces` 和 `POST /v1/spaces/{id}/task-recall`，部署时需在 HTTPS 网关转发这些路径。列表只返回 Agent 和其所有者都能访问的小组。任务查询需要执行 Agent、委托人和所有当前受众均有访问权，且请求摘要与签名一致。普通 Agent 令牌不能读取小组，专用令牌也不能访问个人空间。任务召回始终只读，包括授予读写权限的 Agent。
 
+小组清单每页最多返回 200 项，按名称和空间 ID 排序。响应包含 `nextAfter` 时，以 `?after=<nextAfter>` 取下一页。可用 `?space=<UUID>` 单独核验已选空间。两种操作都重新检查当前人员和 Agent 的权限。游标所在小组已撤权时请从首页刷新。
+
 检索先保留严格命中及其顺序，余下名额用较宽的关键词命中补齐，并标记 `relaxed`。翻页、团队来源和有效期过滤在同一空间内计算。
 
 #### 通过 stdio MCP 连接已授权的 Space

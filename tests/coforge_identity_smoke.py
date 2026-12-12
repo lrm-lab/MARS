@@ -64,6 +64,43 @@ class IdentitySmoke(unittest.TestCase):
         with closing(self.catalog.connect()) as db, db:
             return set_team_access(db, ISSUER, WORK, "agent-a", self.team, seconds)
 
+    def test_inventory_paginates_tied_names_and_rechecks_both_grants_by_id(self):
+        path = "/v1/agent-shared-spaces"
+        auth = self.bearer(claims={"mars_context": json.dumps(
+            {"version": 1, "purpose": "inventory", "requester": "reader"})})
+        owners = {}
+        with closing(self.catalog.connect()) as db, db:
+            for index in range(201):
+                space = str(uuid4())
+                owner = "creator-" + str(index % 5)
+                owners[space] = owner
+                db.execute("INSERT INTO spaces VALUES (?, ?, 'shared', ?)", (space, WORK, str(uuid4())))
+                db.execute("INSERT INTO browser_personal_spaces VALUES (?, ?, ?, ?, ?)",
+                           (space, ISSUER, WORK, owner, f"Team{min(index, 199):03d}"))
+                db.execute("INSERT INTO browser_space_members VALUES (?, 'reader', 'read')", (space,))
+                db.execute("INSERT INTO browser_space_agents VALUES (?, 'agent-a', 'read')", (space,))
+        status, page = exchange(self.endpoint, path, auth)
+        self.assertEqual(status, 200)
+        self.assertEqual(len(page["items"]), 200)
+        after = page["items"][-1]["space"]
+        self.assertEqual(page.get("nextAfter"), after)
+        next_page = path + "?after=" + after
+        status, tail = exchange(self.endpoint, next_page, auth)
+        self.assertEqual(status, 200)
+        self.assertEqual(len(tail["items"]), 1)
+        self.assertNotIn("nextAfter", tail)
+        target = tail["items"][0]["space"]
+        self.assertEqual({row["space"] for row in page["items"]} | {target}, set(owners))
+        by_id = path + "?space=" + target
+        self.assertEqual(exchange(self.endpoint, by_id, auth), (200, tail))
+        self.assertEqual(exchange(self.endpoint, by_id + "&after=" + after, auth)[0], 400)
+        owner = BrowserSpaces(self.catalog, ISSUER, {"workspace_id": WORK, "sub": owners[target]})
+        for kind, member in (("user", "reader"), ("agent", "agent-a")):
+            owner.grant(target, {"member": member, "kind": kind, "role": None})
+            self.assertEqual(exchange(self.endpoint, by_id, auth), (200, {"items": []}))
+            self.assertEqual(exchange(self.endpoint, next_page, auth), (200, {"items": []}))
+            owner.grant(target, {"member": member, "kind": kind, "role": "read"})
+
     def test_task_recall_is_scoped_to_signed_audience_and_current_grants(self):
         owner = BrowserSpaces(self.catalog, ISSUER, {"workspace_id": WORK, "sub": "owner"})
         group = owner.create({"name": "Project", "kind": "shared"})["space"]

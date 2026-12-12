@@ -1,4 +1,4 @@
-"""Read-only CoForge task recall. Never accept the audience from request JSON."""
+"""Read-only CoForge Space discovery and task recall. Never accept the audience from request JSON."""
 from contextlib import closing
 from hashlib import sha256
 import json
@@ -33,6 +33,20 @@ def verified_context(catalog, authorization):
     if not isinstance(context, dict) or type(context.get("version")) is not int or context["version"] != 1:
         raise InvalidAgentToken("Invalid context")
     return issuer, workspace, agent, context
+
+
+def private_inventory(catalog, authorization):
+    """The host signs a dedicated lookup for the Agent selected by its owner."""
+    issuer, workspace, agent, context = verified_context(catalog, authorization)
+    if context != {"version": 1, "purpose": "private-inventory"}:
+        raise InvalidAgentToken("Invalid private inventory request")
+    with closing(catalog.connect()) as db:
+        row = db.execute("""SELECT s.id FROM spaces s JOIN coforge_spaces c ON c.space=s.id
+            JOIN coforge_agent_settings a ON a.issuer=c.issuer AND a.workspace=s.workspace
+                AND a.agent=s.owner
+            WHERE c.issuer=? AND s.workspace=? AND s.kind='agent' AND s.owner=? AND a.personal=1""",
+                         (issuer, workspace, agent)).fetchone()
+    return {"space": row["id"] if row else None}
 
 
 def inventory(catalog, authorization, *, after=None, space=None):

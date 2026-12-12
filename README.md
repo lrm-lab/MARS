@@ -178,6 +178,8 @@ python3 -m ledger.scoped --data ./scoped-data serve
 
 受信 CoForge 宿主通过 `POST /v1/spaces/{space}/private-memory` 调用结构化个人记忆。服务接收显式 `list`、`search`、`get`、`history`、`save`、`archive` 操作，支持单 Space 的 `private` 凭证，以及为 MARS App 签发的短期 CoForge Agent token。签名 token 只能访问发行方、工作区与 Agent 主体全部匹配且已启用个人记忆的 Space。关闭个人开关会立即拒绝已有 Agent token 的后续私有操作。宿主负责确认请求的会话范围。原始文档、历史版本及归档状态可由管理员在单个 Agent Space 内迁移。
 
+CoForge 所有者查看迁移目标时，宿主先核对所有权，再为选中的 Agent 签发用途限定为 `{"version":1,"purpose":"private-inventory"}` 的短期 `mars_context`。内部入口 `GET /v1/agent-private-space` 仅返回该发行方、工作区和 Agent 已启用的私有空间 ID，未启用或尚未绑定时返回 `{"space":null}`。入口不接收查询参数。该凭证不能读取记忆、核对摘要或列出协作小组。查询不会创建空间、开启权限或切换来源。
+
 管理员可在受控存储中运行 `python3 -m ledger.scoped --data /path/to/data private-export --space <Agent Space UUID> --file /path/to/new-bundle.json`。导出的文件绑定 CoForge issuer、工作区和 Agent ID，并保留原始记录字节。用同一组绑定在目标 Space 运行 `private-import`，再运行 `private-verify` 取得条目数、版本数和摘要。迁移时用 `private-activate` 对同一个文件再次验证，在确认目标内容完全一致后为该 Agent 开启 MARS 个人访问。CoForge 宿主可通过同一授权下的 `GET /v1/spaces/{space}/private-memory/manifest` 对账。该入口只返回条目数、版本数和摘要。
 
 回滚到 CoForge 原生后端前，管理员先用 `private-freeze --space <Agent Space UUID>` 暂停 MARS 内该 Agent 的写入，再导出。冻结期间可以读取与导出，摘要接口附带本次 `freezeId`。如需取消回滚并继续写 MARS，`private-thaw --space <Agent Space UUID> --freeze-id <freezeId>` 只解除匹配的一次冻结。

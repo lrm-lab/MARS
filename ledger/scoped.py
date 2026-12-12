@@ -33,7 +33,7 @@ from .publications import SCHEMA as PUBLICATION_SCHEMA, PreviewChanged, publish
 from .server import JsonHandler
 from .private_records import PrivateRecords, PrivateWriteFrozen, RevisionConflict, transfer_manifest
 from .store import Store, string
-from .task_recall import inventory, task_recall
+from .task_recall import inventory, private_inventory, task_recall
 from .team_mirror import MirrorConflict, SCHEMA as MIRROR_SCHEMA, apply_event, provenance, status
 
 
@@ -337,6 +337,14 @@ class ScopedHandler(JsonHandler):
         app = getattr(self.server, "app_manifest", None)
         if app and path == MANIFEST_PATH and self.command == "GET":
             self.result(200, app)
+            return
+        if path == "/v1/agent-private-space" and self.command == "GET":
+            if url.query:
+                raise ValueError("Unexpected inventory filter")
+            try:
+                self.result(200, private_inventory(catalog, authorization))
+            except InvalidAgentToken:
+                raise RequestError(403, "Inventory denied") from None
             return
         if path == "/v1/agent-shared-spaces" and self.command == "GET":
             query = parse_qs(url.query, keep_blank_values=True, strict_parsing=True, max_num_fields=1)

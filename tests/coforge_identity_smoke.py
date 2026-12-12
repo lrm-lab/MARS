@@ -64,6 +64,37 @@ class IdentitySmoke(unittest.TestCase):
         with closing(self.catalog.connect()) as db, db:
             return set_team_access(db, ISSUER, WORK, "agent-a", self.team, seconds)
 
+    def test_private_space_lookup_is_bound_to_the_signed_agent_and_current_mode(self):
+        path = "/v1/agent-private-space"
+        context = {"version": 1, "purpose": "private-inventory"}
+        claims = {"mars_context": json.dumps(context)}
+        auth = self.bearer(claims=claims)
+        empty = (200, {"space": None})
+        self.configure(personal=False, team=True)
+        self.grant(120)
+        self.assertEqual(exchange(self.endpoint, path, auth), empty)
+        self.configure(personal=True)
+        self.assertEqual(exchange(self.endpoint, path, auth), (200, {"space": self.a}))
+        self.assertEqual(exchange(self.endpoint, path, self.bearer("agent-b", claims=claims)), empty)
+        self.catalog.create_space("workspace-b", "agent", "agent-a", issuer="https://other.test/oidc")
+        with closing(self.catalog.connect()) as db, db:
+            set_modes(db, ISSUER, "workspace-b", "agent-a", personal=True)
+        other = self.bearer(claims={**claims, "workspace_id": "workspace-b"})
+        self.assertEqual(exchange(self.endpoint, path, other), empty)
+        self.assertEqual(exchange(self.endpoint, path + "?agent=agent-b", auth)[0], 400)
+        self.assertEqual(exchange(self.endpoint, path + "?space=" + self.b, auth)[0], 400)
+        for token in ("", self.bearer(), self.sync, self.bearer(claims={"mars_context": "{}"}),
+                      self.bearer(claims={"mars_context": json.dumps({**context, "agent": "agent-b"})}),
+                      self.bearer(claims={"mars_context": json.dumps({"version": 1, "purpose": "inventory",
+                                                                     "requester": "owner"})})):
+            self.assertEqual(exchange(self.endpoint, path, token)[0], 403)
+        self.assertEqual(exchange(self.endpoint, "/v1/agent-shared-spaces", auth)[0], 403)
+        private = f"/v1/spaces/{self.a}/private-memory"
+        self.assertEqual(exchange(self.endpoint, private + "/manifest", auth)[0], 401)
+        self.assertEqual(exchange(self.endpoint, private, auth, {"operation": "list"})[0], 401)
+        self.configure(personal=False)
+        self.assertEqual(exchange(self.endpoint, path, auth), empty)
+
     def test_inventory_paginates_tied_names_and_rechecks_both_grants_by_id(self):
         path = "/v1/agent-shared-spaces"
         auth = self.bearer(claims={"mars_context": json.dumps(

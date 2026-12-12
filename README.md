@@ -200,6 +200,8 @@ python3 -m ledger.scoped --data "$MARS_DATA" private-prepare \
 
 回滚时先停机并按上文冻结。将命令中的 `private-prepare` 换成 `private-stage-restore`，加 `--freeze-id "$FREEZE_ID"`，不带 `--activate`。它校验冻结快照并返回 Computer 的 `stage`，保留冻结和当前目录。只有所有者在 CoForge 确认恢复、状态为 `native` 后才重启。下次切回同一个 MARS Space 时使用 `private-prepare` 加 `--freeze-id "$FREEZE_ID" --activate`，原有历史必须完整保留。
 
+恢复暂存需要工作区根目录可写，并且与目标 Agent 目录位于同一文件系统。Computer 先写入本次命令专用的临时工作区。只有磁盘回执、Agent 绑定、版本摘要和冻结编号全部匹配，才会把暂存目录移入目标 Agent 工作区。校验失败或 Computer 超时会清理本次临时副本。同名暂存目录会导致操作中止，已存在的暂存和回滚备份保持原样。
+
 #### 托管用户通过 CoForge 登录
 
 注册 CoForge App 时使用 `<app-origin>/coforge/login/callback` 作为回调，并授权 `openid profile identity`。有受信 HTTPS 入口时，给同一个 `serve` 命令再加 `--coforge-client-secret-file`，用该文件提供 App 的客户端密钥。对浏览器公开托管登录页 `/`、`/coforge/portal.css`、`/coforge/portal.js`、`/coforge/login`、`/coforge/login/callback`、`/coforge/session` 和 `/coforge/logout`。

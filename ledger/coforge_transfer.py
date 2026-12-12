@@ -3,6 +3,7 @@ from contextlib import closing
 import json
 from pathlib import Path
 import re
+import stat
 import subprocess
 from tempfile import TemporaryDirectory
 
@@ -31,6 +32,49 @@ def _verify(receipt, expected):
     if (type(receipt.get("count")) is not int or type(receipt.get("revisions")) is not int
             or receipt != expected):
         raise ValueError("Computer receipt does not match the private snapshot")
+
+
+def _agent_dir(root, binding):
+    agent = root / binding["workspace"] / "agents" / binding["agent"]
+    for directory in (root, agent.parent.parent, agent.parent, agent):
+        if not stat.S_ISDIR(directory.lstat().st_mode):
+            raise ValueError("Expected an ordinary Computer workspace directory")
+    return agent
+
+
+def _stage(records, binding, computer, root, path, receipt, freeze_id):
+    # Only expose a usable stage after all checks. A failed Computer (including a
+    # timeout or an unusable receipt) cannot strand a copy in the live workspace.
+    target = _agent_dir(root, binding)
+    original = target.lstat()
+    with TemporaryDirectory(prefix=".coforge-stage-", dir=root) as scratch:
+        temporary = Path(scratch)
+        agent = temporary / binding["workspace"] / "agents" / binding["agent"]
+        agent.mkdir(parents=True)
+        result = _computer(computer, "stage-restore", temporary, binding, path)
+        name = result.pop("stage", None)
+        if not isinstance(name, str) or not re.fullmatch(r"\.private-memory-restore-[a-zA-Z0-9]{6}", name):
+            raise ValueError("Computer returned an invalid restore stage")
+        _verify(result, receipt)
+        source = _agent_dir(temporary, binding) / name
+        marker = source / "restore-manifest.json"
+        if (not stat.S_ISDIR(source.lstat().st_mode)
+                or not stat.S_ISREG(marker.lstat().st_mode) or marker.stat().st_size > 4096
+                or json.loads(marker.read_bytes()) != {"binding": binding, "sha256": receipt["sha256"]}):
+            raise ValueError("Restore stage does not match the Computer receipt")
+        # The writer lock keeps the freeze stable until the same-volume rename.
+        # Never remove anything in the real workspace, even on a name collision.
+        with records.store.connect(write=True) as db:
+            records.require_freeze(db, freeze_id)
+            records.verify_manifest(db, receipt, binding)
+            current = _agent_dir(root, binding).lstat()
+            if (current.st_dev, current.st_ino) != (original.st_dev, original.st_ino):
+                raise RevisionConflict("Computer workspace changed during restore staging")
+            destination = target / name
+            if destination.exists() or destination.is_symlink():
+                raise RevisionConflict("Restore stage already exists")
+            source.rename(destination)
+        return name
 
 
 def prepare(catalog, binding, computer: Path, root: Path, *, restore=False, freeze_id=None, activate=False):
@@ -63,13 +107,7 @@ def prepare(catalog, binding, computer: Path, root: Path, *, restore=False, free
                 raise RevisionConflict("Private memory freeze has changed")
             records.export_file(path, binding)
             _verify(transfer_manifest(PrivateRecords.read_transfer(path, binding), binding), receipt)
-            result = _computer(computer, "stage-restore", root, binding, path)
-            stage = result.pop("stage", None)
-            if not isinstance(stage, str) or not re.fullmatch(r"\.private-memory-restore-[a-zA-Z0-9]{6}", stage):
-                raise ValueError("Computer returned an invalid restore stage")
-            _verify(result, receipt)
-            if records.manifest(binding) != {**receipt, "freezeId": freeze_id}:
-                raise RevisionConflict("Private memory changed during restore staging")
+            stage = _stage(records, binding, computer, root, path, receipt, freeze_id)
             return {"space": space, "manifest": receipt, "stage": stage, "freezeId": freeze_id}
 
         receipt = _computer(computer, "export", root, binding, path)

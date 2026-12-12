@@ -282,6 +282,8 @@ WorkBuddy 可用相同命令和参数配置一个 `stdio` MCP 服务。选择当
 
 ## 验证
 
+[自动检查](.github/workflows/ci.yml) 在拉取请求更新、推送到 `main` 或手动触发时运行。先验证未安装可选依赖的本地记忆，再验证 CoForge 身份、迁移与回滚、空间隔离、撤权和跨客户端交接。Chromium 会检查同版本冲突保留原记录和新版导入。Pi 和 Codex 使用临时目录及本地模拟推理服务。检查不使用生产凭证，不部署服务。WorkBuddy 真机和真实 CoForge 部署需单独验收。
+
 ```bash
 python3 -m compileall -q ledger connectors tests
 python3 tests/storage_smoke.py
@@ -289,6 +291,7 @@ python3 tests/knowledge_smoke.py
 python3 tests/background_smoke.py
 python3 tests/scoped_smoke.py
 python3 tests/private_records_smoke.py
+python3 tests/retrieval_fill_smoke.py
 python3 tests/scoped_mcp_smoke.py
 python3 tests/scoped_http_mcp_smoke.py
 python3 tests/coforge_sync_smoke.py
@@ -302,4 +305,12 @@ node --check web/app.js
 
 接口行为参考 [Pi 扩展文档](https://docs.pi.dev/latest/extensions) 和 [Codex Hook 文档](https://learn.chatgpt.com/docs/hooks)。
 
-安装可选的 CoForge 签名验证依赖后，运行 `python3 tests/coforge_identity_smoke.py` 和 `python3 tests/coforge_login_smoke.py`。测试在本地签发临时密钥，无需安装真实 App。
+在虚拟环境中验证 CoForge 集成。测试在本地签发临时密钥，迁移测试使用模拟 Computer，无需安装真实 App。
+
+```bash
+python3 -m pip install -r requirements-coforge.txt
+python3 tests/coforge_identity_smoke.py
+python3 tests/coforge_login_smoke.py
+python3 tests/coforge_access_sync_smoke.py
+python3 tests/coforge_transfer_smoke.py
+```

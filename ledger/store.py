@@ -339,6 +339,8 @@ class Store:
                         db.execute("UPDATE entries SET revision=? WHERE id=?", (revision, entry_id))
                     return {"id": entry_id, "saved": False, "reason": "unchanged", "revision": revision,
                             "count": len(messages), "checkpoint": old["updated_at"]}
+                elif revision == old["revision"]:
+                    return {"id": entry_id, "saved": False, "reason": "revision conflict"}
                 title = old["title"]
                 labels = json.loads(old["tags"])
                 db.execute("UPDATE entries SET updated_at=?, revision=? WHERE id=?", (timestamp, revision, entry_id))

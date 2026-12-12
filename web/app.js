@@ -517,7 +517,7 @@ function transcriptEditor() {
     if (!chosen) { info.textContent = "请选择 JSONL 会话文件。"; return; }
     if (chosen.size > 28 * 1024 * 1024) { info.textContent = "大型会话请使用命令行导入器。"; return; }
     const source = type.value;
-    const data = { content: await chosen.text(), source, space };
+    const data = { content: await chosen.text(), source, space, revision: chosen.lastModified * 1000 };
     const response = await api("import-transcript", { method: "POST", data });
     approved = response.eligible ? { chosen, source, data } : null;
     info.textContent = "找到 " + response.count + " 条消息。" + (approved ? " 点击保存以导入。" : " 至少需要一问一答。");
@@ -527,6 +527,9 @@ function transcriptEditor() {
       throw new Error("请先预览当前选择的会话");
     }
     const result = await api("import-transcript", { method: "POST", data: { ...approved.data, apply: true } });
+    if (result.reason === "revision conflict") {
+      throw new Error("库中已有相同版本，但内容不同。请导入修改时间更新的会话文件。");
+    }
     toast(result.saved ? "会话已导入" : "库中已有相同或更新的会话");
     showRoute("threads", result.id || "");
   });

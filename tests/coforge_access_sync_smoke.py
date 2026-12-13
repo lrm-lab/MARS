@@ -25,6 +25,9 @@ class AccessSyncSmoke(unittest.TestCase):
         directory = resources.enter_context(TemporaryDirectory())
         self.catalog = SpaceCatalog(directory, coforge=verifier)
         self.endpoint = resources.enter_context(scoped_server(self.catalog))
+        self.live = {}
+        resources.enter_context(patch("ledger.coforge_access_sync.source_roster",
+                                      side_effect=lambda target, **_: self.live[target]))
         self.first = self.scope("first")
         self.second = self.scope("second")
         with closing(self.catalog.connect()) as db, db:
@@ -49,6 +52,7 @@ class AccessSyncSmoke(unittest.TestCase):
                 "agents": [{"id": agent, "name": "a-handle-can-change"} for agent in members]}
 
     def grant(self, scope, *members):
+        self.live[scope["channel_target"]] = self.roster(scope, *members)
         return refresh(self.catalog, scope, read_roster=lambda _: self.roster(scope, *members))[0]
 
     def read(self, scope, agent):
@@ -105,6 +109,77 @@ class AccessSyncSmoke(unittest.TestCase):
         self.assertEqual(self.read(self.first, self.b), 403)
         with self.assertRaises(ValueError):
             refresh(self.catalog, self.first, read_roster=lambda _: self.roster(self.second, self.b))
+
+    def test_live_revocation_and_unavailable_roster_close_every_read_path(self):
+        from ledger.coforge_app import APP_PREFIX, manifest
+        scope = self.first
+        space = scope["space"]
+        self.grant(scope, self.a, self.b)
+        token = self.token(self.b)
+        sync = self.catalog.issue(space, "mirror", "sync")["token"]
+        path = f"/v1/spaces/{space}/mirrors/{uuid4()}"
+        event = {"source_channel_id": scope["channel_id"], "version": 1, "state": "active",
+                 "title": "Release", "body": "Monday", "source_url": "https://coforge.test/release"}
+        status, mirror = exchange(self.endpoint, path, sync, event, "PUT")
+        self.assertEqual(status, 200)
+        direct = url(space, "/" + mirror["entry_id"])
+        search = url(space, "?q=Release")
+        rpc = dict(jsonrpc="2.0", id=1, method="tools/call",
+                   params={"name": "mars_search", "arguments": {"q": "Release"}})
+        with scoped_server(self.catalog, manifest("https://mars.test")) as origin:
+            def check(expected):
+                for endpoint, payload in [(direct, None), (search, None), (APP_PREFIX + direct[3:], None),
+                                          (APP_PREFIX + search[3:], None), (f"/v1/spaces/{space}/mcp", rpc)]:
+                    status, data = exchange(origin, endpoint, token, payload)
+                    self.assertEqual(status, expected)
+                    if expected != 200:
+                        self.assertNotIn("Monday", str(data))
+                self.assertEqual(bool(exchange(origin, APP_PREFIX + "/spaces", token)[1]["items"]), expected == 200)
+            check(200)
+            self.live["#first"] = self.roster(scope, self.a)
+            check(403)
+            self.live["#first"] = self.roster(self.second, self.b)
+            check(403)
+            with patch("ledger.coforge_access_sync.source_roster", side_effect=OSError("offline")):
+                check(403)
+            with patch("ledger.coforge_access_sync.source_roster",
+                       side_effect=[self.roster(scope, self.b), self.roster(scope)]):
+                self.assertEqual(exchange(origin, direct, token)[0], 403)
+
+    def test_bound_space_rejects_independent_and_sync_readers(self):
+        space = self.first["space"]
+        with closing(self.catalog.connect()) as db, db:
+            legacy = self.catalog.mint_credential(db, space, "former", "read")["token"]
+        sync = self.catalog.issue(space, "mirror", "sync")["token"]
+        for token in (legacy, sync):
+            self.assertEqual(exchange(self.endpoint, url(space), token)[0], 403)
+            self.assertEqual(exchange(self.endpoint, f"/v1/spaces/{space}/mcp", token,
+                                      {"jsonrpc": "2.0", "id": 1, "method": "tools/list"})[0], 403)
+        with self.assertRaises(ValueError):
+            self.catalog.issue(space, "member", "read")
+
+    def test_unleased_legacy_mirror_hidden_and_new_mirror_has_finite_lifetime(self):
+        scope = self.first
+        space = scope["space"]
+        self.grant(scope, self.a)
+        auth = self.token(self.a)
+        sync = self.catalog.issue(space, "mirror", "sync")["token"]
+        path = f"/v1/spaces/{space}/mirrors/{uuid4()}"
+        event = {"source_channel_id": scope["channel_id"], "version": 1, "state": "active",
+                 "title": "Review", "body": "Monday", "source_url": "https://coforge.test/release"}
+        with patch("ledger.team_mirror.time", return_value=100):
+            status, result = exchange(self.endpoint, path, sync, event, "PUT")
+        self.assertEqual(status, 200)
+        direct = url(space, "/" + result["entry_id"])
+        with patch("ledger.scoped.time", return_value=101):
+            self.assertEqual(exchange(self.endpoint, direct, auth)[0], 200)
+        with patch("ledger.scoped.time", return_value=401):
+            self.assertEqual(exchange(self.endpoint, direct, auth)[0], 404)
+            self.assertEqual(exchange(self.endpoint, url(space), auth)[1]["items"], [])
+        with self.catalog.store(space).connect(write=True) as db:
+            db.execute("UPDATE team_mirror_receipts SET refreshed_until=NULL")
+        self.assertEqual(exchange(self.endpoint, direct, auth)[0], 404)
+        self.assertEqual(exchange(self.endpoint, url(space), auth)[1]["items"], [])
 
     def test_bound_space_rejects_mirrors_from_a_different_channel(self):
         scope = self.first

@@ -22,6 +22,10 @@ CREATE TABLE IF NOT EXISTS coforge_channel_spaces (
     space TEXT PRIMARY KEY REFERENCES coforge_spaces(space),
     channel TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS coforge_live_rosters (
+    space TEXT PRIMARY KEY REFERENCES coforge_channel_spaces(space),
+    target TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS coforge_roster_generations (
     space TEXT PRIMARY KEY REFERENCES coforge_channel_spaces(space),
     generation INTEGER NOT NULL,

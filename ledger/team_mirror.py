@@ -30,11 +30,11 @@ class MirrorConflict(ValueError):
     pass
 
 
-def provenance(db, entry, now):
+def provenance(db, entry, now, *, require_lease=False):
     row = db.execute("""SELECT m.source_id, coalesce(r.revision,m.source_version) AS source_version, m.source_url
         FROM team_mirror m LEFT JOIN team_mirror_receipts r ON r.source_id=m.source_id
-        WHERE m.entry=? AND m.state='active' AND (r.refreshed_until IS NULL OR r.refreshed_until>?)""",
-                     (entry, now)).fetchone()
+        WHERE m.entry=? AND m.state='active' AND ((? AND r.refreshed_until IS NULL) OR r.refreshed_until>?)""",
+                     (entry, not require_lease, now)).fetchone()
     return dict(row) if row else None
 
 

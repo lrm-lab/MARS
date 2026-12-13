@@ -6,6 +6,7 @@ from time import time
 from types import SimpleNamespace
 from uuid import uuid4
 import unittest
+from unittest.mock import patch
 import json
 from hashlib import sha256
 
@@ -179,7 +180,16 @@ class IdentitySmoke(unittest.TestCase):
         owner.grant(group, {"member": "agent-b", "role": None, "kind": "agent"})
         self.assertEqual(recall(signed)[0], 403)
         self.assertEqual(recall(token(agents=["agent-a"]))[0], 200)
-        owner.grant(group, {"member": "reader", "role": None})
+        store = self.catalog.store(group)
+        search = store.search
+
+        def revoke_during_search(**kwargs):
+            rows = search(**kwargs)
+            owner.grant(group, {"member": "reader", "role": None})
+            return rows
+
+        with patch.object(store, "search", side_effect=revoke_during_search):
+            self.assertEqual(recall(token(agents=["agent-a"]))[0], 403)
         self.assertEqual(recall(token(agents=["agent-a"]))[0], 403)
         with self.assertRaises(ValueError):
             self.catalog.issue(group, "ghost", "read")
@@ -302,7 +312,11 @@ class IdentitySmoke(unittest.TestCase):
         self.assertEqual(exchange(self.endpoint, listing, self.bearer())[1], {"items": []})
         self.configure(personal=True, team=True)
         self.grant(300)
-        reader = self.catalog.issue(self.team, "reader", "read")["token"]
+        with self.assertRaises(ValueError):
+            self.catalog.issue(self.team, "reader", "read")
+        with closing(self.catalog.connect()) as db, db:
+            reader = self.catalog.mint_credential(db, self.team, "reader", "read")["token"]
+        self.assertEqual(exchange(self.endpoint, url(self.team), reader)[0], 403)
         self.assertEqual(exchange(self.endpoint, listing, reader)[0], 401)
         _, spaces = exchange(self.endpoint, listing, self.bearer())
         self.assertEqual({self.team}, {space["id"] for space in spaces["items"]})

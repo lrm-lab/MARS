@@ -78,6 +78,23 @@ def main():
                 assert exchange(endpoint, source_status, viewer)[0] == 403
                 assert exchange(endpoint, source_status, sync)[1]["version"] == 1
 
+            # Invalid files must never imply an empty allowlist. A complete
+            # empty list is an explicit withdrawal even after a worker restart.
+            original = config.read_text()
+            config.write_text(json.dumps({**json.loads(original), "records": []}))
+            with patch("ledger.scoped.time", return_value=110):
+                with patch("ledger.coforge_sync.MirrorClient.send", side_effect=OSError("offline")):
+                    assert replicate(config)[0]["failed"] == 1
+                assert exchange(endpoint, search_route, viewer)[1]["items"]
+                assert replicate(config)[0]["deleted"] == 1
+                assert exchange(endpoint, search_route, viewer)[1]["items"] == []
+                assert exchange(endpoint, url(space, "/" + first["id"]), viewer)[0] == 404
+                assert replicate(config)[0]["deleted"] == 0
+            config.write_text(original)
+            with patch("ledger.team_mirror.time", return_value=100), patch("ledger.scoped.time", return_value=105):
+                assert replicate(config, read_source=lambda _: source)[0]["active"] == 1
+                first = exchange(endpoint, search_route, viewer)[1]["items"][0]
+
             def unavailable(_):
                 raise OSError("Source timed out")
 
@@ -117,7 +134,9 @@ def main():
                 assert exchange(endpoint, search_route, viewer)[1]["items"] == []
                 assert replicate(config, read_source=lambda _: v2)[0]["active"] == 1
                 archived = {**v2, "revision": 3, "status": "archived"}
+                before_archive = exchange(endpoint, search_route, viewer)[1]["items"][0]
                 assert replicate(config, read_source=lambda _: archived)[0]["archived"] == 1
+                assert exchange(endpoint, url(space, "/" + before_archive["id"]), viewer)[0] == 404
                 assert exchange(endpoint, search_route, viewer)[1]["items"] == []
     print("CoForge allowlisted sync passed config recovery, revision fidelity, scope change, lease expiry and archive")
 

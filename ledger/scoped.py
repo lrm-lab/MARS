@@ -10,7 +10,7 @@ from pathlib import Path
 import re
 import secrets
 import sqlite3
-from time import time
+from time import monotonic, time
 from urllib.parse import parse_qs, urlsplit
 import uuid
 
@@ -172,6 +172,9 @@ class SpaceCatalog:
                 raise ValueError("Unknown Space")
             if db.execute("SELECT 1 FROM browser_personal_spaces WHERE space=?", (space,)).fetchone():
                 raise ValueError("Use the signed-in portal for hosted credentials")
+            if (scope["kind"] == "team" and role == "read"
+                    and db.execute("SELECT 1 FROM coforge_spaces WHERE space=?", (space,)).fetchone()):
+                raise ValueError("CoForge team readers require a signed Agent identity")
             if role not in SPACE_ROLES[scope["kind"]]:
                 raise ValueError("Role is unavailable for this Space kind")
             if scope["kind"] in {"user", "agent"} and scope["owner"] != subject:
@@ -200,7 +203,27 @@ class SpaceCatalog:
         except InvalidAgentToken:
             raise RequestError(401, "Invalid CoForge Agent credential") from None
         with closing(self.connect()) as db:
-            return accessible_spaces(db, identity, space, team_only=team_only)
+            candidates = accessible_spaces(db, identity, space, team_only=team_only)
+            if not candidates:
+                return []
+            bindings = {row["space"]: row for row in db.execute("""SELECT c.space, c.channel, l.target
+                FROM coforge_channel_spaces c LEFT JOIN coforge_live_rosters l ON c.space=l.space
+                WHERE c.space IN (SELECT value FROM json_each(?))""",
+                (json.dumps([item["id"] for item in candidates]),))}
+        if not bindings:
+            return candidates
+        # A separate process maintains the upper bound. Never hold the catalog
+        # transaction across a live CoForge request, or trust a renamed channel.
+        from .coforge_access_sync import live_member
+        _, workspace, agent = identity
+        deadline = monotonic() + 5
+        visible = []
+        for item in candidates:
+            bound = bindings.get(item["id"])
+            if bound is None or (monotonic() < deadline and live_member(
+                    bound["target"], workspace, bound["channel"], agent)):
+                visible.append(item)
+        return visible
 
     def authorize(self, authorization, space, roles, *, app_only=False):
         bearer = None if app_only else TOKEN.fullmatch(authorization)
@@ -212,13 +235,16 @@ class SpaceCatalog:
                     return kind
             raise RequestError(403, "Space permission denied")
         with closing(self.connect()) as db:
-            grant = db.execute("""SELECT c.space, c.role, s.kind FROM credentials c
+            grant = db.execute("""SELECT c.space, c.role, s.kind,
+                EXISTS (SELECT 1 FROM coforge_spaces WHERE space=c.space) AS bound FROM credentials c
                 JOIN spaces s ON s.id=c.space WHERE c.token_digest=?
                 AND (NOT EXISTS (SELECT 1 FROM browser_personal_spaces WHERE space=c.space)
                   OR EXISTS (SELECT 1 FROM browser_personal_clients WHERE credential=c.id))""",
                                (digest(bearer[1]),)).fetchone()
         if grant is None:
             raise RequestError(401, "Invalid Space credential")
+        if grant["bound"] and grant["kind"] == "team" and grant["role"] != "sync":
+            raise RequestError(403, "CoForge team identity required")
         if grant["space"] != space or grant["role"] not in roles:
             raise RequestError(403, "Space permission denied")
         return grant["kind"]
@@ -237,6 +263,11 @@ class SpaceCatalog:
     @lru_cache(maxsize=128)
     def private_records(self, space):
         return PrivateRecords(self.store(space))
+
+    def bound_team(self, space):
+        with closing(self.connect()) as db:
+            return db.execute("""SELECT 1 FROM coforge_spaces c JOIN spaces s ON s.id=c.space
+                WHERE c.space=? AND s.kind='team'""", (space,)).fetchone() is not None
 
     def coforge_channel(self, space):
         with closing(self.connect()) as db:
@@ -411,6 +442,9 @@ class ScopedHandler(JsonHandler):
                 channel = catalog.coforge_channel(space)
                 if channel is not None and source_channel != channel:
                     raise RequestError(403, "Mirror source channel does not match this Space")
+                if (data.get("state") == "active" and data.get("lease_seconds") is None
+                        and catalog.bound_team(space)):
+                    data["lease_seconds"] = 300
                 result = apply_event(store, source, data)
             else:
                 result = status(store, source)
@@ -421,7 +455,7 @@ class ScopedHandler(JsonHandler):
         if match is None or (write and match[2]) or self.command not in {"GET", "POST"}:
             raise RequestError(404, "Endpoint not found")
         space, entry = match.groups()
-        roles = {"write"} if write else {"read", "write", "sync"}
+        roles = {"write"} if write else {"read", "write"}
         kind = catalog.authorize(authorization, space, roles, app_only=app_only)
         store = catalog.store(space)
         if write:
@@ -431,7 +465,8 @@ class ScopedHandler(JsonHandler):
             item["space"] = space
             self.result(200, item)
         else:
-            self.result(200, self.read_entries(store, space, kind, entry, url.query))
+            result = self.read_entries(store, space, kind, entry, url.query, app_only=app_only)
+            self.result(200, result)
 
     def respond_mcp(self, authorization, space, raw_query, app):
         origin = self.headers.get("Origin")
@@ -474,8 +509,20 @@ class ScopedHandler(JsonHandler):
         else:
             self.result(200, reply)
 
-    def read_entries(self, store, space, kind, entry, raw_query):
+    def read_entries(self, store, space, kind, entry, raw_query, *, app_only=False):
+        result = self.read_snapshot(store, space, kind, entry, raw_query)
+        if kind == "team":
+            self.server.catalog.authorize(self.headers.get("Authorization", ""), space, {"read"},
+                                          app_only=app_only)
+            # A withdrawal or edit may have landed while awaiting the live
+            # roster. Never release a stale body, source, hit count or excerpt.
+            if result != self.read_snapshot(store, space, kind, entry, raw_query):
+                raise RequestError(409, "Team memory changed during read")
+        return result
+
+    def read_snapshot(self, store, space, kind, entry, raw_query):
         now = time()
+        leased = kind == "team" and self.server.catalog.bound_team(space)
         with store.connect() as db:
             db.execute("BEGIN")
             if entry:
@@ -484,7 +531,7 @@ class ScopedHandler(JsonHandler):
                 item = store.get(entry, connection=db)
                 if item["collection"] != "memories":
                     raise KeyError(entry)
-                return self.entry_view(db, item, space, kind, now)
+                return self.entry_view(db, item, space, kind, now, leased)
             query = parse_qs(raw_query, max_num_fields=3)
             if query.keys() - {"q", "limit", "offset"} or any(len(values) != 1 for values in query.values()):
                 raise ValueError("Unknown or repeated search parameter")
@@ -492,16 +539,16 @@ class ScopedHandler(JsonHandler):
             offset = max(0, int(query.get("offset", ["0"])[0]))
             criteria = {"collection": "memories", "query": text, "connection": db,
                         "source": "coforge-team" if kind == "team" else "",
-                        "team_visible_at": now if kind == "team" else None}
+                        "team_visible_at": now if kind == "team" else None, "require_lease": leased}
             limit = query.get("limit", [20])[0]
             result = store.search(**criteria, limit=limit, offset=offset, fill=True)
-            result["items"] = [self.entry_view(db, item, space, kind, now) for item in result["items"]]
+            result["items"] = [self.entry_view(db, item, space, kind, now, leased) for item in result["items"]]
             return result
 
     @staticmethod
-    def entry_view(db, item, space, kind, now):
+    def entry_view(db, item, space, kind, now, leased):
         if kind == "team":
-            item["provenance"] = provenance(db, item["id"], now)
+            item["provenance"] = provenance(db, item["id"], now, require_lease=leased)
             if not item["provenance"]:
                 raise KeyError(item["id"])
         item["space"] = space

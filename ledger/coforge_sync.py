@@ -1,8 +1,10 @@
 """Mirror an explicit allowlist of readable CoForge team-memory heads to MARS."""
 import argparse
+from contextlib import closing
 import json
 from pathlib import Path
 import re
+import sqlite3
 import subprocess
 from time import sleep
 from urllib.error import HTTPError
@@ -83,7 +85,7 @@ class MirrorClient:
 
     def send(self, source_id, event=None):
         token = space_credential(self.token_path)
-        request = Request(self.endpoint + source_id,
+        request = Request(self.endpoint + uuid_argument(source_id, "source_id"),
                           method="GET" if event is None else "PUT",
                           data=None if event is None else json.dumps(event, ensure_ascii=False).encode(),
                           headers={"Authorization": "Bearer " + token, "Content-Type": "application/json"})
@@ -136,10 +138,10 @@ def sync_record(client, source_id, approved, lease, read_source):
     source = read_source(source_id) if enabled else None
     if source is not None and (source.get("channelId"), source.get("projectId")) != (channel, project):
         source = None
-    if source is None and mirror is None:
+    if source is None and mirror is None and enabled:
         return "unavailable"
     sequence = mirror["version"] if mirror else 0
-    revision = source.get("revision") if source is not None else mirror["source_revision"]
+    revision = source.get("revision") if source is not None else (mirror["source_revision"] if mirror else 1)
     if type(revision) is not int or revision < 1:
         raise ValueError("CoForge returned an invalid revision")
     state = source.get("status") if source is not None else "deleted"
@@ -160,7 +162,10 @@ def sync_record(client, source_id, approved, lease, read_source):
 
 
 def replicate(config_path, *, read_source=source_entry):
-    settings = json.loads(config_path.read_text())
+    # Reserve every ID durably before the first network write. A crash or a
+    # lost response must not make a removed record disappear from our worklist.
+    snapshot = config_path.read_bytes()
+    settings = json.loads(snapshot)
     if not isinstance(settings, dict):
         raise ValueError("Expected a synchronization configuration object")
     lease = settings.get("lease_seconds", 300)
@@ -169,12 +174,41 @@ def replicate(config_path, *, read_source=source_entry):
     records = approved_records(settings)
     client = MirrorClient(settings["mars_origin"], settings["space"], config_path.parent / settings["token_file"])
     counts = {"active": 0, "archived": 0, "deleted": 0, "unavailable": 0, "failed": 0}
-    for source_id, approval in records.items():
-        try:
-            state = sync_record(client, source_id, approval, lease, read_source)
-            counts[state] += 1
-        except (OSError, KeyError, TypeError, ValueError):
-            counts["failed"] += 1
+    journal = config_path.with_name(config_path.name + ".state.sqlite3")
+    journal.touch(mode=0o600, exist_ok=True)
+    binding = json.dumps([http_origin(settings["coforge_origin"]), client.endpoint])
+    with closing(sqlite3.connect(journal)) as db:
+        with db:
+            db.execute("BEGIN IMMEDIATE")
+            if config_path.read_bytes() != snapshot:
+                raise ValueError("Synchronization configuration changed")
+            db.execute("CREATE TABLE IF NOT EXISTS tracked (id TEXT PRIMARY KEY, channel TEXT, binding TEXT)")
+            for identifier, channel, saved in db.execute("SELECT id, channel, binding FROM tracked"):
+                if binding != saved or (identifier in records and records[identifier][0] != channel):
+                    raise ValueError("Withdraw the previous scope before changing the Space or channel")
+            db.executemany("INSERT OR IGNORE INTO tracked VALUES (?, ?, ?)",
+                           ((key, item[0], binding) for key, item in records.items()))
+        with db:
+            db.execute("BEGIN IMMEDIATE")
+            saved = {}
+            for identifier, channel, prior in db.execute("SELECT id, channel, binding FROM tracked"):
+                if prior != binding or (identifier in records and records[identifier][0] != channel):
+                    raise ValueError("Concurrent synchronization changed the scope")
+                saved[identifier] = channel
+            removed = {key: (channel, None, None, False) for key, channel in saved.items() if key not in records}
+            disabled = {key: item for key, item in records.items() if not item[3]}
+            for source_id, approval in {**removed, **disabled, **records}.items():
+                if config_path.read_bytes() != snapshot:
+                    raise ValueError("Synchronization configuration changed")
+                if source_id not in saved:
+                    raise ValueError("Concurrent synchronization changed the worklist")
+                try:
+                    state = sync_record(client, source_id, approval, lease, read_source)
+                    counts[state] += 1
+                    if source_id in removed and state in ("deleted", "unavailable"):
+                        db.execute("DELETE FROM tracked WHERE id=?", (source_id,))
+                except (OSError, KeyError, TypeError, ValueError):
+                    counts["failed"] += 1
     return counts, lease
 
 
@@ -187,14 +221,14 @@ def main():
         while True:
             try:
                 counts, lease = replicate(args.config)
-            except (OSError, KeyError, TypeError, ValueError) as error:
+            except (OSError, sqlite3.Error, KeyError, TypeError, ValueError) as error:
                 if not args.watch:
                     parser.exit(1, f"CoForge MARS synchronization could not start ({type(error).__name__})\n")
                 counts, lease = {"failed": type(error).__name__}, 30
             print(json.dumps(counts), flush=True)
             if not args.watch:
                 return min(counts["failed"], 1)
-            sleep(lease / 3)
+            sleep(min(5, lease / 3) if counts.get("failed") else lease / 3)
     except KeyboardInterrupt:
         return 0
 

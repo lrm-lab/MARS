@@ -418,7 +418,7 @@ class Store:
             return item
 
     def search(self, space="default", collection="", query="", source="", limit=50, offset=0, relaxed=False,
-               *, connection=None, team_visible_at=None, fill=False, exclude_ids=()):
+               *, connection=None, team_visible_at=None, require_lease=False, fill=False, exclude_ids=()):
         if collection and collection not in COLLECTIONS:
             raise ValueError("Unknown collection")
         query = string(query, "search", 400)
@@ -440,8 +440,8 @@ class Store:
             where.append("""EXISTS (SELECT 1 FROM team_mirror m
                 LEFT JOIN team_mirror_receipts r ON r.source_id=m.source_id
                 WHERE m.entry=e.id AND m.state='active'
-                    AND (r.refreshed_until IS NULL OR r.refreshed_until>?))""")
-            args.append(team_visible_at)
+                    AND ((? AND r.refreshed_until IS NULL) OR r.refreshed_until>?))""")
+            args.extend((not require_lease, team_visible_at))
         if query:
             where.append("NOT EXISTS (SELECT 1 FROM topic_reviews r WHERE r.topic=e.id AND r.state='dismissed')")
             where.append("NOT EXISTS (SELECT 1 FROM consolidated_memories d WHERE d.duplicate=e.id)")

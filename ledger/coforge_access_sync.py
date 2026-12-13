@@ -16,10 +16,10 @@ CHANNEL = re.compile(r"#[a-z0-9][a-z0-9_-]{0,31}")
 CHANNEL_WITHDRAWN = {"NOT_FOUND", "ACCESS_DENIED", "FORBIDDEN"}
 
 
-def source_roster(target):
+def source_roster(target, *, timeout=10):
     try:
         response = subprocess.run(["coforge", "channel", "members", "--target", target, "--json"],
-                                  text=True, capture_output=True, timeout=10, check=False)
+                                  text=True, capture_output=True, timeout=timeout, check=False)
     except subprocess.TimeoutExpired:
         raise OSError("CoForge roster timed out") from None
     if response.returncode:
@@ -69,7 +69,20 @@ def refresh(catalog, config, *, read_roster=source_roster):
         db.execute("BEGIN IMMEDIATE")
         result = replace_channel_grants(db, issuer, workspace, space, generation,
                                         agents if allowed is None else agents & allowed, seconds)
+        if not result.get("superseded"):
+            db.execute("""INSERT INTO coforge_live_rosters VALUES (?, ?)
+                ON CONFLICT(space) DO UPDATE SET target=excluded.target""", (space, target))
     return result, seconds
+
+
+def live_member(target, workspace, channel, agent):
+    """A cached grant is only a ceiling. Never rely on it during a roster outage."""
+    if not isinstance(target, str) or not CHANNEL.fullmatch(target):
+        return False
+    try:
+        return agent in roster_agents(source_roster(target, timeout=3), workspace, channel)
+    except (OSError, KeyError, TypeError, ValueError, RecursionError):
+        return False
 
 
 def main():

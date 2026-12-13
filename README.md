@@ -155,7 +155,7 @@ python3 -m ledger.scoped --data ./scoped-data serve
 | --- | --- |
 | `user`、`agent` | 私有空间所有者可获得 `read` 或 `write`。受信 CoForge 宿主另用 `private` 凭证访问对应 Agent 的结构化个人记忆 |
 | `shared` | 受邀协作者可获得 `read` 或 `write` |
-| `team` | CoForge 团队投影成员可获得 `read`，专用同步主体可获得 `sync` |
+| `team` | 绑定 CoForge 的团队空间只接受签名 Agent 读取。独立团队空间可发 `read`。同步主体仅可用 `sync` 写入和查询同步状态 |
 
 - `GET /v1/spaces/{space}/entries` 支持 `q`、`limit` 和 `offset`。
 - `GET /v1/spaces/{space}/entries/{id}` 读取该空间的长期记忆。
@@ -169,12 +169,18 @@ python3 -m ledger.scoped --data ./scoped-data serve
 
 用可选的 `requirements-coforge.txt` 安装 App 签名验证依赖。通过 `create-space --issuer` 将团队 Space 绑定到可信 CoForge issuer。用 `coforge-agent --team` 开启指定 Agent 的团队检索，用 `coforge-team-access --space … --seconds …` 添加短时团队授权，设 `--seconds 0` 可撤销。两个命令都要求 `--issuer`、`--workspace` 和 `--agent`。团队同步主体使用单独的凭证调用投影入口。
 
-启动时为 `serve` 提供 `--coforge-issuer`、`--coforge-audience` 和 `--app-origin`。通过受信 HTTPS 入口发布 `/.well-known/coforge-agent-manifest.json` 和 `/coforge/actions/` 下的三个团队只读操作。源同步、私有操作和 Space 管理由内部服务访问。接入真实数据前，需要有实时的 CoForge 访问校验与同步事件来维护本地授权，试用令牌由本机管理员管理。
+启动时为 `serve` 提供 `--coforge-issuer`、`--coforge-audience` 和 `--app-origin`。通过受信 HTTPS 入口发布 `/.well-known/coforge-agent-manifest.json` 和 `/coforge/actions/` 下的三个团队只读操作。源同步、私有操作和 Space 管理由内部服务访问。绑定 CoForge 的团队空间禁发独立读取凭据，旧凭据也无法读取。同步凭据不能搜索或读取原文。未绑定频道的项目空间由管理员维护短期 Agent 授权，不跟踪频道变动。
 
 可用 `python3 -m ledger.coforge_sync --config /path/to/approved-records.json --watch` 从有权限的 CoForge Agent 持续读取已审核条目。配置包含 `coforge_origin`、`mars_origin`、目标 `space`、`token_file`、`lease_seconds` 和显式 `records`。每个条目指定 `id`、`channel_id`、`project_id`、`source_url`，无归属字段用 `null`。把原条目标成 `enabled: false` 可立刻撤回。范围变化、原记录归档或权限拒绝会退出召回。同步暂时失败时，上次确认的内容在租期截止后从检索与直读失效。同一 CoForge 版本连续刷新保留原来源版本。
 `--watch` 在配置暂时无法读取或校验失败时，每隔 10 秒重读文件。已同步的条目仍按原租期失效，配置恢复后继续同步。
 
-以频道成员为准的 Space 使用 `create-space --kind team --issuer <CoForge issuer> --channel-id <频道 UUID>`。在同一个目录运行 `python3 -m ledger.coforge_access_sync --data /path/to/data --config /path/to/roster.json --watch`，由有频道读取权的 CoForge Agent 读取成员。配置包含 `issuer`、工作区 UUID `workspace`、`space`、`channel_id`、`channel_target` 和可选的 `agents` 白名单。每个 Agent 仍需自行启用团队检索。退出频道的成员在下一次成功读取成员表时撤权，过时响应无法恢复授权。临时无法读取时，到期的租期自动退出授权。该 Space 只接受带相同频道 UUID 的源记录，频道归档后停止跨工具访问。
+清单撤回与升级
+
+- 同步器在清单旁维护 `<清单名>.state.sqlite3`，记录源 ID、频道和目标绑定。目录必须可写。保留这个文件，移动清单时一起迁移。每个源记录只应由一个同步配置管理。升级时先用原完整清单成功同步一次，再删项。已经丢失清单或状态文件时，需要将原 ID 放回并设 `enabled: false` 明确撤回。
+- 成功解析新清单后，优先撤下已移除和显式停用的记录。有效的空数组表示撤下已跟踪的全部条目。损坏的清单不触发批量删除。更换频道、Space 或服务地址前，先在原目标完成撤回。收到删除确认后才清理跟踪状态。检查 `failed` 和 `deleted` 计数，失败后自动重试或重新执行单次同步。仅编辑文件不会同步通知服务，需等下一轮或立即运行一次。
+- 绑定 CoForge 的活跃镜像缺省有效期为 300 秒，配置范围 30 至 3600 秒。升级后看不到无有效期的历史镜像，重新同步才能恢复。原文链接仍由 CoForge 校验权限。已交付的内容无法通过撤权追回。
+
+以频道成员为准的 Space 使用 `create-space --kind team --issuer <CoForge issuer> --channel-id <频道 UUID>`。在同一个目录运行 `python3 -m ledger.coforge_access_sync --data /path/to/data --config /path/to/roster.json --watch`，由有频道读取权的 CoForge Agent 读取成员。配置包含 `issuer`、工作区 UUID `workspace`、`space`、`channel_id`、`channel_target` 和可选的 `agents` 白名单。每个 Agent 仍需自行启用团队检索。同步成功后，服务用已核验的频道名实时执行 `coforge channel members`。运行 `serve` 的环境也必须有该命令和读取目标频道的权限。首次成功同步前、实时检查失败、频道归档或身份不匹配时拒绝访问。同步名单、白名单和租期只限定最大授权范围。每次列出空间都会核验频道，过慢的频道可能不显示。App、HTTP 和 MCP 在读取团队内容前和交付前均检查，读取过程中撤回或修改的结果会被丢弃。该 Space 只接受带相同频道 UUID 的源记录，频道归档后停止跨工具访问。
 
 受信 CoForge 宿主通过 `POST /v1/spaces/{space}/private-memory` 调用结构化个人记忆。服务接收显式 `list`、`search`、`get`、`history`、`save`、`archive` 操作，支持单 Space 的 `private` 凭证，以及为 MARS App 签发的短期 CoForge Agent token。签名 token 只能访问发行方、工作区与 Agent 主体全部匹配且已启用个人记忆的 Space。关闭个人开关会立即拒绝已有 Agent token 的后续私有操作。宿主负责确认请求的会话范围。原始文档、历史版本及归档状态可由管理员在单个 Agent Space 内迁移。
 
@@ -222,7 +228,7 @@ python3 -m ledger.scoped --data "$MARS_DATA" private-prepare \
 
 再次从同一条个人记忆发布到同一小组会更新原记录。检索返回最新版本。预览后若成员、权限、原文或已发布版本发生变化，请重新预览。重启服务也会使未提交的预览失效。托管空间请在登录后的门户管理客户端，命令行签发仅用于独立空间。升级前应先检查既有托管空间是否有命令行签发的凭证并改用门户凭证。
 
-CoForge 的成员选择链接只提供待确认对象。核对 ID 和类型后，由小组所有者确认授权。人员和 Agent 分开授权。Web 服务使用签名上下文请求 `GET /v1/agent-shared-spaces` 和 `POST /v1/spaces/{id}/task-recall`，部署时需在 HTTPS 网关转发这些路径。列表只返回 Agent 和其所有者都能访问的小组。任务查询需要执行 Agent、委托人和所有当前受众均有访问权，且请求摘要与签名一致。普通 Agent 令牌不能读取小组，专用令牌也不能访问个人空间。任务召回始终只读，包括授予读写权限的 Agent。
+CoForge 的成员选择链接只提供待确认对象。核对 ID 和类型后，由小组所有者确认授权。人员和 Agent 分开授权。Web 服务使用签名上下文请求 `GET /v1/agent-shared-spaces` 和 `POST /v1/spaces/{id}/task-recall`，部署时需在 HTTPS 网关转发这些路径。列表只返回 Agent 和其所有者都能访问的小组。任务查询需要执行 Agent、委托人和所有当前受众均有访问权，且请求摘要与签名一致。小组检索在查询结束后重新检查成员权限。独立协作小组与频道授权互相独立，成员退出频道时，若还需取消独立小组访问，请在小组移除该成员。普通 Agent 令牌不能读取小组，专用令牌也不能访问个人空间。任务召回始终只读，包括授予读写权限的 Agent。
 
 小组清单每页最多返回 200 项，按名称和空间 ID 排序。响应包含 `nextAfter` 时，以 `?after=<nextAfter>` 取下一页。可用 `?space=<UUID>` 单独核验已选空间。两种操作都重新检查当前人员和 Agent 的权限。游标所在小组已撤权时请从首页刷新。
 

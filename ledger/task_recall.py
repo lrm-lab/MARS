@@ -102,4 +102,9 @@ def task_recall(catalog, authorization, space, data):
                 version = db.execute("SELECT revision FROM publications WHERE entry=?", (item["id"],)).fetchone()
                 items.append({"id": item["id"], "title": item["title"], "content": item["excerpt"][:350],
                               "revision": version[0] if version else 1})
-            return {"items": items}
+        # Search runs on a separate database. Discard the old ACL snapshot
+        # before returning any text, including on a concurrent group removal.
+        acl.commit()
+        if not allowed(context, space, agent, query, recipients(acl, space)):
+            raise InvalidAgentToken("Audience changed during recall")
+        return {"items": items}

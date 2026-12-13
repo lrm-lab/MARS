@@ -32,7 +32,7 @@ let models = { chat: false, semantic: false };
 let searchMode = "basic";
 
 function retrievalMode(current, includeKeyword = false) {
-  const choices = [["basic", "基础模式"], ["deep", "深搜模式"], ["deep6", "六路深搜"]];
+  const choices = [["basic", "基础模式"], ["deep", "深搜模式"], ["ces", "互补深搜（实验）"]];
   if (includeKeyword && models.semantic) choices.push(["keyword", "仅关键词与实体"]);
   const picker = optionsList(choices, current, "检索模式");
   picker.options[1].disabled = picker.options[2].disabled = !models.chat;
@@ -47,9 +47,17 @@ function retrievalNote(result, mode) {
   if (result.semantic_unavailable) return "语义模型暂不可用，已显示关键词和实体结果。";
   if (!models.chat) return "配置问答模型后可使用深搜。";
   if (mode === "keyword") return "仅使用关键词和实体，不调用语义模型。";
-  if (mode === "deep6") {
+  if (mode === "ces") {
+    const notes = {
+      no_context: "末两条缺少对话信息，保留六路深搜初选。",
+      insufficient: "候选不足或模型未选满 10 条，跳过替换。",
+      retained: "没有符合条件的替换，保留六路深搜初选。",
+      replaced: "初选时替换了 1 条证据，保留原有命中词并补充新词。",
+    };
+    if (result.checked === "insufficient") return "额外核对后证据不足，已使用基础回答。";
     const vector = result.signal_counts ? result.signal_counts.vector : models.semantic;
-    return "六路深搜会在当前空间融合关键词、向量、实体、主题社区、标签和关系图，再将候选片段发给问答模型挑选。" +
+    return (notes[result.selection] ||
+      "融合六路信号，将当前空间的候选片段发送给问答模型。选满 10 条后，最多替换 1 条来补充线索。") +
       (vector ? "" : "当前没有向量结果，其余信号仍可用。");
   }
   if (mode === "deep") return "深搜会将当前空间内的候选片段发送给已配置的问答模型，选取最多 10 条。";
@@ -264,7 +272,7 @@ async function records() {
   more.hidden = next === null;
   async function loadPage(offset) {
     const token = ++pageRequest;
-    status.textContent = ["deep", "deep6"].includes(params.mode) ? "正在比较候选片段…" : "正在检索…";
+    status.textContent = ["deep", "ces"].includes(params.mode) ? "正在比较候选片段…" : "正在检索…";
     more.hidden = true;
     if (offset === 0) { list.replaceChildren(); blank.hidden = true; }
     let later;

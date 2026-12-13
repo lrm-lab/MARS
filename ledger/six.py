@@ -1,7 +1,8 @@
 """Six-way candidate selection for the local, single-user deep search."""
+from collections import Counter
 from functools import lru_cache
 
-from . import deep, fusion
+from . import deep, evidence_pack, fusion
 
 WINDOW = 512
 
@@ -39,7 +40,37 @@ def history(store, space, collection, source, base):
     return list(items.values())
 
 
-def candidates(store, space, collection, source, question, vector, lexical, base):
+class Complement:
+    """Request-local features in the same order as the fused candidate pool."""
+
+    def __init__(self):
+        self.status = "insufficient"
+
+    def prepare(self, pool, chats, rows, question, tagged):
+        # Count turns before truncating to the pool. Never treat fused rank,
+        # storage order or separate channels as chronological neighbors.
+        offsets = Counter()
+        turns = []
+        for chat in chats:
+            turns.append(offsets[chat])
+            offsets[chat] += 1
+        self.turns = [turns[i] for i in pool]
+        self.groups = [chats[i] for i in pool]
+        self.terms = [[w for w, _ in tagged[rows[i][2]]] for i in pool]
+        self.query = [w for w, _ in tagged[question]]
+
+    def refine(self, selected):
+        if len(selected) != 10:
+            return selected
+        if not any(self.groups[i] is not None for i in selected[8:]):
+            self.status = "no_context"
+            return selected
+        result = evidence_pack.guarded(selected, self.turns, self.terms, self.query, groups=self.groups)
+        self.status = "replaced" if result != selected else "retained"
+        return result
+
+
+def candidates(store, space, collection, source, question, vector, lexical, base, *, complement=None):
     cut = tokenizer()
     records = history(store, space, collection, source, base)
     events = {m["id"]: deep.metadata(m) for m in records if m["collection"] == "memories"}
@@ -65,5 +96,7 @@ def candidates(store, space, collection, source, question, vector, lexical, base
     index = {m["id"]: i for i, m in enumerate(records)}
     lanes = fusion.signals(rows, question, tagged, [index[m["id"]] for m in lexical],
                            [index[m["id"]] for m in vector], conversations=chats)
-    ranked = fusion.fuse(lanes, fusion.WEIGHTS)
-    return [records[i] for i in ranked[:len(base)]], {k: len(v) for k, v in lanes.items()}
+    ranked = fusion.fuse(lanes, fusion.WEIGHTS)[:len(base)]
+    if complement is not None:
+        complement.prepare(ranked, chats, rows, question, tagged)
+    return [records[i] for i in ranked], {k: len(v) for k, v in lanes.items()}

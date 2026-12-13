@@ -1,5 +1,5 @@
 import unittest
-from experiments.evidence_pack import pack
+from ledger.evidence_pack import pack
 
 
 class EvidencePack(unittest.TestCase):
@@ -27,14 +27,14 @@ class EvidencePack(unittest.TestCase):
 
 class Guard(unittest.TestCase):
     def test_requires_strict_gain_and_represented_context(self):
-        from experiments.evidence_pack import guarded
+        from ledger.evidence_pack import guarded
         from unittest.mock import patch
         first = list(range(10))
         turns = list(range(11))
         docs = [["start"]]*10 + [["finish"]]
         query = {"start","finish","deadline"}
         replacement = first[:9]+[10]
-        with patch("experiments.evidence_pack.pack",return_value=replacement):
+        with patch("ledger.evidence_pack.pack",return_value=replacement):
             self.assertEqual(guarded(first,turns,docs,query),replacement)
             self.assertEqual(guarded(first,turns,docs,{"start"}),first)
             docs[9] = ["deadline"]

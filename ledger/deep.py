@@ -132,13 +132,15 @@ def follow(store, question, head, anchor):
     return list(result.values())
 
 
-def select(store, model, question, items):
+def select(store, model, question, items, *, refine=None):
     ensure_current(store, items)
     if len(items) > 10:
         indices = choose(model, question, items, RANK)
         ensure_current(store, items)
         if not indices:
             return None
+        if refine is not None:
+            indices = refine(indices)
         items = [items[i] for i in list(dict.fromkeys(indices + list(range(len(items)))))[:10]]
     if NEXT.search(question) and TIME.search(question) and any(metadata(i) for i in items):
         ensure_current(store, items)

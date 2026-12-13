@@ -341,7 +341,7 @@ class Intelligence:
     def search(self, space, collection, query, source, limit, offset, mode):
         if mode == "basic":
             mode = "hybrid"
-        if mode in ("deep", "deep6") and query:
+        if mode in ("deep", "deep6", "ces") and query:
             page, _ = self.deep_search(space, collection, query, source, limit, offset, mode=mode)
             return page
         if not query:
@@ -612,15 +612,21 @@ class Intelligence:
                 return fallback("no_candidates")
             candidates = deep.merged(semantic, lexical)
             info = {}
-            if mode == "deep6":
+            complement = six.Complement() if mode == "ces" else None
+            if mode in ("deep6", "ces"):
                 try:
                     candidates, counts = six.candidates(
-                        self.store, space, collection, source, query, semantic, lexical, candidates)
+                        self.store, space, collection, source, query, semantic, lexical, candidates,
+                        complement=complement)
                     info["signal_counts"] = counts
                 except (ImportError, OSError):
                     mode = "deep"
+                    complement = None
                     info["six_unavailable"] = True
-            items = deep.select(self.store, self.model, query, candidates)
+            items = deep.select(self.store, self.model, query, candidates,
+                                refine=complement.refine if complement else None)
+            if complement:
+                info["selection"] = complement.status
         except (ModelError, TimeoutError, ConnectionError):
             return fallback("model_error")
         if items is None:
@@ -639,7 +645,7 @@ class Intelligence:
         if mode in ("basic", "hybrid"):
             hits = self.search(space, "", question[:400], "", 8, 0, "hybrid")["items"]
             return self.answer_from(question, hits)
-        if mode not in ("deep", "deep6"):
+        if mode not in ("deep", "deep6", "ces"):
             raise ValueError("Unknown question mode")
         result, lanes = self.deep_search(space, "", question, "", mode=mode)
         if result.get("fallback"):
@@ -670,7 +676,7 @@ class Intelligence:
             # even when a check failed or the basic answer replaced it.
             deep.ensure_current(self.store, snapshot)
         main["mode"] = result.get("mode", mode)
-        for key in ("signal_counts", "six_unavailable"):
+        for key in ("signal_counts", "six_unavailable", "selection"):
             if key in result:
                 main[key] = result[key]
         return main

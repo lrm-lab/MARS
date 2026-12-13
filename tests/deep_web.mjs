@@ -56,8 +56,9 @@ try {
     const body = await (await result).json();
     assert.equal(body.items.length,10);
     assert.equal(body.mode,"deep");
-    const upgraded = page.waitForResponse(r => r.url().includes("mode=deep6"));
-    await mode.selectOption("deep6");
+    assert.equal(await mode.locator('option[value="ces"]').textContent(), "互补深搜（实验）");
+    const upgraded = page.waitForResponse(r => r.url().includes("mode=ces"));
+    await mode.selectOption("ces");
     const six = await (await upgraded).json();
     assert.equal(six.items.length,10);
     if (six.six_unavailable) {
@@ -65,19 +66,21 @@ try {
       assert.ok(!process.env.REQUIRE_DEEP6);
       await page.getByText(/未能加载六路组件/).waitFor();
     } else {
-      assert.equal(six.mode,"deep6");
+      assert.equal(six.mode,"ces");
       assert.equal(six.signal_counts.bm,14);
+      assert.equal(six.selection,"no_context");
+      await page.getByText(/末两条缺少对话信息/).waitFor();
     }
     await page.goto(url+"/#ask");
     await page.locator("textarea[name=question]").fill("周会安排");
     assert.equal(await mode.inputValue(),"basic");
-    for (const [key,n] of [["basic",8],["deep",10],["deep6",10]]) {
+    for (const [key,n] of [["basic",8],["deep",10],["ces",10]]) {
       await mode.selectOption(key);
       const answer = page.waitForResponse(r => r.url().endsWith("/api/ask"));
       await page.getByRole("button",{name:"提问",exact:true}).click();
       const reply = await (await answer).json();
       assert.equal(reply.sources.length,n);
-      if (key === "deep6") assert.equal(reply.mode,six.mode);
+      if (key === "ces") assert.equal(reply.mode,six.mode);
       await page.getByText("测试回答 [1]",{exact:true}).waitFor();
       assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
     }
@@ -97,7 +100,7 @@ try {
   };
   await post("entries", {title: "AlphaRetention", body: "Redis | TTL = 10 min"});
   await post("entries", {title: "BetaRetention", body: "Redis 的 TTL 改为 20 分钟。"});
-  for (const mode of [undefined, "basic", "deep", "deep6"]) {
+  for (const mode of [undefined, "basic", "deep", "deep6", "ces"]) {
     const answer = await post("ask", {question: "AlphaRetention", mode});
     assert.deepEqual(answer.sources.map(item => item.title).sort(), ["AlphaRetention", "BetaRetention"]);
   }

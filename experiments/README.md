@@ -44,14 +44,14 @@ or remove each type of edge. These are heuristic approximations inspired by
 The weights and features are experimental. Do not interpret scores as a benchmark
 of that product. Run offline in a single process because igraph's RNG is global.
 
-## Constrained evidence selection (offline only)
+## Constrained evidence selection
 
 `evidence_pack.pack` tests a second stage after the joint ranker. Pass ten
 distinct positions from the ranker, one chronological **turn number** per
 candidate in fused rank order, token lists in that same order and query terms.
 Use one conversation and one authorized cutoff. Incomplete selections pass
-through. The function makes no model calls. The local deep6 mode does not
-enable this experimental stage.
+through. The function makes no model calls. The local ces mode applies the guard with conversation keys and turn offsets.
+The deep6 API remains a control. See the [bilingual preprint](../papers/ces/README.md).
 
 Freeze the first eight positions. Greedily add two records that maximize a
 modular relevance prior plus two maximum-coverage terms. Relevance uses

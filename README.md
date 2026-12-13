@@ -10,9 +10,22 @@ MARS 是一个基于 SQLite 的本地统一记忆库。Agent 保存的对话、�
 - **跨 Agent、跨 harness**。Pi 和 Codex 已有原生连接器，共用同一套搜索、读取和写入工具。其他 harness 可以通过采集 API 或 stdio MCP 接入。
 - **统一记忆**。浏览器和 Agent 访问同一个工作空间，可以查原文、核对新旧决策的分歧，并把多条带来源的记忆综合为专题。
 
+## 对话记忆何时需要换证据？
+
+**互补深搜（实验）** 在六路检索和模型整组挑选后，检查最后两条证据能否补充线索。保留前八条，最多换一条。无法保留原有命中词和邻近对话时，沿用原选择。
+
+| 预印本草稿 · Preprint drafts | 阅读 | 源码 |
+| --- | --- | --- |
+| 对话记忆何时需要换证据？ | [中文 PDF](papers/ces/ces-zh.pdf) | [中文 LaTeX](papers/ces/ces-zh.tex) |
+| When Should We Replace Evidence in Conversational Memory? | [English PDF](papers/ces/ces-en.pdf) | [English LaTeX](papers/ces/ces-en.tex) |
+
+[构建与结果复核](papers/ces/README.md) · [选择算法](ledger/evidence_pack.py) · [本地使用方法](#互补深搜实验)
+
+在 44 个群的 180 道中文题上，直接应用联合覆盖和加入保守规则均答对 74 道，改动过初选证据的题数从 158 降至 28。同轮六路基线答对 72 道。结果来自离线回放，不能证明准确率稳定提升。两版均为项目预印本草稿，未提交 arXiv。
+
 ## 运行
 
-需要 Python 3.10 或更新版本，并且 Python 自带的 SQLite 支持 FTS5 与 trigram 分词。网页使用原生 HTML、CSS 和 JavaScript，服务不需要安装 Python 或前端依赖。
+需要 Python 3.10 或更新版本，并且 Python 自带的 SQLite 支持 FTS5 与 trigram 分词。网页使用原生 HTML、CSS 和 JavaScript。基础服务使用 Python 标准库，互补深搜另有可选依赖。
 
 ```bash
 git clone https://github.com/lrm-lab/MARS.git
@@ -335,11 +348,22 @@ python3 tests/coforge_transfer_smoke.py
 - 没有向量配置时可以只用关键词选材。模型重排失败或没有合法编号时回到基础检索，并用 `fallback` 说明原因。问答仍需可用的模型。问答加入冲突双方的来源后，引用列表可以超过初选条数。
 - 对追问后续任务间隔的问题，可在一条消息对应一条记忆时提供三个标签，例如 `actor:u42`、`channel:g7`、`sent:2026-03-02T14:00:00+08:00`。检索确认完工消息后，按同空间、同来源、同项目、同一发言人的后续 90 天查找开工线索。只使用可信导入流程给出的稳定标识和带时区时间。缺少这些信息时只做整组挑选。标签不授予任何权限，也不验证消息的真实性。
 - 此版本面向单用户本地服务，不改变共享空间、托管 CoForge 入口或 MCP 接口。跨群材料必须已获准放在同一个本地空间里，不提供跨空间查询。
-#### 可选的六路深搜
 
-在启动本地服务的 Python 环境中运行 `python3 -m pip install -r requirements-deep6.txt`，重启后在「搜索」或「知识问答」选「六路深搜」。两个接口也可传 `mode=deep6`。切回「深搜模式」即可使用原流程，默认仍是基础模式。
+#### 互补深搜（实验）
+
+在启动本地服务的 Python 环境中运行 `python3 -m pip install -r requirements-deep6.txt`，重启后在「搜索」或「知识问答」选择「互补深搜（实验）」。需要配置问答模型。原有基础与深搜模式仍可选择，基础模式保持默认。
+
+| 使用方式 | 调用 |
+| --- | --- |
+| 本地搜索 | `GET /api/search?q=上线审批&mode=ces` |
+| 本地问答 | `POST /api/ask`，请求体示例为 `{"question":"谁批准了上线？","mode":"ces"}` |
+| 纯六路对照 | 两个接口传 `deep6` 以跳过互补替换，沿用原六路深搜 |
+
+选材分两步。模型先挑十条，算法固定前八条，以问题词和邻近对话的新增覆盖量重选末两条。只有提案恰好替换一条、保留全部已命中问题词并补充新词、被换掉的消息在原选中仍有前后三轮以内的同对话邻居时才接受。这个步骤无需再调用模型。无法确认对话关系的普通文档仍可参与六路排名，不会凭入库顺序互相充当邻居。
+
+`selection` 描述初选阶段。`replaced` 表示替换一条，`retained` 表示保留原选，`no_context` 表示末两条缺少事件信息，`insufficient` 表示候选池无需重排或模型未选满。后续追问补查和冲突核对仍可能改变最终引用。
 
 - 从当前空间按来源和类型筛选，取最近更新的 512 条可见记录，再加入原两路候选。每条取最多 850 字参与本地分词。依据向量、关键词、名词实体、名词共现社区、自动标签和关系图的排名投票，权重依次为 40、25、12、6、7、10。每路最多 30 条，第一个位置贡献权重除以 12，之后分母逐次加一。社区使用 Louvain，标签取高逆文档频率词。
 - 关系图通过共享名词扩展。仅有上述完整事件标签的记忆才会按同一来源、项目和频道连接同一发言人及前后三条记录。普通文档不会按入库顺序推断对话。候选数等于原两路去重数，上限 60 条。新增信号可以引入原两路以外的片段。后续沿用原深搜的模型挑选、按需补查、冲突引用和版本校验。
 - 成功时 `signal_counts` 显示各路投票条数，未命中的路为零。没有问答模型、两路起始候选均为空或重排失败时沿用原基础回退。缺少六路组件时使用原深搜，返回 `mode=deep` 和 `six_unavailable=true`。检查实际返回的 `mode`。图和分词在本地按请求构建，首轮需要加载分词词典。
-- 运行 `python3 tests/six_smoke.py` 和 `python3 tests/basic_deep_smoke.py` 检查三种模式。配置 Playwright 和 Chromium 后可运行 `node tests/deep_web.mjs` 测试两个窗口宽度下的实际 HTTP 路径，问答模型使用本地测试服务。
+- 运行 `python3 tests/complement_smoke.py`、`python3 tests/six_smoke.py` 和 `python3 tests/basic_deep_smoke.py` 检查三种模式。配置 Playwright 和 Chromium 后可运行 `node tests/deep_web.mjs` 测试两个窗口宽度下的实际 HTTP 路径，问答模型使用本地测试服务。

@@ -1,7 +1,7 @@
 # Offline chat retrieval ablation
 
-This directory contains a ranking experiment. It has no connection to the
-application's default search, model clients, storage or network.
+This directory contains offline ablations. The optional local deep6 mode shares
+the scorer in ledger/fusion.py. The experiments do not call the service.
 
 Use Python 3.12 with `igraph==0.11.8` and `jieba==0.42.1`. From the repository
 root run `python -m unittest experiments.test_chat_fusion`.

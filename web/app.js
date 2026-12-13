@@ -32,19 +32,26 @@ let models = { chat: false, semantic: false };
 let searchMode = "basic";
 
 function retrievalMode(current, includeKeyword = false) {
-  const choices = [["basic", "基础模式"], ["deep", "深搜模式"]];
+  const choices = [["basic", "基础模式"], ["deep", "深搜模式"], ["deep6", "六路深搜"]];
   if (includeKeyword && models.semantic) choices.push(["keyword", "仅关键词与实体"]);
   const picker = optionsList(choices, current, "检索模式");
-  picker.options[1].disabled = !models.chat;
+  picker.options[1].disabled = picker.options[2].disabled = !models.chat;
   return picker;
 }
 
 function retrievalNote(result, mode) {
   if (result.fallback) return "深搜未能完成，已使用基础模式。";
+  if (result.six_unavailable) return "未能加载六路组件，已使用原深搜。请安装 requirements-deep6.txt 中的依赖。" +
+    (result.check_unavailable ? "额外核对未完成。" : "");
   if (result.check_unavailable) return "额外核对未完成，以下为首次回答。";
   if (result.semantic_unavailable) return "语义模型暂不可用，已显示关键词和实体结果。";
   if (!models.chat) return "配置问答模型后可使用深搜。";
   if (mode === "keyword") return "仅使用关键词和实体，不调用语义模型。";
+  if (mode === "deep6") {
+    const vector = result.signal_counts ? result.signal_counts.vector : models.semantic;
+    return "六路深搜会在当前空间融合关键词、向量、实体、主题社区、标签和关系图，再将候选片段发给问答模型挑选。" +
+      (vector ? "" : "当前没有向量结果，其余信号仍可用。");
+  }
   if (mode === "deep") return "深搜会将当前空间内的候选片段发送给已配置的问答模型，选取最多 10 条。";
   return "基础模式沿用原检索。切换深搜会调用问答模型比较候选片段。";
 }
@@ -257,7 +264,7 @@ async function records() {
   more.hidden = next === null;
   async function loadPage(offset) {
     const token = ++pageRequest;
-    status.textContent = params.mode === "deep" ? "正在比较候选片段…" : "正在检索…";
+    status.textContent = ["deep", "deep6"].includes(params.mode) ? "正在比较候选片段…" : "正在检索…";
     more.hidden = true;
     if (offset === 0) { list.replaceChildren(); blank.hidden = true; }
     let later;

@@ -132,8 +132,7 @@ def follow(store, question, head, anchor):
     return list(result.values())
 
 
-def select(store, model, question, vector, lexical):
-    items = merged(vector, lexical)
+def select(store, model, question, items):
     ensure_current(store, items)
     if len(items) > 10:
         indices = choose(model, question, items, RANK)

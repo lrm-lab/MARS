@@ -216,7 +216,8 @@ class Handler(JsonHandler):
                 db.delete(entry_id)
                 result = {"deleted": True}
             case "POST", ["ask"]:
-                result = intelligence.ask(data.get("space", "default"), data.get("question", ""))
+                result = intelligence.ask(data.get("space", "default"), data.get("question", ""),
+                                          data.get("mode", "basic"))
             case "POST", ["distill", entry_id]:
                 result = self.server.intelligence.distill(entry_id, data.get("message_id", ""))
             case "POST", ["import-transcript"]:

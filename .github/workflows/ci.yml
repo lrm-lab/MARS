@@ -52,6 +52,7 @@ jobs:
           npm install --prefix "$RUNNER_TEMP/web" --ignore-scripts --no-audit --no-fund playwright@1.58.2
           "$RUNNER_TEMP/web/node_modules/.bin/playwright" install --with-deps --only-shell chromium
           LEDGER_PLAYWRIGHT="$RUNNER_TEMP/web/node_modules/playwright" node tests/web_smoke.mjs
+          LEDGER_PLAYWRIGHT="$RUNNER_TEMP/web/node_modules/playwright" node tests/deep_web.mjs
       - name: Test Pi and Codex with local inference fixtures
         run: |
           npm install --prefix "$RUNNER_TEMP/clients" --ignore-scripts --no-audit --no-fund \

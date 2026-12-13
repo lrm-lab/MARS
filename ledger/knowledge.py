@@ -379,7 +379,12 @@ class Knowledge:
         conflicts = self.conflicts(space, items, claims)
         for pair in conflicts:
             for key in ("older", "newer"):
-                relevant[pair[key]["id"]].append(pair)
+                # An answer can cite an unmatched peer. Capture its version
+                # alongside the quote, never by rereading it after ranking.
+                side = pair[key]
+                entry = items[side["id"]]
+                side.update(space=entry["space"], updated_at=entry["updated_at"])
+                relevant[side["id"]].append(pair)
         evolution = defaultdict(list)
         for edge in self.evolution(items, claims, conflicts):
             left, right = edge["from"]["id"], edge["to"]["id"]

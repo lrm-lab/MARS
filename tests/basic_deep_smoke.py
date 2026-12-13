@@ -51,6 +51,78 @@ class BasicDeep(TestCase):
     def search(self, q="施工安排", mode="deep"):
         return self.engine.search("default", "memories", q, "chat", 40, 0, mode)
 
+    def retention(self):
+        first = self.save("Redis | TTL = 10 min", title="AlphaRetention")
+        second = self.save("Redis 的 TTL 改为 20 分钟。", title="BetaRetention")
+        return first, second
+
+    def test_single_conflict_hit_includes_both_citations(self):
+        ids = self.retention()
+        for mode in ("basic", "deep"):
+            answer = self.engine.ask("default", "AlphaRetention", mode)
+            self.assertEqual({s["id"] for s in answer["sources"]}, set(ids))
+            self.assertEqual(self.model.calls[-1][1]["evidence"], answer["sources"])
+            self.assertFalse(any("space" in s or "updated_at" in s for s in answer["sources"]))
+
+    def test_conflict_peer_moved_before_answer_is_not_sent(self):
+        _, peer = self.retention()
+        result = self.engine.deep_search("default", "", "AlphaRetention", "")
+        self.assertEqual(len(result[0]["items"]), 1)
+        self.store.save({"space": "private"}, peer)
+        with patch.object(self.engine, "deep_search", return_value=result):
+            with self.assertRaisesRegex(ValueError, "Evidence changed"):
+                self.engine.ask("default", "AlphaRetention", "deep")
+        self.assertFalse(self.model.calls)
+
+    def test_conflict_peer_changed_during_answer(self):
+        _, peer = self.retention()
+
+        def edit(prompt, payload):
+            self.store.save({"body": "Redis | TTL = 30 min"}, peer)
+            return "旧证据 [2]"
+
+        self.model.chat = edit
+        with self.assertRaisesRegex(ValueError, "Evidence changed"):
+            self.engine.ask("default", "AlphaRetention", "deep")
+
+    def test_move_during_role_check_discards_main_answer(self):
+        entry = self.save("发布负责人是甲")
+        calls = []
+
+        def move(prompt, payload):
+            calls.append(payload)
+            if len(calls) == 2:
+                self.store.save({"space": "private"}, entry)
+            return "甲 [1]"
+
+        self.model.chat = move
+        with self.assertRaisesRegex(ValueError, "Evidence changed"):
+            self.engine.ask("default", "发布负责人是谁", "deep")
+        self.assertEqual(len(calls), 2)
+
+    def test_later_hit_cannot_overwrite_an_earlier_version(self):
+        entry = self.save("发布负责人是甲")
+        first = self.store.get(entry)
+        self.store.save({"body": "发布负责人是乙"}, entry)
+        second = self.store.get(entry)
+        with self.assertRaisesRegex(ValueError, "Evidence changed"):
+            deep.ensure_current(self.store, [first, second])
+
+    def test_failed_role_check_revalidates_before_returning_main_answer(self):
+        entry = self.save("发布负责人是甲")
+        calls = []
+
+        def interrupted(prompt, payload):
+            calls.append(payload)
+            if len(calls) == 2:
+                self.store.save({"space": "private"}, entry)
+                raise TimeoutError()
+            return "甲 [1]"
+
+        self.model.chat = interrupted
+        with self.assertRaisesRegex(ValueError, "Evidence changed"):
+            self.engine.ask("default", "发布负责人是谁", "deep")
+
     def test_default_and_legacy(self):
         self.save("施工安排")
         self.assertEqual(self.search(mode="basic"), self.search(mode="hybrid"))

@@ -59,15 +59,17 @@ def ensure_current(store, items):
     # stale evidence before reusing it in another call or returning it.
     if not items:
         return
-    expected = {m["id"]: (m["space"], m["updated_at"]) for m in items}
+    # Repeated checks can see two versions of one ID. A newer hit must
+    # never overwrite the stamp used by an earlier model call.
+    identifiers = list({item["id"] for item in items})
     with store.connect() as db:
         rows = db.execute("""SELECT e.id,e.space,e.updated_at FROM entries e
             WHERE e.id IN (SELECT value FROM json_each(?))
             AND NOT EXISTS (SELECT 1 FROM consolidated_memories d WHERE d.duplicate=e.id)
             AND NOT EXISTS (SELECT 1 FROM topic_reviews t WHERE t.topic=e.id AND t.state='dismissed')""",
-            (json.dumps(list(expected)),))
+            (json.dumps(identifiers),))
         current = {row["id"]: (row["space"], row["updated_at"]) for row in rows}
-    if current != expected:
+    if any(current.get(m["id"]) != (m["space"], m["updated_at"]) for m in items):
         raise ValueError("Evidence changed. Please run the search again.")
 
 

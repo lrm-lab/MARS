@@ -70,6 +70,23 @@ try {
     await page.close();
   }
   assert.equal(rankings,4);
+
+  // Only one title matches. The answer must still cite both sides of the conflict.
+  const post = async (route, data) => {
+    const response = await fetch(url + "/api/" + route, {
+      method: "POST",
+      headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" },
+      body: JSON.stringify(data),
+    });
+    assert.equal(response.status, 200, route);
+    return response.json();
+  };
+  await post("entries", {title: "AlphaRetention", body: "Redis | TTL = 10 min"});
+  await post("entries", {title: "BetaRetention", body: "Redis 的 TTL 改为 20 分钟。"});
+  for (const mode of [undefined, "basic", "deep"]) {
+    const answer = await post("ask", {question: "AlphaRetention", mode});
+    assert.deepEqual(answer.sources.map(item => item.title).sort(), ["AlphaRetention", "BetaRetention"]);
+  }
   console.log("Basic/deep local HTTP and browser checks passed");
 } finally {
   if (browser) await browser.close();

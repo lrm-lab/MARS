@@ -1,5 +1,6 @@
 """Mirror an explicit allowlist of readable CoForge team-memory heads to MARS."""
 import argparse
+from http.client import HTTPException
 from contextlib import closing
 import json
 from pathlib import Path
@@ -97,6 +98,8 @@ class MirrorClient:
             if event is None and error.code == 404:
                 return None
             raise OSError(f"MARS mirror operation failed (HTTP {error.code})") from None
+        except HTTPException:
+            raise OSError("MARS mirror response interrupted") from None
         if len(raw) > MAX_RESPONSE:
             raise OSError("MARS mirror response was too large")
         result = json.loads(raw)

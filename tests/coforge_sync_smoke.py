@@ -1,11 +1,13 @@
 """Exercise an allowlisted CoForge source, MARS mirror, expiry and cross-team recall."""
 from contextlib import redirect_stdout
+from http.client import IncompleteRead
 from io import StringIO
 import json
 from pathlib import Path
 from subprocess import CompletedProcess
 from tempfile import TemporaryDirectory
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
+from urllib.request import OpenerDirector
 from uuid import uuid4
 
 from scoped_smoke import exchange, scoped_server, url
@@ -43,6 +45,43 @@ def check_watch_reload(config, source, endpoint, search_route, viewer):
     assert invalid_json == {"failed": "JSONDecodeError"}
     assert invalid_shape == {"failed": "ValueError"}
     assert good["active"] == 1
+
+
+def check_interrupted_withdrawal(config, source):
+    settings = json.loads(config.read_text())
+    other = str(uuid4())
+    settings["records"].append({**settings["records"][0], "id": other})
+    config.write_text(json.dumps(settings))
+    assert replicate(config, read_source=lambda key: {**source, "id": key})[0]["active"] == 2
+    config.write_text(json.dumps({**settings, "records": []}))
+    real_open = OpenerDirector.open
+    interrupted = False
+    sleeps = []
+
+    def interrupt_once(opener, request, **kwargs):
+        nonlocal interrupted
+        if not interrupted and request.get_method() == "GET":
+            interrupted = True
+            response = MagicMock()
+            response.__enter__.return_value.read.side_effect = IncompleteRead(b"partial")
+            return response
+        return real_open(opener, request, **kwargs)
+
+    def tick(delay):
+        sleeps.append(delay)
+        if len(sleeps) == 2:
+            raise KeyboardInterrupt
+
+    stdout = StringIO()
+    with (patch("sys.argv", ["coforge_sync", "--config", str(config), "--watch"]),
+          patch.object(OpenerDirector, "open", interrupt_once),
+          patch("ledger.coforge_sync.sleep", side_effect=tick), redirect_stdout(stdout)):
+        assert sync_main() == 0
+    first, retry = map(json.loads, stdout.getvalue().splitlines())
+    assert interrupted and sleeps == [5, 10]
+    assert first["failed"] == first["deleted"] == 1
+    assert retry["failed"] == 0 and retry["deleted"] == 1
+    assert replicate(config)[0]["deleted"] == 0
 
 
 def main():
@@ -138,6 +177,8 @@ def main():
                 assert replicate(config, read_source=lambda _: archived)[0]["archived"] == 1
                 assert exchange(endpoint, url(space, "/" + before_archive["id"]), viewer)[0] == 404
                 assert exchange(endpoint, search_route, viewer)[1]["items"] == []
+            check_interrupted_withdrawal(config, {**source, "revision": 4})
+            assert exchange(endpoint, search_route, viewer)[1]["items"] == []
     print("CoForge allowlisted sync passed config recovery, revision fidelity, scope change, lease expiry and archive")
 
 

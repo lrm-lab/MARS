@@ -29,7 +29,25 @@ let graphObserver;
 let toastTimer;
 let detailOffset = 0;
 let models = { chat: false, semantic: false };
-let semanticSearch = true;
+let searchMode = "basic";
+
+function retrievalMode(current, includeKeyword = false) {
+  const choices = [["basic", "基础模式"], ["deep", "深搜模式"]];
+  if (includeKeyword && models.semantic) choices.push(["keyword", "仅关键词与实体"]);
+  const picker = optionsList(choices, current, "检索模式");
+  picker.options[1].disabled = !models.chat;
+  return picker;
+}
+
+function retrievalNote(result, mode) {
+  if (result.fallback) return "深搜未能完成，已使用基础模式。";
+  if (result.check_unavailable) return "额外核对未完成，以下为首次回答。";
+  if (result.semantic_unavailable) return "语义模型暂不可用，已显示关键词和实体结果。";
+  if (!models.chat) return "配置问答模型后可使用深搜。";
+  if (mode === "keyword") return "仅使用关键词和实体，不调用语义模型。";
+  if (mode === "deep") return "深搜会将当前空间内的候选片段发送给已配置的问答模型，选取最多 10 条。";
+  return "基础模式沿用原检索。切换深搜会调用问答模型比较候选片段。";
+}
 
 async function api(path, options = {}) {
   const settings = { headers: { "X-Ledger-Session": access } };
@@ -116,6 +134,7 @@ function spaceHref(id, hash = location.hash) {
 
 function selectSpace(id) {
   space = id;
+  searchMode = "basic";
   localStorage.setItem("ledger-space", id);
   history.replaceState(history.state, "", spaceHref(id));
   spacePicker.value = id;
@@ -192,7 +211,7 @@ function optionsList(values, selectedValue, title) {
 
 async function records() {
   const collection = view === "search" ? "" : view;
-  const params = { collection, q: view === "search" ? query : "", source: view === "threads" ? filter : "", limit: pageSize, mode: semanticSearch ? "hybrid" : "" };
+  const params = { collection, q: view === "search" ? query : "", source: view === "threads" ? filter : "", limit: pageSize, mode: view === "search" ? searchMode : "basic" };
   const [result, stats] = await Promise.all([request("search", params), view === "threads" ? request("stats") : Promise.resolve(null)]);
   const description = {
     memories: "保存下来的决策、偏好和操作流程。",
@@ -217,30 +236,44 @@ async function records() {
       await loadPage(0);
     });
     controls.append(type);
-    if (models.semantic) {
-      const mode = optionsList([["hybrid", "关键词、实体与语义"], ["", "关键词与实体"]], params.mode, "检索模式");
-      mode.addEventListener("change", async () => {
-        semanticSearch = Boolean(mode.value);
-        params.mode = mode.value;
-        await loadPage(0);
-      });
-      controls.append(mode);
-    }
+    const mode = retrievalMode(params.mode, true);
+    mode.addEventListener("change", async () => {
+      searchMode = mode.value;
+      params.mode = mode.value;
+      await loadPage(0);
+    });
+    controls.append(mode);
   }
   const list = itemList(result.items, view === "search" ? "search" : "");
   const blank = empty("这里暂时没有匹配的记录。");
   blank.hidden = Boolean(result.items.length);
-  if (result.semantic_unavailable) controls.append(h("small", "error", "语义模型暂不可用，已显示关键词和实体结果。"));
+  const status = h("small", "description", retrievalNote(result, params.mode));
+  status.setAttribute("role", "status");
+  if (view === "search") controls.append(status);
   let next = result.next_offset;
+  let pageMode = result.fallback ? "basic" : params.mode;
   let pageRequest = 0;
   const more = button("加载更多", () => loadPage(next), "secondary more");
   more.hidden = next === null;
   async function loadPage(offset) {
     const token = ++pageRequest;
-    const later = await request("search", { ...params, offset });
+    status.textContent = params.mode === "deep" ? "正在比较候选片段…" : "正在检索…";
+    more.hidden = true;
+    if (offset === 0) { list.replaceChildren(); blank.hidden = true; }
+    let later;
+    try { later = await request("search", { ...params, offset, mode: offset ? pageMode : params.mode }); }
+    catch (error) {
+      if (token === pageRequest) {
+        status.textContent = error.message;
+        more.hidden = offset === 0;
+        if (view !== "search") controls.append(status);
+      }
+      return;
+    }
     if (token !== pageRequest) return;
+    if (!offset) pageMode = later.fallback ? "basic" : params.mode;
+    if (pageMode === params.mode || !offset) status.textContent = retrievalNote(later, params.mode);
     next = later.next_offset;
-    if (offset === 0) list.replaceChildren();
     appendItems(list, later.items, view === "search" ? "search" : "");
     blank.hidden = Boolean(list.childElementCount);
     more.hidden = next === null;
@@ -483,23 +516,30 @@ function askPage() {
   output.setAttribute("aria-live", "polite");
   const submit = h("button", "primary", "提问");
   submit.type = "submit";
-  const form = h("form", "card", field("向当前空间提问", question), submit, output);
+  const mode = retrievalMode("basic");
+  const note = h("p", "description", retrievalNote({}, mode.value));
+  mode.addEventListener("change", () => {
+    note.textContent = retrievalNote({}, mode.value);
+    output.replaceChildren();
+  });
+  const form = h("form", "card", field("向当前空间提问", question), field("检索模式", mode), note, submit, output);
   submit.disabled = !models.chat;
   if (!models.chat) output.append(h("p", "description", "在服务端配置问答模型后可用。"),
     anchor("查看模型接入方式", "#settings"));
   form.addEventListener("submit", async event => {
     event.preventDefault();
     if (!question.value.trim()) return;
-    submit.disabled = true;
+    submit.disabled = mode.disabled = question.readOnly = true;
     output.replaceChildren(h("p", "description", "正在检索并整理来源…"));
     try {
-      const result = await api("ask", { method: "POST", data: { space, question: question.value.trim() } });
+      const result = await api("ask", { method: "POST", data: { space, question: question.value.trim(), mode: mode.value } });
+      note.textContent = retrievalNote(result, mode.value);
       if (!result.sources.length) output.replaceChildren(empty("当前空间没有找到相关记录。"));
       else output.replaceChildren(h("p", "prose", result.answer), h("h3", "", "来源"),
         ...result.sources.map(source => h("div", "source-row",
           anchor("[" + source.number + "] " + source.title, itemHref(source)), tag(labels[source.collection], source.collection))));
     } catch (error) { output.replaceChildren(h("p", "error", error.message)); }
-    finally { submit.disabled = false; }
+    finally { submit.disabled = mode.disabled = question.readOnly = false; }
   });
   return h("div", "", heading("知识问答", "用当前空间的记录回答问题，附上可点开的来源。"), form);
 }

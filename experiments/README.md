@@ -43,3 +43,33 @@ or remove each type of edge. These are heuristic approximations inspired by
 [Nowledge Mem's public design](https://mem.nowledge.co/docs/concepts/search-architecture).
 The weights and features are experimental. Do not interpret scores as a benchmark
 of that product. Run offline in a single process because igraph's RNG is global.
+
+## Constrained evidence selection (offline only)
+
+`evidence_pack.pack` tests a second stage after the joint ranker. Pass ten
+distinct positions from the ranker, one chronological **turn number** per
+candidate in fused rank order, token lists in that same order and query terms.
+Use one conversation and one authorized cutoff. Incomplete selections pass
+through. The function makes no model calls. The local deep6 mode does not
+enable this experimental stage.
+
+Freeze the first eight positions. Greedily add two records that maximize a
+modular relevance prior plus two maximum-coverage terms. Relevance uses
+0.45 times 12/(12 + fused rank), plus 0.24 for a model-selected record.
+One feature per matching query word uses inverse candidate frequency and
+weight 0.55. One per candidate turn uses reciprocal turn distance through
+three turns and the represented turn's rank prior, weight 0.45. Normalize
+each family by its largest per-record mass before selection. Each feature
+counts only its largest contribution across selected records. This gives a
+monotone submodular objective. Word overlap and neighboring turns are proxies
+for evidence. Objective improvements do not guarantee correct answers.
+
+Turn off either family with `facets=False` or `temporal=False`. Turning both
+off preserves the original ranking. `guarded` only accepts a single swap
+when the replaced turn has a retained neighbor and the new set covers a
+strict superset of query terms. Run `python -m unittest experiments.test_evidence_pack`.
+
+Related work includes [budgeted submodular selection](https://arxiv.org/abs/2607.00725),
+[MemCompile](https://arxiv.org/abs/2610.23313), and
+[EviCover](https://arxiv.org/abs/2611.10170). We use a training-free heuristic
+and do not reproduce their implementations or results.

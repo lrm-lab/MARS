@@ -1,148 +1,171 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="1092" viewBox="0 0 1600 1092" role="img" aria-labelledby="title desc">
-<title id="title">CoForge × MARS 统一记忆架构</title>
-<desc id="desc">从个人空间发布结论到小组。任务在读取前后校验权限，仅从小组检索。下方是独立的本地检索模式。</desc>
-<style>text{font-family:"Segoe UI","PingFang SC","Microsoft YaHei","Noto Sans CJK SC","WenQuanYi Zen Hei",sans-serif}.mono{font-family:"SFMono-Regular",Consolas,"Liberation Mono",monospace}</style>
-<rect x="0" y="0" width="1600" height="1092" rx="0" fill="#fafcfd" stroke="none" stroke-width="2"/>
-<rect x="0" y="0" width="1600" height="9" rx="0" fill="#15283d" stroke="none" stroke-width="2"/>
-<text x="44" y="73" fill="#15283d" font-size="48" font-weight="700" text-anchor="start">CoForge × MARS</text>
-<path d="M472 34L472 78" stroke="#bdcbd5" stroke-width="2" fill="none" />
-<text x="502" y="73" fill="#15283d" font-size="41" font-weight="700" text-anchor="start">统一记忆技术架构</text>
-<text x="1556" y="66" fill="#405772" font-size="25" font-weight="400" text-anchor="end">存储边界、检索路径与权限校验</text>
-<path d="M44 102L1556 102" stroke="#15283d" stroke-width="2" fill="none" />
-<g id="write-and-publish">
-<text x="44" y="150" fill="#194bb4" font-size="25" font-weight="700" text-anchor="start" class="mono">01</text>
-<text x="103" y="150" fill="#15283d" font-size="30" font-weight="700" text-anchor="start">个人写入与跨空间发布</text>
-<text x="1554" y="150" fill="#194bb4" font-size="23" font-weight="600" text-anchor="end">个人原文和来源标识留在原库</text>
-<rect x="44" y="181" width="249" height="89" rx="4" fill="#ffffff" stroke="#bdcbd5" stroke-width="2"/>
-<text x="62" y="216" fill="#15283d" font-size="26" font-weight="700" text-anchor="start">Pi 扩展</text>
-<text x="62" y="250" fill="#405772" font-size="22" font-weight="400" text-anchor="start">会话增量同步</text>
-<rect x="44" y="285" width="249" height="89" rx="4" fill="#ffffff" stroke="#bdcbd5" stroke-width="2"/>
-<text x="62" y="320" fill="#15283d" font-size="26" font-weight="700" text-anchor="start">Codex</text>
-<text x="62" y="354" fill="#405772" font-size="22" font-weight="400" text-anchor="start">Hooks 采集 · MCP</text>
-<path d="M293 225H321V329H293" stroke="#194bb4" stroke-width="3" fill="none" />
-<path d="M321 277L347 277" stroke="#194bb4" stroke-width="3" fill="none" />
-<path fill="#194bb4" d="M357 277l-14 -7v14z"/>
-<rect x="358" y="181" width="315" height="193" rx="5" fill="#edf3ff" stroke="#194bb4" stroke-width="2"/>
-<g transform="translate(377 194)" stroke="#194bb4" stroke-width="2.6" fill="none"><ellipse cx="16" cy="6" rx="16" ry="6"/><path d="M0 6v25c0 8 32 8 32 0V6M0 18c0 8 32 8 32 0"/></g>
-<text x="425" y="222" fill="#194bb4" font-size="26" font-weight="700" text-anchor="start">个人空间</text>
-<path d="M359 243L672 243" stroke="#bdcbd5" stroke-width="1.5" fill="none" />
-<text x="377" y="280" fill="#15283d" font-size="22" font-weight="400" text-anchor="start">SQLite · 消息与记忆</text>
-<text x="377" y="315" fill="#15283d" font-size="22" font-weight="400" text-anchor="start">FTS5 全文索引</text>
-<text x="377" y="350" fill="#15283d" font-size="22" font-weight="400" text-anchor="start">按来源回溯原始会话</text>
-<path d="M673 277L730 277" stroke="#194bb4" stroke-width="3" fill="none" />
-<path fill="#194bb4" d="M740 277l-14 -7v14z"/>
-<rect x="741" y="181" width="335" height="193" rx="5" fill="#ffffff" stroke="#15283d" stroke-width="2"/>
-<text x="760" y="222" fill="#15283d" font-size="26" font-weight="700" text-anchor="start">成员 A 确认发布</text>
-<path d="M742 243L1075 243" stroke="#bdcbd5" stroke-width="1.5" fill="none" />
-<text x="760" y="280" fill="#15283d" font-size="22" font-weight="400" text-anchor="start">手填标题和结论</text>
-<text x="760" y="315" fill="#15283d" font-size="22" font-weight="400" text-anchor="start">预览受众和读写权限</text>
-<text x="760" y="350" fill="#15283d" font-size="22" font-weight="400" text-anchor="start">内容或授权变更需再预览</text>
-<path d="M1076 277L1132 277" stroke="#006e60" stroke-width="3" fill="none" />
-<path fill="#006e60" d="M1142 277l-14 -7v14z"/>
-<rect x="1143" y="181" width="413" height="193" rx="5" fill="#eaf7f4" stroke="#006e60" stroke-width="2"/>
-<g transform="translate(1162 194)" stroke="#006e60" stroke-width="2.6" fill="none"><ellipse cx="16" cy="6" rx="16" ry="6"/><path d="M0 6v25c0 8 32 8 32 0V6M0 18c0 8 32 8 32 0"/></g>
-<text x="1210" y="222" fill="#006e60" font-size="26" font-weight="700" text-anchor="start">小组空间</text>
-<path d="M1144 243L1555 243" stroke="#bdcbd5" stroke-width="1.5" fill="none" />
-<text x="1162" y="280" fill="#15283d" font-size="22" font-weight="400" text-anchor="start">SQLite · 项目交付组</text>
-<text x="1162" y="315" fill="#15283d" font-size="22" font-weight="400" text-anchor="start">同一条记忆再发布时更新原条目</text>
-<text x="1162" y="350" fill="#15283d" font-size="22" font-weight="400" text-anchor="start">版本号 revision 随更新递增</text>
-<path d="M1349 375V413H898V482" stroke="#006e60" stroke-width="3" fill="none" />
-<path fill="#006e60" d="M898 495l-7 -14h14z"/>
-<text x="1330" y="449" fill="#006e60" font-size="22" font-weight="600" text-anchor="end">仅读取目标小组</text>
-</g><g id="task-recall">
-<text x="44" y="447" fill="#006e60" font-size="25" font-weight="700" text-anchor="start" class="mono">02</text>
-<text x="103" y="447" fill="#15283d" font-size="30" font-weight="700" text-anchor="start">CoForge 任务只读召回</text>
-<text x="461" y="446" fill="#405772" font-size="21" font-weight="500" text-anchor="start" class="mono">POST /v1/spaces/{id}/task-recall</text>
-<rect x="44" y="496" width="289" height="184" rx="5" fill="#ffffff" stroke="#15283d" stroke-width="2"/>
-<text x="63" y="537" fill="#15283d" font-size="26" font-weight="700" text-anchor="start">成员 B 发起任务</text>
-<path d="M45 558L332 558" stroke="#bdcbd5" stroke-width="1.5" fill="none" />
-<text x="63" y="595" fill="#15283d" font-size="22" font-weight="400" text-anchor="start">为助手选定小组</text>
-<text x="63" y="630" fill="#15283d" font-size="22" font-weight="400" text-anchor="start">取标题前 120 个字符</text>
-<text x="63" y="665" fill="#15283d" font-size="22" font-weight="400" text-anchor="start">不发送任务描述</text>
-<path d="M333 587L373 587" stroke="#006e60" stroke-width="3" fill="none" />
-<path fill="#006e60" d="M383 587l-14 -7v14z"/>
-<rect x="384" y="496" width="303" height="184" rx="5" fill="#ffffff" stroke="#006e60" stroke-width="2"/>
-<text x="403" y="537" fill="#006e60" font-size="26" font-weight="700" text-anchor="start">读取前校验</text>
-<path d="M385 558L686 558" stroke="#bdcbd5" stroke-width="1.5" fill="none" />
-<text x="403" y="595" fill="#15283d" font-size="22" font-weight="400" text-anchor="start">核验签名、小组和摘要</text>
-<text x="403" y="630" fill="#15283d" font-size="22" font-weight="400" text-anchor="start">核对委托人、执行助手</text>
-<text x="403" y="665" fill="#15283d" font-size="22" font-weight="400" text-anchor="start">及全部当前受众</text>
-<path d="M687 587L726 587" stroke="#006e60" stroke-width="3" fill="none" />
-<path fill="#006e60" d="M736 587l-14 -7v14z"/>
-<rect x="737" y="496" width="322" height="184" rx="5" fill="#ffffff" stroke="#006e60" stroke-width="2"/>
-<text x="756" y="537" fill="#006e60" font-size="26" font-weight="700" text-anchor="start">小组全文检索</text>
-<path d="M738 558L1058 558" stroke="#bdcbd5" stroke-width="1.5" fill="none" />
-<text x="756" y="595" fill="#15283d" font-size="22" font-weight="400" text-anchor="start">FTS5 · BM25 排序</text>
-<text x="756" y="630" fill="#15283d" font-size="22" font-weight="400" text-anchor="start">先严格匹配，再补足</text>
-<text x="756" y="665" fill="#15283d" font-size="22" font-weight="400" text-anchor="start">最多 5 条，摘录各 ≤ 350 字</text>
-<path d="M1059 587L1097 587" stroke="#006e60" stroke-width="3" fill="none" />
-<path fill="#006e60" d="M1107 587l-14 -7v14z"/>
-<rect x="1108" y="496" width="222" height="184" rx="5" fill="#ffffff" stroke="#006e60" stroke-width="2"/>
-<text x="1127" y="537" fill="#006e60" font-size="26" font-weight="700" text-anchor="start">返回前复核</text>
-<path d="M1109 558L1329 558" stroke="#bdcbd5" stroke-width="1.5" fill="none" />
-<text x="1127" y="595" fill="#15283d" font-size="22" font-weight="400" text-anchor="start">重读授权名单</text>
-<text x="1127" y="630" fill="#15283d" font-size="22" font-weight="400" text-anchor="start">核验全部受众</text>
-<text x="1127" y="665" fill="#15283d" font-size="22" font-weight="400" text-anchor="start">返回摘录和版本</text>
-<path d="M1330 587H1353V537H1367M1353 587V639H1367" stroke="#006e60" stroke-width="3" fill="none" />
-<path d="M1353 537L1366 537" stroke="#006e60" stroke-width="3" fill="none" />
-<path fill="#006e60" d="M1376 537l-14 -7v14z"/>
-<rect x="1377" y="496" width="179" height="82" rx="4" fill="#eaf7f4" stroke="#006e60" stroke-width="2"/>
-<text x="1466" y="529" fill="#006e60" font-size="24" font-weight="700" text-anchor="middle">日程助手</text>
-<text x="1466" y="561" fill="#15283d" font-size="22" font-weight="400" text-anchor="middle">日程草稿</text>
-<path d="M1353 639L1366 639" stroke="#006e60" stroke-width="3" fill="none" />
-<path fill="#006e60" d="M1376 639l-14 -7v14z"/>
-<rect x="1377" y="598" width="179" height="82" rx="4" fill="#eaf7f4" stroke="#006e60" stroke-width="2"/>
-<text x="1466" y="631" fill="#006e60" font-size="24" font-weight="700" text-anchor="middle">通知助手</text>
-<text x="1466" y="663" fill="#15283d" font-size="22" font-weight="400" text-anchor="middle">通知草稿</text>
-<path d="M535 681V720H636M1219 681V720H1128" stroke="#ad4225" stroke-width="2.5" fill="none" stroke-dasharray="7 6"/>
-<text x="883" y="729" fill="#ad4225" font-size="24" font-weight="600" text-anchor="middle">任一权限校验失败，拒绝返回记忆正文</text>
-<path d="M44 764L1556 764" stroke="#15283d" stroke-width="2" fill="none" />
-</g><g id="local-search">
-<rect x="0" y="766" width="1600" height="326" rx="0" fill="#eff4f8" stroke="none" stroke-width="2"/>
-<text x="44" y="816" fill="#194bb4" font-size="25" font-weight="700" text-anchor="start" class="mono">03</text>
-<text x="103" y="816" fill="#15283d" font-size="30" font-weight="700" text-anchor="start">本地记忆检索</text>
-<text x="1555" y="816" fill="#405772" font-size="23" font-weight="600" text-anchor="end">独立于上方的小组任务接口</text>
-<text x="44" y="874" fill="#15283d" font-size="26" font-weight="700" text-anchor="start">基础模式</text>
-<text x="44" y="914" fill="#405772" font-size="23" font-weight="400" text-anchor="start">关键词、知识图谱</text>
-<text x="44" y="949" fill="#405772" font-size="23" font-weight="400" text-anchor="start">可选向量检索</text>
-<text x="44" y="992" fill="#15283d" font-size="23" font-weight="400" text-anchor="start">按排名加权融合</text>
-<text x="44" y="1041" fill="#194bb4" font-size="22" font-weight="600" text-anchor="start">默认启用</text>
-<path d="M311 851L311 1051" stroke="#bdcbd5" stroke-width="2" fill="none" />
-<text x="353" y="874" fill="#194bb4" font-size="26" font-weight="700" text-anchor="start">互补深搜 · 六路权重（实验）</text>
-<text x="353" y="925" fill="#15283d" font-size="22" font-weight="400" text-anchor="start">向量</text>
-<rect x="453" y="909" width="88" height="12" rx="0" fill="#d7e0ec" stroke="none" stroke-width="2"/>
-<rect x="453" y="909" width="88" height="12" rx="0" fill="#194bb4" stroke="none" stroke-width="2"/>
-<text x="578" y="925" fill="#194bb4" font-size="21" font-weight="700" text-anchor="end" class="mono">40</text>
-<text x="353" y="976" fill="#15283d" font-size="22" font-weight="400" text-anchor="start">BM25</text>
-<rect x="453" y="960" width="88" height="12" rx="0" fill="#d7e0ec" stroke="none" stroke-width="2"/>
-<rect x="453" y="960" width="55.00000000000001" height="12" rx="0" fill="#194bb4" stroke="none" stroke-width="2"/>
-<text x="578" y="976" fill="#194bb4" font-size="21" font-weight="700" text-anchor="end" class="mono">25</text>
-<text x="353" y="1027" fill="#15283d" font-size="22" font-weight="400" text-anchor="start">实体</text>
-<rect x="453" y="1011" width="88" height="12" rx="0" fill="#d7e0ec" stroke="none" stroke-width="2"/>
-<rect x="453" y="1011" width="26.400000000000002" height="12" rx="0" fill="#194bb4" stroke="none" stroke-width="2"/>
-<text x="578" y="1027" fill="#194bb4" font-size="21" font-weight="700" text-anchor="end" class="mono">12</text>
-<text x="608" y="925" fill="#15283d" font-size="22" font-weight="400" text-anchor="start">主题社区</text>
-<rect x="708" y="909" width="88" height="12" rx="0" fill="#d7e0ec" stroke="none" stroke-width="2"/>
-<rect x="708" y="909" width="13.200000000000001" height="12" rx="0" fill="#194bb4" stroke="none" stroke-width="2"/>
-<text x="833" y="925" fill="#194bb4" font-size="21" font-weight="700" text-anchor="end" class="mono">6</text>
-<text x="608" y="976" fill="#15283d" font-size="22" font-weight="400" text-anchor="start">标签</text>
-<rect x="708" y="960" width="88" height="12" rx="0" fill="#d7e0ec" stroke="none" stroke-width="2"/>
-<rect x="708" y="960" width="15.400000000000002" height="12" rx="0" fill="#194bb4" stroke="none" stroke-width="2"/>
-<text x="833" y="976" fill="#194bb4" font-size="21" font-weight="700" text-anchor="end" class="mono">7</text>
-<text x="608" y="1027" fill="#15283d" font-size="22" font-weight="400" text-anchor="start">关系图</text>
-<rect x="708" y="1011" width="88" height="12" rx="0" fill="#d7e0ec" stroke="none" stroke-width="2"/>
-<rect x="708" y="1011" width="22" height="12" rx="0" fill="#194bb4" stroke="none" stroke-width="2"/>
-<text x="833" y="1027" fill="#194bb4" font-size="21" font-weight="700" text-anchor="end" class="mono">10</text>
-<path d="M847 967L891 967" stroke="#194bb4" stroke-width="3" fill="none" />
-<path fill="#194bb4" d="M901 967l-14 -7v14z"/>
-<text x="925" y="913" fill="#15283d" font-size="26" font-weight="700" text-anchor="start">六路加权 RRF</text>
-<text x="925" y="967" fill="#194bb4" font-size="23" font-weight="600" text-anchor="start" class="mono">Σ w / (12 + rank)</text>
-<text x="925" y="1013" fill="#405772" font-size="22" font-weight="400" text-anchor="start">各路最多 30 条</text>
-<text x="925" y="1046" fill="#405772" font-size="22" font-weight="400" text-anchor="start">排名从 0 开始</text>
-<path d="M1178 967L1212 967" stroke="#194bb4" stroke-width="3" fill="none" />
-<path fill="#194bb4" d="M1222 967l-14 -7v14z"/>
-<text x="1242" y="913" fill="#15283d" font-size="26" font-weight="700" text-anchor="start">CES 互补证据选择</text>
-<text x="1242" y="962" fill="#405772" font-size="23" font-weight="400" text-anchor="start">模型选满 10 条后</text>
-<text x="1242" y="1002" fill="#15283d" font-size="23" font-weight="400" text-anchor="start">保留前 8 条，重选末两条</text>
-<text x="1242" y="1042" fill="#15283d" font-size="23" font-weight="400" text-anchor="start">满足条件才替换 1 条</text>
-</g></svg>
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="1760" viewBox="0 0 1600 1760" role="img" aria-labelledby="title desc">
+<title id="title">CoForge × MARS 统一记忆技术架构</title>
+<desc id="desc">Pi 和 Codex 在回合结束后保存对话。长期记忆可手动新增、由 Agent 写入或按配置自动提炼。图中列出增查改删、历史版本、知识整理、独立的小组发布与本地检索。</desc>
+<style>text{font-family:"Segoe UI","PingFang SC","Microsoft YaHei","Noto Sans CJK SC","WenQuanYi Zen Hei",sans-serif}.code{font-family:"Liberation Mono",monospace}</style>
+<rect x="0" y="0" width="1600" height="1760" fill="#fff" stroke="none" stroke-width="2"/>
+<rect x="0" y="0" width="1600" height="9" fill="#122c43" stroke="none" stroke-width="2"/>
+<text x="44" y="75" font-size="46" font-weight="700" fill="#122c43" text-anchor="start" data-limit="446">CoForge × MARS</text>
+<path d="M477 34V81" stroke="#b7c9d6" stroke-width="2" fill="none"/>
+<text x="512" y="75" font-size="40" font-weight="700" fill="#122c43" text-anchor="start" data-limit="416">统一记忆技术架构</text>
+<text x="1555" y="72" font-size="25" font-weight="500" fill="#3c5669" text-anchor="end" data-limit="596">从对话采集到长期记忆与团队协作</text>
+<g id="capture">
+<path d="M44 107H1556" stroke="#122c43" stroke-width="2" fill="none"/>
+<rect x="44" y="107" width="55" height="5" fill="#174eb0" stroke="none" stroke-width="2"/>
+<text x="44" y="153" font-size="28" font-weight="700" fill="#174eb0" text-anchor="start" data-limit="52" class="code">01</text>
+<text x="114" y="153" font-size="32" font-weight="700" fill="#122c43" text-anchor="start" data-limit="760">什么时候保存对话，什么时候写入长期记忆</text>
+<text x="1554" y="153" font-size="23" font-weight="500" fill="#174eb0" text-anchor="end" data-limit="780">已接入连接器并开启采集</text>
+<rect x="44" y="181" width="452" height="219" fill="#fff" stroke="#174eb0" stroke-width="2"/>
+<text x="63" y="220" font-size="26" font-weight="700" fill="#174eb0" text-anchor="start" data-limit="416">会话采集  ·  自动</text>
+<path d="M45 240h450" stroke="#b7c9d6" stroke-width="2" fill="none"/>
+<text x="63" y="277" font-size="23" font-weight="400" fill="#122c43" text-anchor="start" data-limit="416">Pi 每轮结束时增量同步</text>
+<text x="63" y="312" font-size="23" font-weight="400" fill="#122c43" text-anchor="start" data-limit="416">切换、压缩、关闭前补存</text>
+<text x="63" y="347" font-size="23" font-weight="400" fill="#122c43" text-anchor="start" data-limit="416">Codex 在 Stop 和 SessionEnd</text>
+<text x="63" y="382" font-size="23" font-weight="400" fill="#122c43" text-anchor="start" data-limit="416">更新同一会话记录</text>
+<path d="M497 290 H544" stroke="#174eb0" stroke-width="3" fill="none"/>
+<path d="M552 290l-13 -7v14z" fill="#174eb0"/>
+<rect x="553" y="181" width="391" height="219" fill="#edf4ff" stroke="#174eb0" stroke-width="2"/>
+<text x="572" y="220" font-size="26" font-weight="700" fill="#174eb0" text-anchor="start" data-limit="355">原始对话  ·  SQLite</text>
+<path d="M554 240h389" stroke="#b7c9d6" stroke-width="2" fill="none"/>
+<text x="572" y="277" font-size="23" font-weight="400" fill="#122c43" text-anchor="start" data-limit="355">按来源和会话 ID 去重</text>
+<text x="572" y="312" font-size="23" font-weight="400" fill="#122c43" text-anchor="start" data-limit="355">保存用户与助手的文字</text>
+<text x="572" y="347" font-size="23" font-weight="400" fill="#122c43" text-anchor="start" data-limit="355">建立 FTS5 全文索引</text>
+<text x="572" y="382" font-size="23" font-weight="400" fill="#122c43" text-anchor="start" data-limit="355">保留消息 ID，方便回查</text>
+<path d="M945 290 H992" stroke="#174eb0" stroke-width="3" fill="none"/>
+<path d="M1000 290l-13 -7v14z" fill="#174eb0"/>
+<rect x="1001" y="181" width="555" height="219" fill="#edf4ff" stroke="#174eb0" stroke-width="2"/>
+<text x="1020" y="220" font-size="26" font-weight="700" fill="#174eb0" text-anchor="start" data-limit="519">长期记忆  ·  三种写法</text>
+<path d="M1002 240h553" stroke="#b7c9d6" stroke-width="2" fill="none"/>
+<text x="1020" y="277" font-size="23" font-weight="400" fill="#122c43" text-anchor="start" data-limit="519">可直接手写，也可选中原话后保存</text>
+<text x="1020" y="312" font-size="23" font-weight="400" fill="#122c43" text-anchor="start" data-limit="519">Agent 调用 ledger_remember</text>
+<text x="1020" y="347" font-size="23" font-weight="400" fill="#122c43" text-anchor="start" data-limit="519">可选自动提炼，核对原文引句后写入</text>
+<text x="1020" y="382" font-size="23" font-weight="400" fill="#122c43" text-anchor="start" data-limit="519">保存决策、偏好、事实、流程和经验</text>
+<text x="44" y="444" font-size="23" font-weight="700" fill="#174eb0" text-anchor="start" data-limit="225">自动提炼默认关闭</text>
+<text x="276" y="444" font-size="23" font-weight="400" fill="#122c43" text-anchor="start" data-limit="1276">配置对话模型并启用 LEDGER_AUTO_DISTILL=1 后，后台分批处理新旧会话，同步保存进度。</text>
+</g>
+<g id="operations">
+<path d="M44 491H1556" stroke="#122c43" stroke-width="2" fill="none"/>
+<rect x="44" y="491" width="55" height="5" fill="#174eb0" stroke="none" stroke-width="2"/>
+<text x="44" y="537" font-size="28" font-weight="700" fill="#174eb0" text-anchor="start" data-limit="52" class="code">02</text>
+<text x="114" y="537" font-size="32" font-weight="700" fill="#122c43" text-anchor="start" data-limit="760">个人记忆的增、查、改、删</text>
+<text x="1554" y="537" font-size="23" font-weight="500" fill="#174eb0" text-anchor="end" data-limit="780">本地 API  ·  路径以 /api 开头</text>
+<rect x="44" y="565" width="1512" height="53" fill="#122c43" stroke="none" stroke-width="2"/>
+<text x="67" y="601" font-size="23" font-weight="600" fill="#fff" text-anchor="start" data-limit="67">操作</text>
+<text x="170" y="601" font-size="23" font-weight="600" fill="#fff" text-anchor="start" data-limit="368">本地接口</text>
+<text x="574" y="601" font-size="23" font-weight="600" fill="#fff" text-anchor="start" data-limit="467">写入或读取的内容</text>
+<text x="1077" y="601" font-size="23" font-weight="600" fill="#fff" text-anchor="start" data-limit="466">以客户评审会为例</text>
+<rect x="44" y="618" width="1512" height="57" fill="#f3f7fa" stroke="none" stroke-width="2"/>
+<text x="67" y="656" font-size="26" font-weight="700" fill="#174eb0" text-anchor="start" data-limit="66">增</text>
+<text x="170" y="656" font-size="22" font-weight="400" fill="#122c43" text-anchor="start" data-limit="367" class="code">POST /entries</text>
+<text x="574" y="656" font-size="23" font-weight="400" fill="#122c43" text-anchor="start" data-limit="466">新建长期记忆，可关联来源消息</text>
+<text x="1077" y="656" font-size="23" font-weight="400" fill="#122c43" text-anchor="start" data-limit="465">评审会定在周三，301 会议室</text>
+<path d="M44 675H1556" stroke="#b7c9d6" stroke-width="1" fill="none"/>
+<rect x="44" y="675" width="1512" height="57" fill="#fff" stroke="none" stroke-width="2"/>
+<text x="67" y="713" font-size="26" font-weight="700" fill="#174eb0" text-anchor="start" data-limit="66">查</text>
+<text x="170" y="713" font-size="22" font-weight="400" fill="#122c43" text-anchor="start" data-limit="367" class="code">GET /search</text>
+<text x="574" y="713" font-size="23" font-weight="400" fill="#122c43" text-anchor="start" data-limit="466">按空间检索，可沿来源链接查原话</text>
+<text x="1077" y="713" font-size="23" font-weight="400" fill="#122c43" text-anchor="start" data-limit="465">搜「评审会」，核对原始安排</text>
+<path d="M44 732H1556" stroke="#b7c9d6" stroke-width="1" fill="none"/>
+<rect x="44" y="732" width="1512" height="57" fill="#f3f7fa" stroke="none" stroke-width="2"/>
+<text x="67" y="770" font-size="26" font-weight="700" fill="#174eb0" text-anchor="start" data-limit="66">改</text>
+<text x="170" y="770" font-size="22" font-weight="400" fill="#122c43" text-anchor="start" data-limit="367" class="code">PATCH /entries/{id}</text>
+<text x="574" y="770" font-size="23" font-weight="400" fill="#122c43" text-anchor="start" data-limit="466">保存旧版快照，更新正文和全文索引</text>
+<text x="1077" y="770" font-size="23" font-weight="400" fill="#122c43" text-anchor="start" data-limit="465">改至周四 302，仍可采用旧版内容</text>
+<path d="M44 789H1556" stroke="#b7c9d6" stroke-width="1" fill="none"/>
+<rect x="44" y="789" width="1512" height="57" fill="#fff" stroke="none" stroke-width="2"/>
+<text x="67" y="827" font-size="26" font-weight="700" fill="#9d391e" text-anchor="start" data-limit="66">删</text>
+<text x="170" y="827" font-size="22" font-weight="400" fill="#122c43" text-anchor="start" data-limit="367" class="code">DELETE /entries/{id}</text>
+<text x="574" y="827" font-size="23" font-weight="400" fill="#122c43" text-anchor="start" data-limit="466">移除条目、全文索引及其历史版本</text>
+<text x="1077" y="827" font-size="23" font-weight="400" fill="#122c43" text-anchor="start" data-limit="465">删除后无法再从版本记录找回</text>
+<path d="M44 846H1556" stroke="#b7c9d6" stroke-width="1" fill="none"/>
+<path d="M147 618V846" stroke="#b7c9d6" stroke-width="1" fill="none"/>
+<path d="M551 618V846" stroke="#b7c9d6" stroke-width="1" fill="none"/>
+<path d="M1054 618V846" stroke="#b7c9d6" stroke-width="1" fill="none"/>
+<rect x="44" y="858" width="1512" height="58" fill="#fff3eb" stroke="none" stroke-width="2"/>
+<text x="66" y="897" font-size="23" font-weight="700" fill="#9d391e" text-anchor="start" data-limit="198">如果删的是会话</text>
+<text x="279" y="897" font-size="23" font-weight="400" fill="#122c43" text-anchor="start" data-limit="1250">保留已提炼的记忆，断开原文链接。系统记录已删会话，阻止连接器再次导入。</text>
+</g>
+<g id="knowledge">
+<path d="M44 959H1556" stroke="#122c43" stroke-width="2" fill="none"/>
+<rect x="44" y="959" width="55" height="5" fill="#174eb0" stroke="none" stroke-width="2"/>
+<text x="44" y="1005" font-size="28" font-weight="700" fill="#174eb0" text-anchor="start" data-limit="52" class="code">03</text>
+<text x="114" y="1005" font-size="32" font-weight="700" fill="#122c43" text-anchor="start" data-limit="760">如何整理和复用记忆</text>
+<text x="1554" y="1005" font-size="23" font-weight="500" fill="#174eb0" text-anchor="end" data-limit="780">后台扫描  ·  人工核对  ·  新会话读取</text>
+<rect x="44" y="1030" width="1512" height="149" fill="#f3f7fa" stroke="none" stroke-width="2"/>
+<text x="67" y="1074" font-size="26" font-weight="700" fill="#122c43" text-anchor="start" data-limit="332">启动简报</text>
+<text x="67" y="1116" font-size="23" font-weight="400" fill="#3c5669" text-anchor="start" data-limit="332">启动时读取置顶记忆</text>
+<text x="67" y="1151" font-size="23" font-weight="400" fill="#3c5669" text-anchor="start" data-limit="332">和当前项目近期决策</text>
+<path d="M422 1049V1160" stroke="#b7c9d6" stroke-width="2" fill="none"/>
+<text x="445" y="1074" font-size="26" font-weight="700" fill="#122c43" text-anchor="start" data-limit="332">知识图谱</text>
+<text x="445" y="1116" font-size="23" font-weight="400" fill="#3c5669" text-anchor="start" data-limit="332">关联实体与属性</text>
+<text x="445" y="1151" font-size="23" font-weight="400" fill="#3c5669" text-anchor="start" data-limit="332">并列冲突值，回查证据</text>
+<path d="M800 1049V1160" stroke="#b7c9d6" stroke-width="2" fill="none"/>
+<text x="823" y="1074" font-size="26" font-weight="700" fill="#122c43" text-anchor="start" data-limit="332">专题审核</text>
+<text x="823" y="1116" font-size="23" font-weight="400" fill="#3c5669" text-anchor="start" data-limit="332">同一主题有三个独立来源</text>
+<text x="823" y="1151" font-size="23" font-weight="400" fill="#3c5669" text-anchor="start" data-limit="332">即可生成待审核专题</text>
+<path d="M1178 1049V1160" stroke="#b7c9d6" stroke-width="2" fill="none"/>
+<text x="1201" y="1074" font-size="26" font-weight="700" fill="#122c43" text-anchor="start" data-limit="332">备份与恢复</text>
+<text x="1201" y="1116" font-size="23" font-weight="400" fill="#3c5669" text-anchor="start" data-limit="332">导出 JSON，合并到现有库</text>
+<text x="1201" y="1151" font-size="23" font-weight="400" fill="#3c5669" text-anchor="start" data-limit="332">或将备份恢复到新库</text>
+</g>
+<g id="team">
+<path d="M44 1217H1556" stroke="#122c43" stroke-width="2" fill="none"/>
+<rect x="44" y="1217" width="55" height="5" fill="#006958" stroke="none" stroke-width="2"/>
+<text x="44" y="1263" font-size="28" font-weight="700" fill="#006958" text-anchor="start" data-limit="52" class="code">04</text>
+<text x="114" y="1263" font-size="32" font-weight="700" fill="#122c43" text-anchor="start" data-limit="760">发布到小组，供 CoForge 任务只读调用</text>
+<text x="1554" y="1263" font-size="23" font-weight="500" fill="#006958" text-anchor="end" data-limit="780">个人库与小组库独立保存</text>
+<rect x="44" y="1283" width="356" height="187" fill="#fff" stroke="#006958" stroke-width="2"/>
+<text x="63" y="1322" font-size="26" font-weight="700" fill="#006958" text-anchor="start" data-limit="320">成员 A 确认发布</text>
+<path d="M45 1342h354" stroke="#b7c9d6" stroke-width="2" fill="none"/>
+<text x="63" y="1379" font-size="23" font-weight="400" fill="#122c43" text-anchor="start" data-limit="320">填写标题和结论</text>
+<text x="63" y="1414" font-size="23" font-weight="400" fill="#122c43" text-anchor="start" data-limit="320">预览接收人与权限</text>
+<text x="63" y="1449" font-size="23" font-weight="400" fill="#122c43" text-anchor="start" data-limit="320">私聊原文留在个人库</text>
+<path d="M401 1378 H436" stroke="#006958" stroke-width="3" fill="none"/>
+<path d="M444 1378l-13 -7v14z" fill="#006958"/>
+<rect x="445" y="1283" width="320" height="187" fill="#eaf7f3" stroke="#006958" stroke-width="2"/>
+<text x="464" y="1322" font-size="26" font-weight="700" fill="#006958" text-anchor="start" data-limit="284">小组库  ·  SQLite</text>
+<path d="M446 1342h318" stroke="#b7c9d6" stroke-width="2" fill="none"/>
+<text x="464" y="1379" font-size="23" font-weight="400" fill="#122c43" text-anchor="start" data-limit="284">首次发布为第 1 版</text>
+<text x="464" y="1414" font-size="23" font-weight="400" fill="#122c43" text-anchor="start" data-limit="284">同一记忆再次发布</text>
+<text x="464" y="1449" font-size="23" font-weight="400" fill="#122c43" text-anchor="start" data-limit="284">更新原条目和版本号</text>
+<path d="M766 1378 H801" stroke="#006958" stroke-width="3" fill="none"/>
+<path d="M809 1378l-13 -7v14z" fill="#006958"/>
+<rect x="810" y="1283" width="384" height="187" fill="#fff" stroke="#006958" stroke-width="2"/>
+<text x="829" y="1322" font-size="26" font-weight="700" fill="#006958" text-anchor="start" data-limit="348">按任务标题全文检索</text>
+<path d="M811 1342h382" stroke="#b7c9d6" stroke-width="2" fill="none"/>
+<text x="829" y="1379" font-size="23" font-weight="400" fill="#122c43" text-anchor="start" data-limit="348">核对委托人、助手和受众</text>
+<text x="829" y="1414" font-size="23" font-weight="400" fill="#122c43" text-anchor="start" data-limit="348">FTS5 与 BM25，最多 5 条</text>
+<text x="829" y="1449" font-size="23" font-weight="400" fill="#122c43" text-anchor="start" data-limit="348">返回前再次核对权限</text>
+<path d="M1195 1378 H1230" stroke="#006958" stroke-width="3" fill="none"/>
+<path d="M1238 1378l-13 -7v14z" fill="#006958"/>
+<rect x="1239" y="1283" width="317" height="187" fill="#eaf7f3" stroke="#006958" stroke-width="2"/>
+<text x="1258" y="1322" font-size="26" font-weight="700" fill="#006958" text-anchor="start" data-limit="281">按权限返回摘录</text>
+<path d="M1240 1342h315" stroke="#b7c9d6" stroke-width="2" fill="none"/>
+<text x="1258" y="1379" font-size="23" font-weight="400" fill="#122c43" text-anchor="start" data-limit="281">日程助手拟定安排</text>
+<text x="1258" y="1414" font-size="23" font-weight="400" fill="#122c43" text-anchor="start" data-limit="281">通知助手起草文案</text>
+<text x="1258" y="1449" font-size="23" font-weight="400" fill="#122c43" text-anchor="start" data-limit="281">校验失败不返回正文</text>
+<text x="44" y="1510" font-size="23" font-weight="600" fill="#9d391e" text-anchor="start" data-limit="810">改删个人记忆不会自动更新或撤回已发布的小组结论。</text>
+<text x="1556" y="1510" font-size="21" font-weight="500" fill="#3c5669" text-anchor="end" data-limit="650" class="code">POST /v1/spaces/{id}/task-recall</text>
+</g>
+<g id="search">
+<path d="M44 1548H1556" stroke="#122c43" stroke-width="2" fill="none"/>
+<rect x="44" y="1548" width="55" height="5" fill="#174eb0" stroke="none" stroke-width="2"/>
+<text x="44" y="1594" font-size="28" font-weight="700" fill="#174eb0" text-anchor="start" data-limit="52" class="code">05</text>
+<text x="114" y="1594" font-size="32" font-weight="700" fill="#122c43" text-anchor="start" data-limit="760">本地检索与问答</text>
+<text x="1554" y="1594" font-size="23" font-weight="500" fill="#174eb0" text-anchor="end" data-limit="780">独立于小组任务召回  ·  六路与 CES 为可选实验</text>
+<rect x="44" y="1622" width="1512" height="115" fill="#edf4ff" stroke="none" stroke-width="2"/>
+<text x="65" y="1663" font-size="24" font-weight="700" fill="#174eb0" text-anchor="start" data-limit="330">基础模式  ·  默认</text>
+<text x="65" y="1709" font-size="22" font-weight="400" fill="#122c43" text-anchor="start" data-limit="315">关键词、图谱、可选向量</text>
+<path d="M383 1641V1718" stroke="#b7c9d6" stroke-width="2" fill="none"/>
+<text x="411" y="1663" font-size="24" font-weight="700" fill="#174eb0" text-anchor="start" data-limit="160">六路权重</text>
+<text x="545" y="1663" font-size="22" font-weight="400" fill="#122c43" text-anchor="start" data-limit="365">向量 40    BM25 25    实体 12</text>
+<text x="411" y="1709" font-size="22" font-weight="400" fill="#122c43" text-anchor="start" data-limit="478">主题社区 6    标签 7    关系图 10</text>
+<path d="M898 1678 H938" stroke="#174eb0" stroke-width="3" fill="none"/>
+<path d="M946 1678l-13 -7v14z" fill="#174eb0"/>
+<text x="968" y="1663" font-size="24" font-weight="700" fill="#174eb0" text-anchor="start" data-limit="223">加权排名融合</text>
+<text x="968" y="1709" font-size="21" font-weight="400" fill="#122c43" text-anchor="start" data-limit="222" class="code">Σ w / (12 + rank)</text>
+<path d="M1177 1678 H1213" stroke="#174eb0" stroke-width="3" fill="none"/>
+<path d="M1221 1678l-13 -7v14z" fill="#174eb0"/>
+<text x="1240" y="1663" font-size="24" font-weight="700" fill="#174eb0" text-anchor="start" data-limit="304">CES 互补证据选择</text>
+<text x="1240" y="1709" font-size="22" font-weight="400" fill="#122c43" text-anchor="start" data-limit="304">模型初选后按条件补充证据</text>
+</g>
+</svg>

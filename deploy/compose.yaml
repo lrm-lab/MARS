@@ -1,0 +1,25 @@
+services:
+  mars:
+    image: ${MARS_IMAGE:?Set the immutable MARS image digest}
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    pids_limit: 128
+    mem_limit: 512m
+    environment:
+      APP_ORIGIN: ${APP_ORIGIN:?Set the MARS HTTPS origin}
+      COFORGE_ISSUER: ${COFORGE_ISSUER:?Set the CoForge HTTPS issuer}
+      COFORGE_CLIENT_ID: ${COFORGE_CLIENT_ID:?Set the registered App ID}
+      MARS_MODE: registration
+    volumes:
+      - mars-data:/data
+    networks:
+      apps:
+        aliases: [mars-scoped]
+volumes:
+  mars-data:
+networks:
+  apps:
+    external: true
+    name: ${APP_NETWORK:?Set the private reverse proxy network}

@@ -1,0 +1,73 @@
+"""Run the scoped service on a private container network behind an HTTPS gateway."""
+import json
+import os
+import sys
+from http.client import HTTPConnection
+from http.server import ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import urlsplit
+
+from ledger.coforge_app import APP_PREFIX, MANIFEST_PATH, manifest
+from ledger.coforge_identity import CoForgeVerifier
+from ledger.coforge_login import BrowserLogin, CALLBACK, LOGIN, LOGOUT, SESSION
+from ledger.scoped import (BROWSER_SPACES_ROUTE, HOSTED_STATIC, TASK_RECALL_ROUTE,
+                           SpaceCatalog, ScopedHandler)
+
+PORT = 14244
+SECRET = Path("/run/secrets/mars_client_secret")
+
+
+class HostedHandler(ScopedHandler):
+    """Only the manifest is available until the operator enables browser login."""
+    def respond(self):
+        path = urlsplit(self.path).path
+        if path == MANIFEST_PATH:
+            return super().respond()
+        if not self.server.browser_login:
+            self.result(503, {"error": "Awaiting CoForge application registration"})
+            return
+        if (path in HOSTED_STATIC or path in (LOGIN, LOGOUT, SESSION, CALLBACK)
+                or BROWSER_SPACES_ROUTE.fullmatch(path)
+                or path.startswith(APP_PREFIX + "/")
+                or path == "/v1/agent-shared-spaces"
+                or TASK_RECALL_ROUTE.fullmatch(path)):
+            return super().respond()
+        self.result(404, {"error": "Endpoint not found"})
+
+
+def main():
+    app = manifest(os.environ["APP_ORIGIN"])
+    if sys.argv[1:] == ["check"]:
+        connection = HTTPConnection("127.0.0.1", PORT, timeout=3)
+        try:
+            connection.request("GET", MANIFEST_PATH)
+            response = connection.getresponse()
+            if response.status != 200 or json.load(response) != app:
+                raise SystemExit("Unexpected MARS application manifest")
+            if os.environ.get("MARS_MODE") == "hosted":
+                connection.request("GET", "/")
+                if connection.getresponse().status != 200:
+                    raise SystemExit("MARS portal is unavailable")
+        finally:
+            connection.close()
+        return
+    mode = os.environ["MARS_MODE"]
+    verifier = CoForgeVerifier(os.environ["COFORGE_ISSUER"], os.environ["COFORGE_CLIENT_ID"])
+    if mode == "hosted":
+        login = BrowserLogin(app["app_origin"], verifier, SECRET.read_text().strip())
+    elif mode == "registration":
+        login = None
+    else:
+        raise SystemExit("Expected hosted or registration mode")
+    os.umask(0o077)
+    catalog = SpaceCatalog("/data", coforge=verifier)
+    with ThreadingHTTPServer(("0.0.0.0", PORT), HostedHandler) as server:
+        server.catalog = catalog
+        server.app_manifest = app
+        server.browser_login = login
+        server.verbose = False
+        server.serve_forever()
+
+
+if __name__ == "__main__":
+    main()

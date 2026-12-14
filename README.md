@@ -2,13 +2,15 @@
 
 **Memory Across Runs and Systems**
 
-![MARS 将不同 harness 中的 Agent 和不同运行会话连接到同一个记忆库](assets/mars-cover.png)
+![成员 A 在个人空间用六路融合和 CES 查找证据，确认后只分享结论。成员 B、日程 Agent 和通知 Agent 按权限读取小组记忆。](assets/mars-memory-hero.png)
 
 **让一个 Agent 的经验，成为整个团队的起点。**
 
+成员 A 可以用[六路融合与 CES 互补深搜](#六路检索与互补证据选择)找齐会议时间和地点，确认后[只把结论发布到小组](#把个人结论发布到协作小组)。原始对话留在个人空间。成员 B 和两位 Agent 分别获得授权后，就能依据同一条结论准备日程和通知。
+
 [▶ 观看《MARS × CoForge · 一次确认，团队同步》](assets/mars-coforge-v5.mp4?raw=true) · 58 秒 · 1080p · [MP4 文件](assets/mars-coforge-v5.mp4)（9.5 MB）
 
-客户评审会改期后，成员 A 分享时间和地点，成员 B 接手准备日程和通知。片中业务数据为模拟数据，两个助手生成的都是草稿。
+视频以客户评审会改期为例，使用模拟业务数据。两个助手生成的都是草稿。
 
 | 视频时间 | 看点 | 技术说明 |
 | --- | --- | --- |

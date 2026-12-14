@@ -1,0 +1,9 @@
+**
+!requirements-coforge.txt
+!ledger/
+!ledger/**/*.py
+!web/
+!web/hosted.*
+!deploy/hosted.py
+**/__pycache__
+**/*.pyc

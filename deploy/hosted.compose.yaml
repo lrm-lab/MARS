@@ -1,0 +1,9 @@
+services:
+  mars:
+    environment:
+      MARS_MODE: hosted
+    secrets:
+      - mars_client_secret
+secrets:
+  mars_client_secret:
+    file: ${MARS_SECRET_FILE:?Set the path to the protected client secret file}

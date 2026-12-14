@@ -1,0 +1,162 @@
+% !TeX program = xelatex
+% Draft. Add verified author information before any submission.
+\documentclass[11pt,a4paper]{article}
+\usepackage[UTF8,scheme=plain,fontset=fandol]{ctex}\renewcommand{\refname}{参考文献}
+\usepackage[margin=26mm,top=23mm,bottom=24mm]{geometry}
+\usepackage{amsmath,amssymb,booktabs,xcolor}
+\definecolor{ink}{HTML}{133953}
+\definecolor{sea}{HTML}{006E68}
+\definecolor{pale}{HTML}{ECF5F4}
+\usepackage[unicode,colorlinks=true,linkcolor=ink,urlcolor=sea,citecolor=sea]{hyperref}
+\hypersetup{pdftitle={对话记忆何时需要换证据？},pdfsubject={Conversational memory, complementary evidence selection}}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{5pt}
+\setlength{\emergencystretch}{2em}
+\renewcommand{\arraystretch}{1.15}
+\newcommand{\capline}[1]{\par{\small\color{ink}\textbf{#1}}\par}
+\newcommand{\callout}[1]{\par\medskip\noindent\begingroup\setlength{\fboxsep}{9pt}\colorbox{pale}{\parbox{\dimexpr\linewidth-2\fboxsep\relax}{\color{ink}#1}}\endgroup\par\medskip}
+\newcommand{\strap}{\noindent{\sffamily\small\color{sea}\textbf{MARS}\quad / \quad CONVERSATIONAL MEMORY\hfill PREPRINT DRAFT\quad 2026-12-13}\par\vspace{5pt}{\color{sea}\hrule height 0.8pt}\vspace{3pt}}
+\newcommand{\nextpage}{\clearpage\strap}
+\newcommand{\ind}{\mathbf{1}}
+\newcommand{\arx}[1]{\href{https://arxiv.org/abs/#1}{arXiv:#1}}
+\raggedbottom
+\renewcommand{\abstractname}{摘要}\linespread{1.20}
+\begin{document}
+\strap
+\begin{center}
+{\LARGE\color{ink}\bfseries 对话记忆何时需要换证据？\par}
+\end{center}
+
+\begin{abstract}
+\noindent 在对话记忆问答中，重新选择证据可以救回错题，也可能让原本正确的回答出错。本文研究何时应保留模型的初选结果。我们将互补证据选择（Complementary Evidence Selection，CES）分为两步。先固定十条中的前八条，用次模覆盖目标为末两条提出候选方案，再用词面覆盖与对话邻近约束决定是否接受一次替换。在 44 个中文群的 180 道题上，六路深搜答对 72 题，联合覆盖和保守替换各答对 74 题。保守规则将调整过证据的题数从 158 降至 28，避免了九次改错，也放弃了九次改对。与基线相比，最终找齐参考消息的题数少了一题。等量随机对照和按群重抽样结果均不足以支持准确率稳定提升。实验表明，在这批题上，相同总分可以对应很不相同的证据替换行为。
+\end{abstract}
+
+\section{替换一条消息，可能失去什么？}
+假设群里有人问：“谁批准了这次上线，哪天生效？”模型挑出的十条消息里，可能有好几条都重复了生效日期。这时，把其中一条换成审批人的回复，或许能补齐答案。难点在于，那句真正决定上线的回复可能只有“照这个办”。它与问题几乎没有共同词，却可能是批准行为的唯一记录。
+
+因此，选材需要同时面对两种风险。重复的证据会占用本可留给其他事实的位置。贸然去掉一条看似无关的短消息，也可能丢失决定性的上下文。
+
+\callout{\textbf{研究问题}\quad 候选池固定、初选预算只有十条时，能否在尽量多的问题上保留模型原来的选择，同时维持积极替换策略的总体答对数？}
+
+我们使用 MARS 在 GroupAssistBench 的一个子集上研究这一问题~\cite{group}。先提出候选方案，再单独判断是否值得接受。我们以同一轮的六路深搜作为基线，分别统计原本答错后来答对、原本答对后来答错的题数，并跟踪参考消息在不同阶段的保留情况。
+
+\textbf{研究范围。}本文报告开发样本上的探索性离线实验。保守条件是查看首轮证据覆盖后追加的，我们同时考察等量随机替换。本文还说明了相同规则如何用于带显式事件标签、历史窗口受限的本地应用。该入口的端到端准确率仍待独立测量。
+
+
+\medskip
+\capline{图 1\quad 两种策略各答对 74 题，改动初选证据的题数相差 130。}
+{\small
+\begin{tabular}{@{}l@{\quad}l@{}}
+联合覆盖 & \textcolor{ink}{\rule{197.5pt}{7pt}}\hspace{6pt}158/180\\
+保守替换 & \textcolor{sea}{\rule{35pt}{7pt}}\hspace{6pt}28/180
+\end{tabular}\par}
+\nextpage
+
+\section{互补证据选择}
+\textbf{输入。}候选集 $C$ 含 $n\leq60$ 条记录，按融合名次 $i$ 从零开始编号。模型整组挑出十条不同的记录，形成有序列表 $M$。固定前八条构成集合 $A$。若候选不超过十条，或模型给出的有效序号不足十个，则沿用已有流程。$t_i$ 为记录的对话轮次，$Q$ 为问题词集合，$W_i$ 为记录中的词集合。对同时出现在问题和候选池中的每个词 $w$，用 $d_w$ 表示含该词的候选条数。
+
+\begin{align}
+p_i &= 12/(12+i),\qquad r_i=0.45p_i+0.24\,\ind[i\in M],\\
+q_{iw}&=\ind[w\in W_i\cap Q]\log((n+1)/d_w),\\
+h_{ij}&=\ind[|t_i-t_j|\leq 3]\,p_j/(1+|t_i-t_j|).
+\end{align}
+
+相关性先验 $r_i$ 同时奖励靠前的融合名次和模型已经选中的记录。$q_{iw}$ 让较少见的问题词获得较大权重。$h_{ij}$ 衡量消息 $i$ 对邻近消息 $j$ 的覆盖程度，按被覆盖消息的名次加权。取 $Z_q=\max_i\sum_w q_{iw}$ 和 $Z_h=\max_i\sum_j h_{ij}$，零分母替换为一，空集上的最大值记为零。定义目标函数
+
+\begin{equation}
+ F(S)=\sum_{i\in S}r_i+
+ \frac{0.55}{Z_q}\sum_w\max_{i\in S}q_{iw}
+ +\frac{0.45}{Z_h}\sum_{j\in C}\max_{i\in S}h_{ij}.
+\end{equation}
+
+\textbf{提出方案。}从 $S=A$ 开始，连续两次选择边际增益最大的消息。并列时选融合名次靠前者，得到包含十条消息的集合 $P$。
+
+\begin{equation}
+ i^*=\arg\max_{i\in C\setminus S}\big[F(S\cup\{i\})-F(S)\big].
+\end{equation}
+
+每项特征只计算选中记录里的最大贡献。随着集合变大，同一条新记录的额外贡献只会减少或保持不变。再加上非负的逐条相关性分数，目标函数仍具有单调性和次模性。
+
+\textbf{两步贪心的界。}令 $f(B)=F(A\cup B)-F(A)$，$O$ 为最优的两条记录。由次模性，剩余差距 $f(O)-f(B)$ 不超过 $O\setminus B$ 中各条记录在 $B$ 上的边际增益之和。每步至少能消除一半差距，两步后至少取得最优新增目标值的 $3/4$。这个下界只适用于提出方案时的评分。
+
+\textbf{接受条件。}记 $U(S)=Q\cap\bigcup_{i\in S}W_i$，单条替换时以 $d$ 表示被移除的消息。按下式决定是否接受。
+
+\begin{equation}
+ |M\setminus P|=1,\quad
+ U(M)\subsetneq U(P),\quad
+ \min_{j\in M\cap P}|t_d-t_j|\leq 3.
+\end{equation}
+
+其余情况保留 $M$。原有记录顺序不变，新加入的记录排在末尾。规则可以保住已命中的词和邻近消息，无法保证相同事实仍然成立。
+
+\nextpage
+
+\section{实验设计}
+\textbf{样本与时间边界。}从 \href{https://huggingface.co/datasets/tencent/GroupAssistBench/tree/a2f96cdc11087b4f8c18a2ebb2cab76f3ab77e4e/dataset}{GroupAssistBench 固定版本}~\cite{group} 中选取 L1 的 authored 题。对每道题，在题号前拼接字符串 \texttt{mars-zh-1:}，按 SHA-256 摘要从小到大排序。D1、D2、D3 三个难度各取 60 题，共 180 题，覆盖 44 个群。每题只能读取本群在提问截点之前的历史。排序过程无法读取参考答案和难度标签。
+
+\textbf{固定候选池。}我们使用加权倒数排名融合~\cite{rrf}。每路最多提供 30 条记录。若消息 $i$ 在第 $\ell$ 路的名次为 $k_{\ell i}$（从零开始），该路贡献 $a_\ell/(12+k_{\ell i})$，未出现则贡献零。对每条消息累加六路贡献。向量、关键词、名词实体、名词共现社区、自动标签和消息关系图的权重依次为 40、25、12、6、7、10。
+
+向量来自归一化的 \texttt{text-embedding-3-large} 输出，关键词来自 SQLite FTS5。重复名词构成共现图，用 Louvain 划分社区。显著词作为自动标签。消息图按共同名词、同一发言人和邻近对话建立联系。使用 jieba 0.42.1 分词，转成小写，去掉单字符和 \texttt{bot}。
+
+候选条数与原关键词和向量结果去重后的并集相同，必要时从原并集补足。各组复用相同的六路候选顺序及整组重排结果。日期问题会附加时间解析提示。对职责或原话类问题，系统还可能通过基础、关键词和向量结果复核。因此最终返回的来源可能与初选不同。
+
+\textbf{消融。}基线保留 $M$。两个单项组在相关性先验上分别加入问题词或邻近轮次覆盖，联合组同时使用两者。观察参考消息的覆盖结果后，追加公式（6）的保守条件。保守组根据证据选用已保存的基线或联合组输出，决策不读取判分。四组实际生成，第五组由上述规则回放。同一题的相同请求复用结果。
+
+\textbf{判分。}DeepSeek-V4-Flash 在温度为零的设置下作答，另一次调用负责盲判。判分模型只看问题、参考与去掉数字引用的回答，无法看到策略名。关键事实必须全部正确，遇到更正以新事实为准，拒答计错。最终来源与参考轮次集合有交集记为“命中”，包含全部参考轮次记为“找齐”。
+
+\textbf{不确定性。}以群为单位有放回抽取 44 个群，保留被抽群中的全部样本，重复 5,000 次。每次按抽中题数计算配对正确率差，报告百分位区间。区间未计入模型生成波动和多组比较的影响。
+
+\nextpage
+
+\section{实验结果}
+\capline{表 1\quad 180 题配对结果。改动题数指初选证据发生变化的题数，改对与改错均相对同轮六路深搜。}
+\begin{center}\small\begin{tabular}{@{}lrrrrr@{}}\toprule 方法 & 答对 & D1/D2/D3 & 改对/改错 & 命中/找齐 & 改动题数\\\midrule 六路深搜 & 72 & 32/16/24 & --- & 129/51 & 0\\
+问题词覆盖 & 71 & 29/14/28 & 9/10 & 129/51 & 139\\
+邻近轮次覆盖 & 71 & 33/15/23 & 12/13 & 127/49 & 147\\
+联合覆盖 & 74 & 34/14/26 & 12/10 & 128/50 & 158\\
+保守替换 & 74 & 33/15/26 & 3/1 & 129/50 & 28\\\bottomrule\end{tabular}\end{center}
+保守替换只改动 28 题，联合覆盖改动 158 题，前者相对减少 $82.3\%$。两者都答对 $74/180$（$41.1\%$），基线答对 $72/180$（$40.0\%$）。相对基线，联合覆盖和保守替换的正确率差异的 95\% 区间分别为 $[-4.4,6.1]$ 和 $[-1.1,3.3]$ 个百分点。现有数据既不足以证明稳定提升，也不足以证明效果等同。
+
+\textbf{拒绝替换会错过什么？}规则拒绝的 130 个方案中，有九个可以把错题改对，另有九个会把对题改错，剩余 112 个不改变正误。此前一次运行中，相同的六路基线答对了 76 题。本次重新生成回答后，九题改对、十三题改错。模型作答和判分的波动足以影响对两题净增的解释。
+
+\textbf{等量随机对照。}在恰好换一条消息的 79 个方案中，七个改对、六个改错、66 个不改变正误。固定这批结果，若随机且不放回地选取 28 个方案，记改对数为 $G$、改错数为 $L$，净增至少两题的概率为
+
+\begin{equation}
+ \Pr(G-L\geq 2)=
+ \frac{\displaystyle\sum_{\substack{0\leq g\leq 7,\ 0\leq l\leq 6\\g-l\geq2}}
+ \binom{7}{g}\binom{6}{l}\binom{66}{28-g-l}}{\binom{79}{28}}
+ \approx 0.2547.
+\end{equation}
+
+该条件概率只描述这批方案，未处理群内相关性或事后选择规则的影响。仅凭多答对两题，难以断定保守规则比随机挑选更善于识别有效替换。
+
+\textbf{证据覆盖。}在完整选出十条的 170 题上，额外核对前，联合覆盖令每题去重后的命中问题词总数从 1,139 增到 1,332，但找齐参考轮次的题数从 50 降到 47。保守版的对应指标为 1,185 和 49。其余十题沿用原流程，其中三题因重排无效回退到基础检索。
+
+\textbf{求解与成本。}逐一穷举剩余两条的合法组合，170 题中有 169 题的贪心解达到了目标最优值，最低的新增目标值比率为 $99.2\%$。选择器本身不额外调用模型。基线和保守组每题成功的聊天请求平均消耗 6,445 与 6,449 个 token，含重排、作答及核对，未计入向量、盲判和失败重试。
+
+\nextpage
+
+\section{讨论与局限}
+\textbf{相关工作。}EviCover 追踪互补证据在各个阶段的流失~\cite{cover}，MemCompile 将来源定位与证据组装分离~\cite{compile}。时序证据森林建模局部密集的消息和状态演化~\cite{temporal}。本文的邻近项仅使用对话轮次距离。预算约束下的次模选择~\cite{budget}和风险敏感排序~\cite{risk}为区分覆盖收益和干预风险提供了依据。我们的工作给出一套面向群聊的具体接受条件，并逐题分析被拒绝的替换原本会产生怎样的结果。
+
+\textbf{有效性威胁。}词面重合容易忽略简短确认、否定和权限变化。相邻的回复也可能涉及不同话题。部分参考编号表示聊天库之外的背景。生成与判分来自同一模型，设计与评估复用了相同的群。更有说服力的检验需要固定参数，换用独立群组和独立评审，并在相同干预次数下比较随机选择与鼓励多样性的重排方法。
+
+\textbf{实现边界。}离线实验使用提问前的完整群历史。本地应用仅使用最近 512 条可见记录及原两路命中来构造辅助特征。只有具备事件标签、来源相同、项目相同且频道相同的记录，才会按其相对顺序推断邻近关系。资料不完整时可能放弃替换。本文未测跨群迁移或其他语言上的效果。
+
+\textbf{可用性。}\href{https://github.com/lrm-lab/MARS}{MARS 仓库}提供选择器及测试。离线算法固定在提交 \href{https://github.com/lrm-lab/MARS/tree/fa7326f7c7b2a918fd3e4bf95d3ef76fdacd8e37/experiments}{fa7326f}。数据集采用 CC BY-NC 4.0 许可。本文展示汇总结果，未附群聊原文。
+
+\begingroup
+\small
+\begin{thebibliography}{9}
+\setlength{\itemsep}{2pt}
+\setlength{\parskip}{0pt}
+\bibitem{group} Z. Hu et al. One Assistant, Many Memories: Benchmarking Real-World Group Assistance When Recall Is Not Enough. \arx{2611.04867}, 2026.
+\bibitem{cover} B. Roshchupkin and M. Khodorchenko. Where Did the Evidence Go? Diagnosing Proof-Set Loss in Long-Term Conversational Memory. \arx{2611.10170}, 2026.
+\bibitem{compile} S. Li et al. From Memory Hits to Answerable Evidence: Query-Conditioned Memory Compilation for Long-Term Agent Memory. \arx{2610.23313}, 2026.
+\bibitem{temporal} J. Guo et al. Temporal Evidence Forests for Long-Horizon Multi-Party Conversational Memory. \arx{2610.12874}, 2026.
+\bibitem{budget} A. N. Bala. Recall Is Not Enough: A Reader-Context Diagnostic for Budget-Constrained Retrieval-Augmented Generation. \arx{2607.00725}, 2026.
+\bibitem{risk} L. Wang, P. N. Bennett and K. Collins-Thompson. Robust Ranking Models via Risk-Sensitive Optimization. SIGIR, pp. 761--770, 2012.
+\bibitem{rrf} G. V. Cormack, C. L. A. Clarke and S. B\"uttcher. \href{https://doi.org/10.1145/1571941.1572114}{Reciprocal Rank Fusion Outperforms Condorcet and Individual Rank Learning Methods}. SIGIR, pp. 758--759, 2009.
+\end{thebibliography}
+\endgroup
+\end{document}

@@ -32,19 +32,34 @@ let models = { chat: false, semantic: false };
 let searchMode = "basic";
 
 function retrievalMode(current, includeKeyword = false) {
-  const choices = [["basic", "基础模式"], ["deep", "深搜模式"]];
+  const choices = [["basic", "基础模式"], ["deep", "深搜模式"], ["ces", "互补深搜（实验）"]];
   if (includeKeyword && models.semantic) choices.push(["keyword", "仅关键词与实体"]);
   const picker = optionsList(choices, current, "检索模式");
-  picker.options[1].disabled = !models.chat;
+  picker.options[1].disabled = picker.options[2].disabled = !models.chat;
   return picker;
 }
 
 function retrievalNote(result, mode) {
   if (result.fallback) return "深搜未能完成，已使用基础模式。";
+  if (result.six_unavailable) return "未能加载六路组件，已使用原深搜。请安装 requirements-deep6.txt 中的依赖。" +
+    (result.check_unavailable ? "额外核对未完成。" : "");
   if (result.check_unavailable) return "额外核对未完成，以下为首次回答。";
   if (result.semantic_unavailable) return "语义模型暂不可用，已显示关键词和实体结果。";
   if (!models.chat) return "配置问答模型后可使用深搜。";
   if (mode === "keyword") return "仅使用关键词和实体，不调用语义模型。";
+  if (mode === "ces") {
+    const notes = {
+      no_context: "末两条缺少对话信息，保留六路深搜初选。",
+      insufficient: "候选不足或模型未选满 10 条，跳过替换。",
+      retained: "没有符合条件的替换，保留六路深搜初选。",
+      replaced: "初选时替换了 1 条证据，保留原有命中词并补充新词。",
+    };
+    if (result.checked === "insufficient") return "额外核对后证据不足，已使用基础回答。";
+    const vector = result.signal_counts ? result.signal_counts.vector : models.semantic;
+    return (notes[result.selection] ||
+      "融合六路信号，将当前空间的候选片段发送给问答模型。选满 10 条后，最多替换 1 条来补充线索。") +
+      (vector ? "" : "当前没有向量结果，其余信号仍可用。");
+  }
   if (mode === "deep") return "深搜会将当前空间内的候选片段发送给已配置的问答模型，选取最多 10 条。";
   return "基础模式沿用原检索。切换深搜会调用问答模型比较候选片段。";
 }
@@ -257,7 +272,7 @@ async function records() {
   more.hidden = next === null;
   async function loadPage(offset) {
     const token = ++pageRequest;
-    status.textContent = params.mode === "deep" ? "正在比较候选片段…" : "正在检索…";
+    status.textContent = ["deep", "ces"].includes(params.mode) ? "正在比较候选片段…" : "正在检索…";
     more.hidden = true;
     if (offset === 0) { list.replaceChildren(); blank.hidden = true; }
     let later;

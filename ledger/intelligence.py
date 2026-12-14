@@ -14,7 +14,7 @@ from collections import Counter, defaultdict
 from datetime import datetime, timezone
 from itertools import islice
 
-from . import deep
+from . import deep, six
 from .background import Background
 from .knowledge import Knowledge, direct_profile, normalize
 from .store import KINDS, string, tags
@@ -341,8 +341,8 @@ class Intelligence:
     def search(self, space, collection, query, source, limit, offset, mode):
         if mode == "basic":
             mode = "hybrid"
-        if mode == "deep" and query:
-            page, _ = self.deep_search(space, collection, query, source, limit, offset)
+        if mode in ("deep", "deep6", "ces") and query:
+            page, _ = self.deep_search(space, collection, query, source, limit, offset, mode=mode)
             return page
         if not query:
             return self.keyword_search(space, collection, query, source, limit, offset)
@@ -589,7 +589,7 @@ class Intelligence:
             self.store.keyword_evidence(result["items"], query)
         return {**result, "relaxed": any(item.get("relaxed") for item in result["items"])}
 
-    def deep_search(self, space, collection, query, source, limit=10, offset=0):
+    def deep_search(self, space, collection, query, source, limit=10, offset=0, *, mode="deep"):
         query = string(query, "search", 1000, True)
         offset = max(0, int(offset))
         limit = max(1, min(10, int(limit)))
@@ -610,7 +610,23 @@ class Intelligence:
                 semantic = [item for _, item in ranked[:30]]
             if not semantic and not lexical:
                 return fallback("no_candidates")
-            items = deep.select(self.store, self.model, query, semantic, lexical)
+            candidates = deep.merged(semantic, lexical)
+            info = {}
+            complement = six.Complement() if mode == "ces" else None
+            if mode in ("deep6", "ces"):
+                try:
+                    candidates, counts = six.candidates(
+                        self.store, space, collection, source, query, semantic, lexical, candidates,
+                        complement=complement)
+                    info["signal_counts"] = counts
+                except (ImportError, OSError):
+                    mode = "deep"
+                    complement = None
+                    info["six_unavailable"] = True
+            items = deep.select(self.store, self.model, query, candidates,
+                                refine=complement.refine if complement else None)
+            if complement:
+                info["selection"] = complement.status
         except (ModelError, TimeoutError, ConnectionError):
             return fallback("model_error")
         if items is None:
@@ -618,7 +634,7 @@ class Intelligence:
         _, conflicts, evolution = self.knowledge.search(space, collection, query[:400], source)
         self.attach_knowledge(items, conflicts, evolution)
         page = items[offset:offset + limit]
-        return {"items": page, "mode": "deep",
+        return {"items": page, "mode": mode, **info,
                 "next_offset": offset + limit if offset + limit < len(items) else None,
                 "relaxed": any(item.get("relaxed") for item in page),
                 "candidate_counts": {"lexical": len(lexical), "vector": len(semantic)}}, {
@@ -629,9 +645,9 @@ class Intelligence:
         if mode in ("basic", "hybrid"):
             hits = self.search(space, "", question[:400], "", 8, 0, "hybrid")["items"]
             return self.answer_from(question, hits)
-        if mode != "deep":
+        if mode not in ("deep", "deep6", "ces"):
             raise ValueError("Unknown question mode")
-        result, lanes = self.deep_search(space, "", question, "")
+        result, lanes = self.deep_search(space, "", question, "", mode=mode)
         if result.get("fallback"):
             return {**self.answer_from(question, result["items"][:8], snapshot=[]), "mode": "basic",
                     "fallback": result["fallback"]}
@@ -639,7 +655,6 @@ class Intelligence:
         snapshot = []
         main = self.answer_from(question, result["items"], deep.CALENDAR if date else "",
                                 tagged=True, snapshot=snapshot)
-        main["mode"] = "deep"
         if (not date and deep.ROLE.search(question) and main["answer"]
                 and not deep.REFUSAL.search(main["answer"][:280])):
             # A refusal only replaces the main answer when all three
@@ -654,12 +669,16 @@ class Intelligence:
                     check = self.answer_from(question, lane, tagged=True, snapshot=snapshot)
                 else:
                     if deep.REFUSAL.search(check["answer"][:280]):
-                        main = {**basic, "mode": "deep", "checked": "insufficient"}
+                        main = {**basic, "checked": "insufficient"}
             except (ModelError, TimeoutError, ConnectionError):
                 main["check_unavailable"] = True
             # The model may have run several times since the original answer,
             # even when a check failed or the basic answer replaced it.
             deep.ensure_current(self.store, snapshot)
+        main["mode"] = result.get("mode", mode)
+        for key in ("signal_counts", "six_unavailable", "selection"):
+            if key in result:
+                main[key] = result[key]
         return main
 
     def answer_from(self, question, hits, instructions="", *, tagged=False, snapshot=None):

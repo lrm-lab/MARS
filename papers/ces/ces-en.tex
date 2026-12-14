@@ -1,0 +1,155 @@
+% !TeX program = xelatex
+% Draft. Add verified author information before any submission.
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[margin=26mm,top=23mm,bottom=24mm]{geometry}
+\usepackage{amsmath,amssymb,booktabs,xcolor}
+\definecolor{ink}{HTML}{133953}
+\definecolor{sea}{HTML}{006E68}
+\definecolor{pale}{HTML}{ECF5F4}
+\usepackage[unicode,colorlinks=true,linkcolor=ink,urlcolor=sea,citecolor=sea]{hyperref}
+\hypersetup{pdftitle={When Should We Replace Evidence in Conversational Memory?},pdfsubject={Conversational memory, complementary evidence selection}}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{5pt}
+\setlength{\emergencystretch}{2em}
+\renewcommand{\arraystretch}{1.15}
+\newcommand{\capline}[1]{\par{\small\color{ink}\textbf{#1}}\par}
+\newcommand{\callout}[1]{\par\medskip\noindent\begingroup\setlength{\fboxsep}{9pt}\colorbox{pale}{\parbox{\dimexpr\linewidth-2\fboxsep\relax}{\color{ink}#1}}\endgroup\par\medskip}
+\newcommand{\strap}{\noindent{\sffamily\small\color{sea}\textbf{MARS}\quad / \quad CONVERSATIONAL MEMORY\hfill PREPRINT DRAFT\quad 2026-12-13}\par\vspace{5pt}{\color{sea}\hrule height 0.8pt}\vspace{3pt}}
+\newcommand{\nextpage}{\clearpage\strap}
+\newcommand{\ind}{\mathbf{1}}
+\newcommand{\arx}[1]{\href{https://arxiv.org/abs/#1}{arXiv:#1}}
+\raggedbottom
+\linespread{1.045}
+\begin{document}
+\strap
+\begin{center}
+{\LARGE\color{ink}\bfseries When Should We Replace Evidence\\in Conversational Memory?\par}
+\end{center}
+
+\begin{abstract}
+An evidence selector can improve some answers while spoiling others. We study whether it should leave a model's choices intact when a replacement has little observable support. Complementary Evidence Selection (CES) fixes eight of ten records, proposes two using a submodular coverage objective, and accepts at most one substitution under lexical and conversational constraints. In an exploratory replay of 180 Chinese questions from 44 group chats, the joint proposal and the guarded policy each yielded 74 correct answers, versus 72 for a six-signal baseline. The guard reduced the number of questions with changed evidence from 158 to 28. It prevented nine losses and forwent nine gains. Complete reference coverage fell by one question relative to baseline. A matched random control and group-level uncertainty leave the accuracy benefit unresolved. The same aggregate score can conceal markedly different intervention patterns.
+\end{abstract}
+\section{When a replacement can hurt}
+Consider a chat about a release. A user asks who approved it and when it takes effect. A second message repeating the date might be less useful than a reply from the approver. Yet a short reply such as \emph{Go ahead} could be the only record of approval, despite sharing no query words. The selector faces two risks. It may retain redundant evidence, or discard a decisive turn that its scoring features do not recognize.
+
+\callout{\textbf{Research question.} With a fixed list of candidates and ten initial evidence slots, how often can a system leave the original selection untouched while retaining the aggregate performance of a more aggressive policy?}
+
+We study this question in MARS on a subset of GroupAssistBench~\cite{group}. We separate the act of proposing evidence from the decision to accept a proposal. We count both improvements and regressions against the same baseline, and examine the reference turns retained at different stages.
+
+\textbf{Scope.} This is an exploratory offline study. We report the development sample, include a post hoc guard and compare it with a matched intervention budget. The local application implements the same rule with a bounded history and explicit conversation metadata. Its end-to-end accuracy remains unmeasured.
+
+
+\medskip
+\capline{Figure 1. Questions with changed evidence. Both policies scored 74/180.}
+{\small
+\begin{tabular}{@{}l@{\quad}l@{}}
+Joint coverage & \textcolor{ink}{\rule{197.5pt}{7pt}}\hspace{6pt}158/180\\
+Guarded CES & \textcolor{sea}{\rule{35pt}{7pt}}\hspace{6pt}28/180
+\end{tabular}\par}
+\nextpage
+
+\section{Complementary Evidence Selection}
+\textbf{Inputs.} Let $C$ contain $n\leq60$ records indexed by zero-based fused rank $i$. A joint model chooses an ordered list $M$ of ten distinct records. We keep its first eight as set $A$. If the pool has at most ten records or the model returns fewer than ten valid indices, we leave the existing pipeline unchanged. Write $t_i$ for a turn number, $Q$ for query terms and $W_i$ for terms in record $i$. For terms appearing in both $Q$ and the pool, $d_w$ counts records containing $w$.
+
+\begin{align}
+p_i &= 12/(12+i),\qquad r_i=0.45p_i+0.24\,\ind[i\in M],\\
+q_{iw}&=\ind[w\in W_i\cap Q]\log((n+1)/d_w),\\
+h_{ij}&=\ind[|t_i-t_j|\leq 3]\,p_j/(1+|t_i-t_j|).
+\end{align}
+
+The relevance prior rewards high fused rank and membership in the model selection. The term score favors rare query words. The neighborhood score represents nearby turns, weighted by their rank. Define $Z_q=\max_i\sum_w q_{iw}$ and $Z_h=\max_i\sum_j h_{ij}$, replacing a zero denominator by one. With empty maxima set to zero, the objective is
+
+\begin{equation}
+ F(S)=\sum_{i\in S}r_i+
+ \frac{0.55}{Z_q}\sum_w\max_{i\in S}q_{iw}
+ +\frac{0.45}{Z_h}\sum_{j\in C}\max_{i\in S}h_{ij}.
+\end{equation}
+
+\textbf{Proposal.} Starting from $S=A$, add the record with the largest marginal gain twice, breaking ties by earlier fused rank. Call the resulting ten-record set $P$.
+
+\begin{equation}
+ i^*=\arg\max_{i\in C\setminus S}\big[F(S\cup\{i\})-F(S)\big].
+\end{equation}
+
+A feature contributes only its largest value in the selected set. Its marginal contribution therefore decreases or stays fixed as the set grows. Adding the nonnegative modular prior preserves monotonicity and submodularity.
+
+\textbf{Two-step bound.} For $f(B)=F(A\cup B)-F(A)$ and an optimal pair $O$, the residual $f(O)-f(B)$ is at most the sum of the marginal gains of $O\setminus B$ at $B$. At least one available record thus gains half the residual or more. Two greedy steps capture at least $3/4$ of the optimal incremental value. This bound concerns the proposal score only.
+
+\textbf{Acceptance.} Let $U(S)=Q\cap\bigcup_{i\in S}W_i$. Write $d$ for the removed turn when the replacement is unique. Accept $P$ exactly when
+
+\begin{equation}
+ |M\setminus P|=1,\quad
+ U(M)\subsetneq U(P),\quad
+ \min_{j\in M\cap P}|t_d-t_j|\leq 3.
+\end{equation}
+
+Otherwise keep $M$. Retained records keep their model order, and a new record comes last. The rule preserves matched words and a nearby turn. It cannot ensure that the remaining context entails the same facts.
+
+\nextpage
+
+\section{Experimental protocol}
+\textbf{Data.} We selected 60 authored L1 questions per difficulty level from the \href{https://huggingface.co/datasets/tencent/GroupAssistBench/tree/a2f96cdc11087b4f8c18a2ebb2cab76f3ab77e4e/dataset}{pinned GroupAssistBench release}~\cite{group}. Within each level, we took the smallest SHA-256 digests of the string \texttt{mars-zh-1:} followed by the item ID. The resulting 180 questions span 44 groups. Each question uses only its own group's history strictly before its cutoff. Ranking uses neither reference answers nor difficulty labels.
+
+\textbf{Frozen candidates.} Each lane contributes at most 30 items. We adapt reciprocal rank fusion~\cite{rrf}, summing $a_\ell/(12+k_{\ell i})$ for each lane $\ell$ containing record $i$ at zero-based rank $k_{\ell i}$. The six weights are 40 for dense retrieval, 25 for lexical search, 12 for matched nouns, 6 for noun communities, 7 for automatic labels and 10 for a message graph. Dense retrieval uses normalized \texttt{text-embedding-3-large} vectors. SQLite FTS5 supplies lexical hits. We use Louvain communities of co-occurring repeated nouns, salient terms as labels, and graph edges for repeated nouns, speakers and nearby messages. We tokenize with jieba 0.42.1, lowercase terms and discard single characters and the token \texttt{bot}.
+
+We match each pool size to the original keyword/vector union, filling from that union as needed. We reuse the same six-signal candidate order and joint model ranking for every arm. For date questions the reader receives calendar instructions. For role or verbatim questions it can check the basic, lexical and vector views before returning an answer. Final sources may therefore differ from the initial set.
+
+\textbf{Interventions.} The baseline keeps $M$. Two ablations use the prior with just one coverage family. The joint arm uses both. After inspecting support coverage, we added the guard in Eq.~(6). It selects the stored baseline or joint output from the evidence alone, without seeing grades. We generated four arms and replayed the fifth. We reuse identical model requests within each question.
+
+\textbf{Scoring.} DeepSeek-V4-Flash generated answers and, in separate calls, graded them at temperature zero. The judge received the question, reference and answer without method names or numeric citations. All requested facts must be correct, including corrections. Refusals count as errors. We also measure whether the returned sources intersect the reference turn set (any) or include it entirely (all).
+
+\textbf{Uncertainty.} We resample 44 groups with replacement 5,000 times, keeping each sampled group's questions together. We report percentile intervals for paired accuracy changes, weighted by sampled question counts. They do not account for model variation or multiple comparisons.
+
+\nextpage
+
+\section{Results}
+\capline{Table 1. Paired outcomes on 180 questions. Changed counts initial selections that differ from baseline. Gains and losses refer to answers.}
+\begin{center}\small\begin{tabular}{@{}lrrrrr@{}}\toprule Method & Correct & D1/D2/D3 & Gains/losses & Any/all & Changed\\\midrule Six-signal reader & 72 & 32/16/24 & --- & 129/51 & 0\\
+Query terms & 71 & 29/14/28 & 9/10 & 129/51 & 139\\
+Turn proximity & 71 & 33/15/23 & 12/13 & 127/49 & 147\\
+Joint coverage & 74 & 34/14/26 & 12/10 & 128/50 & 158\\
+Guarded CES & 74 & 33/15/26 & 3/1 & 129/50 & 28\\\bottomrule\end{tabular}\end{center}
+The guarded policy changed 28 selections versus 158 under joint coverage, a relative reduction of $82.3\%$. Both scored $74/180$ ($41.1\%$) against $72/180$ ($40.0\%$). The 95\% intervals for the accuracy difference in percentage points were $[-4.4,6.1]$ for joint coverage and $[-1.1,3.3]$ for the guard. These data establish neither superiority nor equivalence.
+
+\textbf{What did the guard reject?} Among the 130 proposals it rejected, nine would have corrected the baseline and nine would have spoiled a correct answer. The other 112 left correctness unchanged. In a separate earlier run, the same six-signal baseline scored 76. Its answers gained nine and lost thirteen on regeneration. Model and judge variation can obscure a difference of two answers.
+
+\textbf{Matched random control.} Among 79 proposals replacing exactly one record, there were seven gains, six losses and 66 ties. If we accept 28 uniformly without replacement, the probability of a net gain of at least two under these fixed outcomes is
+
+\begin{equation}
+ \Pr(G-L\geq 2)=
+ \frac{\displaystyle\sum_{\substack{0\leq g\leq 7,\ 0\leq l\leq 6\\g-l\geq2}}
+ \binom{7}{g}\binom{6}{l}\binom{66}{28-g-l}}{\binom{79}{28}}
+ \approx 0.2547.
+\end{equation}
+
+This conditional calculation describes the observed pool. It ignores group dependence and post hoc rule selection. It gives little reason to attribute the two-answer gain to selective skill.
+
+\textbf{Coverage and cost.} On the 170 complete rankings, before additional checks, joint coverage increased the sum of distinct matched query terms from 1,139 to 1,332 but reduced fully covered questions from 50 to 47. The guard reached 1,185 and 49. The remaining ten rankings passed through, including three invalid results that triggered basic retrieval. Greedy selection matched exhaustive pair search on 169 of 170 objectives. Its lowest incremental ratio was 99.2\%. The selector makes no model calls. Mean successful chat tokens per question, including checks, were 6,445 for baseline and 6,449 for the guard, excluding embeddings, grading and retries.
+
+\nextpage
+
+\section{Discussion and limitations}
+\textbf{Relation to prior work.} EviCover traces loss of complementary support across stages~\cite{cover}. MemCompile separates source addressing from evidence assembly~\cite{compile}. Temporal evidence forests model local concentrations and transitions~\cite{temporal}. Our proximity measure only uses distances between turns. Budgeted submodular packing~\cite{budget} and risk-sensitive ranking~\cite{risk} motivate our distinction between optimizing coverage and limiting regressions. Our contribution is a concrete acceptance rule and a paired audit of its rejected changes in multi-party conversation.
+
+\textbf{Threats to validity.} Term overlap can miss short confirmations, negation and changes in authority. A nearby message may address a different topic. Some reference IDs denote background outside the available chat. One model family served as both reader and judge. The same groups informed the design and evaluation. A stronger test would freeze the rule, evaluate new groups and independent judges, and compare with matched random and diversity-based reranking at equal intervention counts.
+
+\textbf{Implementation boundary.} The offline comparison uses full pre-cutoff histories. The local application bounds auxiliary features to 512 recent entries plus the original hits. It infers relative order only within a source, project and channel with explicit event tags. Incomplete data can prevent a substitution. Cross-group transfer and performance in other languages were outside this study.
+
+\textbf{Availability.} The \href{https://github.com/lrm-lab/MARS}{MARS repository} contains the selector and tests. The offline algorithm is pinned at \href{https://github.com/lrm-lab/MARS/tree/fa7326f7c7b2a918fd3e4bf95d3ef76fdacd8e37/experiments}{fa7326f}. The benchmark is available under CC BY-NC 4.0. We report aggregate outcomes and omit raw messages.
+
+\begingroup
+\small
+\begin{thebibliography}{9}
+\setlength{\itemsep}{2pt}
+\setlength{\parskip}{0pt}
+\bibitem{group} Z. Hu et al. One Assistant, Many Memories: Benchmarking Real-World Group Assistance When Recall Is Not Enough. \arx{2611.04867}, 2026.
+\bibitem{cover} B. Roshchupkin and M. Khodorchenko. Where Did the Evidence Go? Diagnosing Proof-Set Loss in Long-Term Conversational Memory. \arx{2611.10170}, 2026.
+\bibitem{compile} S. Li et al. From Memory Hits to Answerable Evidence: Query-Conditioned Memory Compilation for Long-Term Agent Memory. \arx{2610.23313}, 2026.
+\bibitem{temporal} J. Guo et al. Temporal Evidence Forests for Long-Horizon Multi-Party Conversational Memory. \arx{2610.12874}, 2026.
+\bibitem{budget} A. N. Bala. Recall Is Not Enough: A Reader-Context Diagnostic for Budget-Constrained Retrieval-Augmented Generation. \arx{2607.00725}, 2026.
+\bibitem{risk} L. Wang, P. N. Bennett and K. Collins-Thompson. Robust Ranking Models via Risk-Sensitive Optimization. SIGIR, pp. 761--770, 2012.
+\bibitem{rrf} G. V. Cormack, C. L. A. Clarke and S. B\"uttcher. \href{https://doi.org/10.1145/1571941.1572114}{Reciprocal Rank Fusion Outperforms Condorcet and Individual Rank Learning Methods}. SIGIR, pp. 758--759, 2009.
+\end{thebibliography}
+\endgroup
+\end{document}

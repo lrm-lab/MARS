@@ -188,9 +188,9 @@ $$
 | 对话记忆何时需要换证据？ | [中文 PDF](papers/ces/ces-zh.pdf) | [中文 LaTeX](papers/ces/ces-zh.tex) |
 | When Should We Replace Evidence in Conversational Memory? | [English PDF](papers/ces/ces-en.pdf) | [English LaTeX](papers/ces/ces-en.tex) |
 
-两版均为预印本草稿，尚未提交 arXiv。[实验一和二的群级统计](experiments/results/retrieval.csv) 与 [实验三的群级统计](papers/ces/groups.csv) 只包含匿名汇总。前两组表中，直接排序与消融的 `wins`、`losses`以 `two` 为基线，深搜以 `deep` 为基线。[实验三的复核说明](papers/ces/README.md) 包含等量随机对照。
+两版均为预印本草稿，尚未提交 arXiv。[实验一和二的群级统计](experiments/results/retrieval.csv) 与 [实验三的群级统计](papers/ces/groups.csv) 只包含匿名汇总。前两组表中，直接排序与消融的 `wins`、`losses` 以 `two` 为基线，深搜以 `deep` 为基线。[实验三的复核说明](papers/ces/README.md) 包含等量随机对照。
 
-在研究分支 `jhp/deep-six` 的仓库根目录运行以下命令。前两条仅依赖 Python 标准库，复算已有判分和置信区间，不会重新调用模型。最后两条安装实验依赖并运行算法测试。
+在仓库根目录运行以下命令。前两条仅依赖 Python 标准库，复算已有判分和置信区间，不会重新调用模型。最后两条安装实验依赖并运行算法测试。
 
 ```bash
 python3 experiments/results/verify.py
@@ -204,7 +204,7 @@ python3 -m unittest experiments.test_chat_fusion experiments.test_evidence_pack
 需要 Python 3.10 或更新版本，并且 Python 自带的 SQLite 支持 FTS5 与 trigram 分词。网页使用原生 HTML、CSS 和 JavaScript。基础服务使用 Python 标准库，互补深搜另有可选依赖。
 
 ```bash
-git clone --branch jhp/deep-six https://github.com/lrm-lab/MARS.git
+git clone https://github.com/lrm-lab/MARS.git
 cd MARS
 python3 -m ledger.server
 ```

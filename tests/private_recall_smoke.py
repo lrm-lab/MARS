@@ -1,6 +1,9 @@
 """Real per-binding databases, transcript parsing and six-way fusion. No provider traffic."""
 import json
 import os
+import select
+import subprocess
+import sys
 from pathlib import Path
 from unittest import main, skipUnless
 from unittest.mock import patch
@@ -10,6 +13,7 @@ from private_startup_smoke import OwnerFixture, FIELDS, setup_profile, save
 from hosted_search_smoke import FixtureModel, installed
 from ledger import private_recall as recall
 from ledger.intelligence import ModelError
+from ledger.private_owner import LocalOwner
 from ledger.fusion import WEIGHTS
 
 
@@ -87,7 +91,7 @@ class Recall(OwnerFixture):
         self.memory("save", key="other", conversationId=str(uuid4()), revision="new",
                     **{**FIELDS, "content": "ForbiddenMarker"})
         model = FixtureModel()
-        with patch.object(recall, "ModelClient", return_value=model):
+        with patch.object(recall, "PrivateModel", return_value=model):
             self.turn(0)
             self.write()
             short = self.tool(query="北辰项目 北京 会议 长城")
@@ -124,6 +128,120 @@ class Recall(OwnerFixture):
             return {"items": ["stale"]}
         with patch.object(recall, "rank", side_effect=edit), self.assertRaises(PermissionError):
             self.tool(query="meeting")
+
+    def test_turns_survive_native_round_trip(self):
+        self.memory("save", key="structured", revision="new", **FIELDS)
+        self.turn(0)
+        self.write()
+        def originals():
+            return {hit["id"]: self.tool("read", id=hit["id"], message_id=hit["message_id"])
+                    for hit in self.tool(query="北辰项目")["items"] if "message_id" in hit}
+
+        before = originals()
+        self.assertEqual(len(before), 2)
+        self.assertEqual({row["session"] for row in before.values()}, {self.session})
+        self.op("stop", confirmedStopped=True, reason="manual")
+        self.op("restore")
+        self.op("confirm")
+        self.assertEqual(self.op("started", confirmedStarted=True)["backend"], "native")
+        self.assertIn(FIELDS["content"], (self.agent / "notes/knowledge/structured.md").read_text())
+        for file in self.agent.rglob("*"):
+            if file.is_file():
+                self.assertNotIn("北辰项目".encode(), file.read_bytes())
+        with self.assertRaises(PermissionError):
+            originals()
+        self.activate()
+        state = self.op("started", confirmedStarted=True)
+        self.assertEqual(state["space"], self.cfg["space"])
+        with self.assertRaises(PermissionError):
+            originals()
+        self.cfg["revision"] = state["revision"]
+        save(self.path, self.cfg)
+        self.assertEqual(originals(), before)
+
+    def with_model(self):
+        self.cfg["runtime"]["model"] = dict(LEDGER_AI_URL="http://127.0.0.1:1/v1",
+                                            LEDGER_CHAT_MODEL="chat", LEDGER_EMBED_MODEL="dense")
+        save(self.path, self.cfg)
+        self.turn(0)
+        self.write()
+
+    def interrupt_embedding(self, rebind):
+        self.with_model()
+        model = FixtureModel()
+        def interrupt(path, data, timeout):
+            self.assertEqual(path, "/embeddings")
+            self.op("stop", confirmedStopped=True, reason="manual")
+            if rebind:
+                self.op("reconnect", newInstallation=str(uuid4()))
+                self.op("started", confirmedStarted=True)
+            return model.post(path, data, timeout)
+
+        with patch.object(recall.ModelClient, "post", side_effect=interrupt) as post:
+            with self.assertRaises(PermissionError):
+                self.tool(query="会议")
+            self.assertEqual(post.call_count, 1)
+
+    def test_stop_during_embedding(self):
+        self.interrupt_embedding(False)
+
+    def test_installation_replaced_during_embedding(self):
+        self.interrupt_embedding(True)
+
+    def test_kill_after_indexing(self):
+        self.with_model()
+        code = """
+import sys, time
+from ledger import private_recall as r
+def hold(engine):
+    db = engine.store.db
+    assert db.execute('SELECT COUNT(*) FROM embedding_cache').fetchone()[0] == 2
+    assert all(not row[2] for row in db.execute('PRAGMA database_list'))
+    assert db.execute('PRAGMA temp_store').fetchone()[0] == 2
+    print('READY', flush=True)
+    time.sleep(60)
+r.ModelClient.embed = lambda self, texts: [[1, 0] for _ in texts]
+index = r.index_visible
+def wait_for_kill(engine):
+    index(engine)
+    hold(engine)
+r.index_visible = wait_for_kill
+r.tool('codex', sys.argv[1], sys.argv[2], 'ledger_search', dict(query='会议'))
+"""
+        before = set(self.data.rglob("*"))
+        with subprocess.Popen([sys.executable, "-c", code, self.session, str(self.root)],
+                              cwd=Path(__file__).resolve().parents[1], stdout=subprocess.PIPE) as child:
+            try:
+                self.assertTrue(select.select([child.stdout], [], [], 15)[0])
+                self.assertEqual(child.stdout.readline().strip(), b"READY")
+            finally:
+                child.kill()
+                child.wait(timeout=5)
+        self.assertFalse(set(self.data.rglob("*")) - before)
+        self.assertFalse(list(self.data.rglob(".recall-*")))
+
+    @skipUnless(installed, "requires requirements-deep6.txt")
+    def test_batch_scale_and_deadline(self):
+        self.with_model()
+        owner = LocalOwner(self.data, self.root, self.cfg["binding"])
+        with owner.session(startup=True):
+            with owner.bound(self.cfg["space"]).store.connect(write=True) as db:
+                db.executemany("INSERT INTO private_turns VALUES(?,?,?,?,?,?,?)", (
+                    ("codex", self.session, f"m{i}", None, ("user", "assistant")[i % 2],
+                     "2026-12-01T12:00:00Z", f"ScaleProbe {i} 北京 会议") for i in range(1198)))
+        fixture = FixtureModel()
+        with patch.object(recall.ModelClient, "post", side_effect=fixture.post):
+            found = self.tool(query="ScaleProbe 北京 会议")
+        self.assertEqual(found["mode"], "ces")
+        self.assertEqual([len(c["input"]) for c in fixture.calls if "input" in c], [24] * 50 + [1])
+        self.assertTrue(found["items"])
+        self.assertTrue(all(r["session"] == self.session for r in found["items"]))
+        with patch.object(recall, "monotonic", side_effect=[0, 29]), patch.object(recall.ModelClient, "post") as post:
+            basic = self.tool(query="ScaleProbe")
+            post.assert_not_called()
+        self.assertEqual((basic["mode"], basic["fallback"]), ("basic", "deadline"))
+        self.assertEqual(len(basic["items"]), 10)
+        self.assertTrue(all(r["session"] == self.session and "ScaleProbe" in r["excerpt"] for r in basic["items"]))
 
     def test_stop_while_ranking(self):
         def stop(*args):

@@ -5,12 +5,13 @@ import json
 import os
 from pathlib import Path
 import sqlite3
-from tempfile import TemporaryDirectory
+from contextlib import closing, contextmanager
+from time import monotonic
 from uuid import uuid4
 
 from .adapters import snapshot
 from .fusion import WEIGHTS
-from .intelligence import Intelligence, ModelClient
+from .intelligence import Intelligence, ModelClient, passages
 from .private_owner import briefing
 from .private_records import decode_document
 from .private_startup import selected, selection
@@ -103,10 +104,74 @@ def labels(row):
     return []
 
 
-def rank(rows, query, model, root):
+class RequestIndex(Store):
+    """One SQLite connection per search. Even a killed client leaves no index file."""
+    def __init__(self):
+        self.db = sqlite3.connect(":memory:")
+        self.db.row_factory = sqlite3.Row
+        self.db.execute("PRAGMA temp_store=MEMORY")
+        self.db.execute("PRAGMA foreign_keys=ON")
+        self.initialize()
+
+    def close(self):
+        self.db.close()
+
+    @contextmanager
+    def connect(self, write=False):
+        # The inherited read helpers can also start explicit transactions.
+        with self.db:
+            yield self.db
+
+
+class PrivateModel(ModelClient):
+    """Reserve time for local fallback and the final binding check."""
+    def __init__(self, settings, verify):
+        super().__init__(settings)
+        self.deadline = monotonic() + 28
+        self.verify = verify
+        self.expired = False
+
+    def post(self, path, data, timeout):
+        self.verify()
+        left = self.deadline - monotonic()
+        if left < 0.25:
+            self.expired = True
+            raise TimeoutError()
+        try:
+            return super().post(path, data, min(timeout, left))
+        finally:
+            if monotonic() >= self.deadline:
+                self.expired = True
+
+
+def index_visible(engine):
+    """Batch passages across records in an immutable, request-local projection."""
+    with engine.store.connect(write=True) as db:
+        pending = []
+        def flush():
+            vectors = engine.model.embed([title + "\n" + part["excerpt"] for title, part in pending])
+            for (_, part), vector in zip(pending, vectors, strict=True):
+                part["vector"] = vector
+            pending.clear()
+
+        payloads = []
+        for row in db.execute("SELECT id,title,body,collection,updated_at FROM entries ORDER BY rowid"):
+            parts = list(passages(row, []))
+            payloads.append((row["id"], row["updated_at"], dict(title=row["title"], passages=parts)))
+            for part in parts:
+                pending.append((row["title"], part))
+                if len(pending) == 24:
+                    flush()
+        if pending:
+            flush()
+        db.executemany("INSERT INTO embedding_cache(entry,model,stamp,vectors) VALUES (?,?,?,?)",
+                       ((key, engine.model.index_key, stamp, json.dumps(payload, ensure_ascii=False))
+                        for key, stamp, payload in payloads))
+
+
+def rank(rows, query, model):
     """Request-local projection and cache. Return IDs resolved only from this snapshot."""
-    with TemporaryDirectory(dir=root, prefix=".recall-") as tmp:
-        index = Store(Path(tmp) / "search.sqlite3")
+    with closing(RequestIndex()) as index:
         refs = {}
         with index.connect(write=True) as db:
             for row in rows.values():
@@ -121,8 +186,7 @@ def rank(rows, query, model, root):
         result = None
         if all(model.configured()[k] for k in ("chat", "semantic")):
             try:
-                while engine.index_pending():
-                    pass
+                index_visible(engine)
                 # Strict dimensions, no retry against a different corpus. Conversation
                 # metadata is trusted for turns, never inferred for migrated notes.
                 ranked, _ = engine.deep_search("default", "memories", query, "", mode="ces",
@@ -136,6 +200,8 @@ def rank(rows, query, model, root):
                     result = ranked
             except (ValueError, KeyError, TypeError, OSError, sqlite3.Error):
                 fallback = "model_unavailable"
+        if getattr(model, "expired", False):
+            result, mode, selection, fallback = None, "basic", "not_run", "deadline"
         if result is None:
             result = engine.keyword_search("default", "memories", query, "", 10, 0)
         items = []
@@ -171,10 +237,14 @@ def tool(client, session, cwd, name, args):
         if name != "ledger_search":
             raise ValueError("Unavailable in private memory")
         query = string(args["query"], "query", 400, True)
-        model = ModelClient(cfg.get("runtime", {}).get("model", {}))
-        root = records.store.path.parent
+    def verify():
+        with selected(path, client, session or "mcp-global", cwd) as (live, _, _ids):
+            if live != cfg:
+                raise PermissionError("Selection changed")
+
+    model = PrivateModel(cfg.get("runtime", {}).get("model", {}), verify)
     # Let the owner pause or revoke during inference, then recheck the whole view.
-    result = rank(rows, query, model, root)
+    result = rank(rows, query, model)
     with selected(path, client, session or "mcp-global", cwd) as (live, records, conversations):
         if cfg != live or rows != samples(records, live["space"], scope_of(conversations)):
             raise PermissionError("Private selection or evidence changed")

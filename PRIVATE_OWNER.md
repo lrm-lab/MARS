@@ -134,6 +134,6 @@ sessions 按客户端、客户端原生会话 ID 映射到经所有者核实的 
 - 只在对应进程指定 CODEX_HOME 或 PI_CODING_AGENT_DIR。Codex 的专用 hooks.json 可用 ledger.__main__.configure_codex 在该专用目录生成，包含 SessionStart 和 Stop。专用 MCP 进程用 Python 运行 connectors/codex_mcp.py --private，工作目录与 project 一致，单独显式传入同一个 MARS_PRIVATE_STARTUP。缺少配置时退出。请勿同时加载普通本机库的 MCP。Pi 使用上文扩展。完整实例见 tests/private_isolation.py 和 tests/private_clients.py。
 - capture 按已完成的最近一轮记录用户与助手原文。LEDGER_CAPTURE=0 可禁用。原始轮次存于该 Agent 私库的独立表，保留在 MARS，不导入团队，也不作为结构化笔记迁回。旧会话不批量补录。已写入客户端的旧上下文不会随撤权消失。
 - tools 启用 ledger_search、ledger_read、ledger_remember 和 ledger_working_memory。来源 ID 与本私库和原文版本关联。会话映射明确时可查该会话及全局条目，多会话歧义时拒绝工具读取。未提供会话 ID 的 MCP 只读全局范围，配置了会话映射时拒绝无会话写入。应用层绑定不替代操作系统间的用户隔离。
-- 可省略 model 使用基础关键词搜索。六路需安装 requirements-deep6.txt 并配置可接收私有数据的向量与对话模型。只使用当前配置的模型。查询会重新索引当前可见的正文，相关内容会发送给配置的模型。索引与向量缓存限本次请求，用后清理。大库开销随内容量增加，尚未做规模验收。
+- 可省略 model 使用基础关键词搜索。六路需安装 requirements-deep6.txt 并配置可接收私有数据的向量与对话模型。只使用当前配置的模型。查询会重新索引当前可见的正文，相关内容会发送给配置的模型。索引与向量缓存只在本次请求的内存数据库中存在，每批最多 24 个片段。1,200 条单片段的本地模拟测试用了 50 次批量请求和 1 次查询向量请求。仍需全量重建，内存和时间开销随正文量与向量维度增加。模型请求共用 28 秒预算，为 Pi 的 45 秒外层超时预留时间，耗尽时返回 basic 和 deadline。这个预算限制模型请求，无法保证任意规模或网络条件下的总耗时。
 - 查询回传 mode、signal_counts、selection 和 fallback。六路中某路可以没有匹配。证据不足时只报 deep6，有足够上下文且执行互补选择后才报 ces。模型不可用或依赖缺失时按原因降为 basic。停写、配置变更或召回期间内容变更时丢弃旧结果，不自动改查普通库。
 - python3 tests/private_recall_smoke.py 验证绑定、模型降级、六路和 CES。python3 tests/private_isolation.py 在同一个临时 HOME 运行两个独立配置和一个个人 Codex，验证冷启动、恢复、技能、采集、检索、原文、恢复原生及旧配置失效。实际使用真实 CLI 和模拟模型，未连接真实 CoForge daemon。真实宿主还需独立确认绑定、停写排空、重启与当前来源。

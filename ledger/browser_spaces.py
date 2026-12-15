@@ -2,6 +2,7 @@
 from contextlib import closing
 from hashlib import sha256
 import json
+from uuid import uuid4
 
 from .store import string
 
@@ -25,6 +26,15 @@ CREATE TABLE IF NOT EXISTS browser_space_members (
     role TEXT NOT NULL CHECK(role IN ('read', 'write')),
     PRIMARY KEY (space, member)
 );
+CREATE TABLE IF NOT EXISTS browser_join_requests (
+    space TEXT NOT NULL REFERENCES browser_personal_spaces(space) ON DELETE CASCADE,
+    member TEXT NOT NULL,
+    request TEXT NOT NULL UNIQUE,
+    name TEXT NOT NULL,
+    role TEXT NOT NULL CHECK(role IN ('read', 'write')),
+    expires INTEGER NOT NULL,
+    PRIMARY KEY(space, member)
+);
 CREATE TABLE IF NOT EXISTS browser_app_readers (
     space TEXT NOT NULL REFERENCES browser_personal_spaces(space),
     member TEXT NOT NULL,
@@ -41,11 +51,16 @@ MAX_SPACES = 50
 MAX_CLIENTS = 30
 
 
+class ApplicationChanged(Exception):
+    """The owner must review the current request again."""
+
+
 class BrowserSpaces:
     def __init__(self, catalog, issuer, profile):
         self.catalog = catalog
         workspace, member = profile["workspace_id"], profile["sub"]
         self.owner = (issuer, workspace, member)
+        self.name = profile.get("name", "")
         if (workspace != string(workspace, "workspace_id", 200, True)
                 or member != string(member, "user", 200, True)):
             raise ValueError("Invalid CoForge identity")
@@ -153,6 +168,57 @@ class BrowserSpaces:
             return users + [dict(row) for row in db.execute("""SELECT member, role, 'agent' AS kind
                 FROM browser_space_agents WHERE space=? ORDER BY member""", (space,))]
 
+    def apply(self, space, data):
+        """A signed-in human may request access for themselves, never for another subject."""
+        if not isinstance(data, dict) or data.keys() != {"role"} or data["role"] not in ("read", "write"):
+            raise ValueError("Expected a requested role")
+        issuer, workspace, member = self.owner
+        with closing(self.catalog.connect()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            target = db.execute("""SELECT 1 FROM browser_personal_spaces p JOIN spaces s ON s.id=p.space
+                WHERE p.space=? AND p.issuer=? AND p.workspace=? AND s.kind='shared' AND p.member<>?""",
+                                (space, issuer, workspace, member)).fetchone()
+            if not target:
+                raise KeyError(space)
+            if self.accessible(db, space).fetchone():
+                raise ApplicationChanged("Already a member")
+            # Replacing a request invalidates even a previously reviewed identical role.
+            request = str(uuid4())
+            db.execute("DELETE FROM browser_join_requests WHERE expires<=unixepoch()")
+            db.execute("""INSERT INTO browser_join_requests(space,member,request,name,role,expires)
+                VALUES (?,?,?,?,?,unixepoch('now', '+7 days'))
+                ON CONFLICT(space,member) DO UPDATE SET request=excluded.request, name=excluded.name,
+                    role=excluded.role, expires=excluded.expires""",
+                       (space, member, request, self.name[:200], data["role"]))
+            return {"request": request, "role": data["role"], "space": space}
+
+    def applications(self, space):
+        with closing(self.catalog.connect()) as db:
+            db.execute("BEGIN")
+            self.require_shared_owner(db, space)
+            return [dict(row) | {"workspace": self.owner[1], "kind": "user"} for row in db.execute("""
+                SELECT space, request, member, role, name, expires FROM browser_join_requests
+                WHERE space=? AND expires>unixepoch() ORDER BY name, member""", (space,))]
+
+    def review(self, space, request, data):
+        if (not isinstance(data, dict) or data.keys() != {"action", "member", "role"}
+                or data["action"] not in ("approve", "reject")):
+            raise ValueError("Expected a decision, member and role")
+        with closing(self.catalog.connect()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            self.require_shared_owner(db, space)
+            row = db.execute("""SELECT member, role FROM browser_join_requests
+                WHERE space=? AND request=? AND expires>unixepoch()""", (space, request)).fetchone()
+            if not row or row["member"] != data["member"] or row["role"] != data["role"]:
+                raise ApplicationChanged("Review the current application again")
+            if data["action"] == "approve":
+                inserted = db.execute("""INSERT OR IGNORE INTO browser_space_members(space,member,role)
+                    VALUES (?,?,?)""", (space, row["member"], row["role"])).rowcount
+                if not inserted:
+                    raise ApplicationChanged("Membership changed")
+            db.execute("DELETE FROM browser_join_requests WHERE request=?", (request,))
+            return {"request": request, "action": data["action"]}
+
     def grant(self, space, data):
         if not isinstance(data, dict) or set(data) not in ({"member", "role"}, {"member", "role", "kind"}):
             raise ValueError("Expected a CoForge user ID and role")
@@ -180,6 +246,8 @@ class BrowserSpaces:
                 else:
                     db.execute("DELETE FROM browser_space_agents WHERE space=? AND member=?", (space, member))
                 return {"member": member, "role": role, "kind": kind}
+            # Direct grants and removals invalidate any pending approval for that user.
+            db.execute("DELETE FROM browser_join_requests WHERE space=? AND member=?", (space, member))
             if role:
                 db.execute("""INSERT INTO browser_space_members VALUES (?, ?, ?)
                     ON CONFLICT(space, member) DO UPDATE SET role=excluded.role""", (space, member, role))

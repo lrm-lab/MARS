@@ -453,23 +453,30 @@ CoForge 所有者查看迁移目标时，宿主先核对所有权，再为选中
 
 回滚成功后，把 MARS 副本留在冻结状态。此后再从 CoForge 原生切回 MARS，使用最新原生导出，在 `private-import` 和 `private-activate` 上附带同一个 `--freeze-id`。导入要求原冻结副本的全部版本都包含在新快照中，并继续保留冻结。激活对账成功后才解除该次冻结。
 
-#### 同机准备 CoForge 个人记忆迁移
+#### 同机迁移及中断恢复
 
-当同一名获授权的操作员能在同一台主机上管理两个存储时，可用下列命令代替手动搬运文件。先取得所有者同意并停止目标 Agent。指定可信的、支持 `memory-transfer` 的 Computer 可执行文件绝对路径，以及包含各工作区 UUID 目录的根路径。跨主机仍使用上面的分步流程。
+在可信本机取得所有者同意，停止目标 Agent 及其他写入者，备份两个存储。用工作区文件所有者身份执行。默认使用 MARS 自带的 Linux 离线工具，无须安装 Computer。工作区根为包含工作区 UUID 的绝对路径，暂存与 Agent 目录须同卷。文件锁只协调 MARS 工具，不能代替停止其他进程。
 
-```sh
-python3 -m ledger.scoped --data "$MARS_DATA" private-prepare \
-  --computer "$COMPUTER" --workspace-root "$WORKSPACE_ROOT" \
-  --issuer "$ISSUER" --workspace "$WORKSPACE_ID" --agent "$AGENT_ID"
+```bash
+mars() { python3 -m ledger.scoped --data "$MARS_DATA" "$@"; }
+binding=(--workspace-root "$WORKSPACE_ROOT" --issuer "$ISSUER" --workspace "$WORKSPACE_ID" --agent "$AGENT_ID")
+mars private-workspace-export "${binding[@]}" --file "$NEW_PRIVATE_FILE"
+mars private-prepare "${binding[@]}"
 ```
 
-默认只复制并校验，不修改个人或团队开关。命令按工作区和 Agent 找到或新建绑定的私有 Space，核对发行方、条目数、版本数和 SHA-256。已有非空且未冻结的目标必须与本次导出完全一致。临时快照位于 MARS 的私有数据目录，正常退出时清理。不要在共享存储上运行。
+导出文件须为私有目录中的新文件。只迁移 `notes/knowledge` 和 `notes/history` 的结构化 Markdown，保留原始字节、归档和会话范围。v1 包上限 128 MiB。准备操作独立重读工作区，返回私库 `space` 和清单。核对 count、revisions、sha256。未冻结的非空目的库只接受完全相同的快照。默认不改变访问设置，显式 `--activate` 只开启 MARS 个人访问。可选的 `--computer` 只用于与旧版导出和暂存适配器对照。
 
-明确允许该 Agent 访问 MARS 时，在同一命令后加 `--activate`。这只开启 MARS 侧个人访问。所有者仍须在 CoForge 使用返回的 `space` 完成两端校验，确认状态为 `active` 后再启动 Agent。安装 App 和准备副本均不会切换 CoForge 的记忆来源。
+回滚前再次停写，保存冻结编号和暂存回执。把输出中的 `space`、`freezeId`、`stage` 和 `manifest.sha256` 分别传给下列步骤。
 
-回滚时先停机并按上文冻结。将命令中的 `private-prepare` 换成 `private-stage-restore`，加 `--freeze-id "$FREEZE_ID"`，不带 `--activate`。它校验冻结快照并返回 Computer 的 `stage`，保留冻结和当前目录。只有所有者在 CoForge 确认恢复、状态为 `native` 后才重启。下次切回同一个 MARS Space 时使用 `private-prepare` 加 `--freeze-id "$FREEZE_ID" --activate`，原有历史必须完整保留。
+```bash
+mars private-freeze --space "$SPACE"
+mars private-stage-restore "${binding[@]}" --freeze-id "$FREEZE_ID"
+mars private-commit-restore "${binding[@]}" --space "$SPACE" --stage "$STAGE" --freeze-id "$FREEZE_ID" --sha256 "$SHA256"
+```
 
-恢复暂存需要工作区根目录可写，并且与目标 Agent 目录位于同一文件系统。Computer 先写入本次命令专用的临时工作区。只有磁盘回执、Agent 绑定、版本摘要和冻结编号全部匹配，才会把暂存目录移入目标 Agent 工作区。校验失败或 Computer 超时会清理本次临时副本。同名暂存目录会导致操作中止，已存在的暂存和回滚备份保持原样。
+暂存不动现有目录。提交时再次核对绑定、冻结、目标和原文件，分别替换两个目录，保留 `$STAGE/previous`。中断后保持停写及冻结，用同一组参数重试提交，核对实盘清单后再恢复使用。不要移除未完成标记或备份。旧工具已开始的交换须先用对应旧版完成，不可伪造本工具的附加回执。恢复成功后 MARS 副本保持冻结。再次切入时 `private-prepare` 加 `--freeze-id "$FREEZE_ID" --activate` 并保留所有历史。命令不会切换宿主运行配置或启动 Agent。
+
+合成金样见 `tests/fixtures/computer-0.1.48.json`。数据包和回执来自 0.1.48 的实际导出，设置快照按旧版配置结构构造，涵盖默认、切换中、启用及回滚中。可通过 `python3 tests/workspace_transfer_smoke.py` 离线复验。
 
 #### 托管用户通过 CoForge 登录
 

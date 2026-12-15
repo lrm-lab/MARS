@@ -734,14 +734,21 @@ def main():
         transfer.add_argument("--file", required=True, type=Path)
         if name in ("private-import", "private-activate"):
             transfer.add_argument("--freeze-id", type=lambda value: uuid_argument(value, "freeze"))
-    for name in ("private-prepare", "private-stage-restore"):
+    for name in ("private-prepare", "private-stage-restore", "private-commit-restore", "private-workspace-export"):
         local = commands.add_parser(name, help="Prepare an owner-approved same-host transfer")
-        local.add_argument("--computer", type=Path, required=True)
+        if name in ("private-prepare", "private-stage-restore"):
+            local.add_argument("--computer", type=Path, help="Optional legacy Computer adapter")
+        if name == "private-commit-restore":
+            for arg in ("--stage", "--sha256", "--space"):
+                local.add_argument(arg, required=True)
+        if name == "private-workspace-export":
+            local.add_argument("--file", required=True, type=Path)
         local.add_argument("--workspace-root", type=Path, required=True)
         local.add_argument("--issuer", required=True)
         local.add_argument("--workspace", required=True)
         local.add_argument("--agent", required=True)
-        local.add_argument("--freeze-id", required=name == "private-stage-restore")
+        if name != "private-workspace-export":
+            local.add_argument("--freeze-id", required=name != "private-prepare")
         if name == "private-prepare":
             local.add_argument("--activate", action="store_true",
                                help="Enable MARS personal access after verifying the copy")
@@ -807,6 +814,14 @@ def main():
                     result = catalog.activate_private(space, args.file, freeze_id=args.freeze_id)
                 else:
                     result = records.export_file(args.file, binding)
+            case "private-workspace-export" | "private-commit-restore":
+                from .coforge_transfer import workspace_operation
+                binding = {"issuer": args.issuer, "workspace": args.workspace, "agent": args.agent}
+                if args.command == "private-workspace-export":
+                    result = workspace_operation(catalog, binding, args.workspace_root, path=args.file)
+                else:
+                    result = workspace_operation(catalog, binding, args.workspace_root, space=args.space,
+                                                 stage=args.stage, freeze_id=args.freeze_id, digest=args.sha256)
             case "private-prepare" | "private-stage-restore":
                 from .coforge_transfer import prepare
                 binding = {"issuer": args.issuer, "workspace": args.workspace, "agent": args.agent}

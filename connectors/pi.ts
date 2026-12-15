@@ -1,3 +1,6 @@
+import { execFile } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 import { createHash } from "node:crypto";
 import { readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
@@ -53,6 +56,7 @@ export default function memoryLedger(pi) {
   async function refresh(ctx) {
     startupId = ctx.sessionManager.getSessionId();
     startup = undefined;
+    if ("MARS_PRIVATE_STARTUP" in process.env) return;
     try {
       startup = await request("context?" + new URLSearchParams({ space, project: ctx.cwd }));
       await request("connectors/pi", {});
@@ -62,7 +66,7 @@ export default function memoryLedger(pi) {
   }
 
   async function capture(ctx) {
-    if (process.env.LEDGER_CAPTURE === "0") return;
+    if ("MARS_PRIVATE_STARTUP" in process.env || process.env.LEDGER_CAPTURE === "0") return;
     const manager = ctx.sessionManager;
     const native = manager.getSessionId();
     const file = manager.getSessionFile();
@@ -110,6 +114,21 @@ export default function memoryLedger(pi) {
   pi.on("session_before_compact", async (_event, ctx) => capture(ctx));
   pi.on("session_compact", async (_event, ctx) => refresh(ctx));
   pi.on("before_agent_start", async (event, ctx) => {
+    if ("MARS_PRIVATE_STARTUP" in process.env) {
+      // Recheck on every turn, including switches and compaction. No cached private text.
+      const session = ctx.sessionManager.getSessionId();
+      try {
+        const script = fileURLToPath(new URL("./private_startup.py", import.meta.url));
+        const { stdout } = await promisify(execFile)(process.env.MARS_PYTHON || "python3",
+          [script, session, ctx.cwd], { timeout: 2500, maxBuffer: 65536 });
+        if (stdout && ctx.sessionManager.getSessionId() === session) {
+          return { systemPrompt: event.systemPrompt + "\n\n" + stdout };
+        }
+      } catch {
+        // Never substitute native memory for a failed private selection.
+      }
+      return;
+    }
     if (startupId !== ctx.sessionManager.getSessionId()) await refresh(ctx);
     const bundle = {};
     if (startup?.briefing) bundle.working_memory = startup.briefing.slice(0, 3800);

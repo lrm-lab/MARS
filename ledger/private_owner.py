@@ -70,7 +70,7 @@ class LocalOwner:
                 "catalog": owned(self.data / "scoped")}
 
     @contextmanager
-    def session(self):
+    def session(self, *, startup=False):
         for path in (self.data, self.root, self.agent.parent.parent, self.agent.parent, self.agent):
             owned(path)
         if workspace.directory(self.data / "scoped"):
@@ -88,7 +88,7 @@ class LocalOwner:
                 raise PermissionError("Local owner, binding or workspace changed")
             # A crash after the state rename but before SQLite COMMIT can
             # leave our exact old freeze in place. Never thaw a later freeze.
-            if self.state.get("release"):
+            if not startup and self.state.get("release"):
                 records = self.bound(self.state["space"])
                 records.thaw(self.state["release"])
                 self.state.pop("release")

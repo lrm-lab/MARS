@@ -15,7 +15,7 @@ from urllib.parse import parse_qs, urlsplit
 import uuid
 
 from . import hosted_search
-from .browser_spaces import BrowserSpaces, PERSONAL_SPACES, SCHEMA as BROWSER_SPACE_SCHEMA
+from .browser_spaces import ApplicationChanged, BrowserSpaces, PERSONAL_SPACES, SCHEMA as BROWSER_SPACE_SCHEMA
 from .coforge_app import APP_PREFIX, MANIFEST_PATH, manifest
 from .coforge_identity import (
     CoForgeVerifier,
@@ -47,7 +47,7 @@ PRIVATE_ROUTE = re.compile(r"/v1/spaces/([a-f0-9-]{36})/private-memory")
 PRIVATE_MANIFEST_ROUTE = re.compile(r"/v1/spaces/([a-f0-9-]{36})/private-memory/manifest")
 MCP_ROUTE = re.compile(r"/v1/spaces/([a-f0-9-]{36})/mcp")
 BROWSER_SPACES_ROUTE = re.compile(PERSONAL_SPACES
-                                  + r"(?:/([a-f0-9-]{36})/(clients|entries|members|publications)(?:/([a-f0-9-]{36}))?)?")
+                                  + r"(?:/([a-f0-9-]{36})/(clients|entries|members|publications|applications)(?:/([a-f0-9-]{36}))?)?")
 ENTRY_FIELDS = {"title", "body", "kind", "tags", "pinned"}
 SPACE_ROLES = {
     "user": {"read", "write"},
@@ -339,7 +339,7 @@ class ScopedHandler(JsonHandler):
             self.respond()
         except LoginDenied as error:
             self.result(401, {"error": str(error)})
-        except (PreviewChanged, MirrorConflict, RevisionConflict, RequestIdConflict) as error:
+        except (ApplicationChanged, PreviewChanged, MirrorConflict, RevisionConflict, RequestIdConflict) as error:
             self.result(409, {"error": str(error)})
         except PrivateWriteFrozen as error:
             self.result(503, {"error": str(error)})
@@ -679,6 +679,16 @@ class ScopedHandler(JsonHandler):
             data = {"id": save_memory(catalog.store(space), payload)["id"]}
         elif resource == "publications" and child and self.command == "POST":
             data = publish(viewer, space, child, self.read_memory())
+        elif resource == "applications":
+            if not member or not expected:
+                raise RequestError(412, "Confirm the current account and workspace")
+            if not child and self.command == "GET":
+                data = {"items": viewer.applications(space)}
+            elif self.command == "POST":
+                payload = self.read_memory()
+                data = viewer.review(space, child, payload) if child else viewer.apply(space, payload)
+            else:
+                raise RequestError(404, "Endpoint not found")
         elif resource == "clients" and child is None and self.command == "GET":
             data = {"items": viewer.clients(space)}
         elif resource == "clients" and child is None and self.command == "POST":

@@ -63,4 +63,5 @@ jobs:
           export PATH="$RUNNER_TEMP/clients/node_modules/.bin:$PATH"
           python3 tests/connectors_smoke.py
           python3 tests/private_clients.py
+          python3 tests/private_isolation.py
           python3 tests/scoped_native_smoke.py

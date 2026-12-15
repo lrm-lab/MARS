@@ -65,8 +65,28 @@ export default function memoryLedger(pi) {
     }
   }
 
+  async function privateAction(ctx, name, args) {
+    const script = fileURLToPath(new URL("./private_startup.py", import.meta.url));
+    const session = ctx.sessionManager.getSessionId();
+    const output = new Promise((resolve, reject) => {
+      const proc = execFile(process.env.MARS_PYTHON || "python3", [script, session, ctx.cwd, name],
+        {timeout: name === "capture" ? 4000 : 45000, maxBuffer: 2000000},
+        (error, stdout) => error ? reject(new Error("Private memory unavailable")) : resolve(stdout));
+      proc.stdin.on("error", () => {});
+      proc.stdin.end(JSON.stringify(args));
+    });
+    const value = JSON.parse(await output);
+    if (ctx.sessionManager.getSessionId() !== session) throw new Error("Session changed");
+    return value;
+  }
+
   async function capture(ctx) {
-    if ("MARS_PRIVATE_STARTUP" in process.env || process.env.LEDGER_CAPTURE === "0") return;
+    if (process.env.LEDGER_CAPTURE === "0") return;
+    if ("MARS_PRIVATE_STARTUP" in process.env) {
+      try { await privateAction(ctx, "capture", {file: ctx.sessionManager.getSessionFile()}); }
+      catch { /* No native fallback for an inactive private selection. */ }
+      return;
+    }
     const manager = ctx.sessionManager;
     const native = manager.getSessionId();
     const file = manager.getSessionFile();
@@ -148,11 +168,13 @@ export default function memoryLedger(pi) {
   pi.on("session_shutdown", async (_event, ctx) => capture(ctx));
 
   function register(name, description, parameters, action) {
+    if ("MARS_PRIVATE_STARTUP" in process.env && name === "ledger_synthesize") return;
     pi.registerTool({
       name, label: name, description, parameters,
-      async execute(_id, args) {
+      async execute(_id, args, _signal, _update, ctx) {
         try {
-          const result = await action(args);
+          const result = "MARS_PRIVATE_STARTUP" in process.env ?
+            await privateAction(ctx, name, args) : await action(args);
           return { content: [{ type: "text", text: JSON.stringify(result) }], details: {} };
         } catch (error) {
           return { content: [{ type: "text", text: "Memory Ledger: " + error.message }], details: {}, isError: true };
@@ -164,8 +186,10 @@ export default function memoryLedger(pi) {
     schema({ query: text, collection: text, source: text }, ["query"]), args =>
       request("search?" + new URLSearchParams({ space, q: args.query, collection: args.collection || "",
         source: args.source || "", mode: "hybrid", limit: "12" }), undefined, 14000));
-  register("ledger_read", "Read an exact conversation passage, memory or note. Pass message_id and text_offset from a search hit.",
-    schema({ id: text, offset: { type: "integer", minimum: 0 }, message_id: text,
+  register("ledger_read", "MARS_PRIVATE_STARTUP" in process.env ?
+    "Read a private fact. Only when verifying a source, set original=true for a permitted live message." :
+    "Read an exact conversation passage, memory or note. Pass message_id and text_offset from a search hit.",
+    schema({ id: text, ...("MARS_PRIVATE_STARTUP" in process.env ? { original: { type: "boolean" } } : {}), offset: { type: "integer", minimum: 0 }, message_id: text,
       text_offset: { type: "integer", minimum: 0 } }, ["id"]), async args => {
       const query = args.message_id ? "?" + new URLSearchParams({ message_id: args.message_id,
         text_offset: String(args.text_offset || 0) }) : "";

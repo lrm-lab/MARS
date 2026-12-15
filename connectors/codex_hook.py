@@ -21,6 +21,14 @@ def main():
     result = {}
     try:
         if "MARS_PRIVATE_STARTUP" in os.environ:
+            if name == "Stop":
+                from ledger.private_recall import capture
+                try:
+                    capture("codex", event.get("session_id"), event.get("cwd"), event.get("transcript_path"),
+                            event.get("last_assistant_message"))
+                except Exception:
+                    # A paused or stale private binding must never redirect to the normal ledger.
+                    pass
             if name == "SessionStart":
                 from ledger.private_startup import private_context
                 context = private_context("codex", event.get("session_id"), event.get("cwd"))

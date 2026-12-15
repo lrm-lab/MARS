@@ -6,6 +6,7 @@ from pathlib import Path
 import sys
 import shutil
 import threading
+from unittest.mock import patch
 from uuid import uuid4
 
 from connectors_smoke import ROOT, InferenceFixture, configure_codex, cli
@@ -83,6 +84,39 @@ stream_max_retries = 0
         second = run(resume)
         assert "STARTUP_" + name.upper() in second and "STARTUP_HIDDEN" not in second, name + " resume"
         print(name, "cold and scoped resume passed", flush=True)
+    # The prior runs were startup only. Opt in to capture and private tools
+    # for this Agent, then check Pi resume and direct evidence on a fresh turn.
+    cfg["runtime"] = dict(tools=True, capture=True, sessionsRoot=dict(pi=str(root/"pi/sessions")))
+    save(profile, cfg)
+    cli([*pi, "Decision: LEDGER_STARTUP_TOKEN Thursday. Temporary marker OMIT_PI"], env, root)
+    file = max((root/"pi/sessions").rglob("*.jsonl"), key=lambda p:p.stat().st_mtime_ns)
+    cli([*pi, "--session", str(file), "Important: Second appointment Friday"], env, root)
+    first = len(provider.requests)
+    cli([*pi, "Find prior decision"], env, root)
+    outputs = [m for request in provider.requests[first:] for m in request.get("messages",[]) if m["role"]=="tool"]
+    assert "LEDGER_STARTUP_TOKEN Thursday" in json.dumps(outputs), outputs
+    from ledger.private_owner import LocalOwner
+    owner_store = LocalOwner(owner.data, root, cfg["binding"])
+    with owner_store.session(startup=True):
+        with owner_store.bound(cfg["space"]).store.connect() as db:
+            from ledger.private_records import decode_document
+            texts = [decode_document(r[0])[0]["content"] for r in db.execute("SELECT document FROM private_revisions")]
+            assert "OMIT_PI" not in str(texts)
+            assert texts.count("LEDGER_STARTUP_TOKEN Thursday.") == texts.count("Second appointment Friday") == 1
+            assert "Check fixture" not in texts
+    from ledger.private_recall import tool
+    with patch.dict(os.environ, MARS_PRIVATE_STARTUP=str(profile)):
+        session_id = json.loads(file.read_text().splitlines()[0])["id"]
+        def lookup(name, **kwargs):
+            return tool("pi", session_id, str(root), "ledger_"+name, kwargs)
+        hit = lookup("search", query="LEDGER_STARTUP_TOKEN")["items"][0]
+        assert "OMIT_PI" not in str(hit)
+        assert lookup("read", id=hit["id"], original=True)["status"] == "denied"
+        cfg["runtime"]["sourceSessions"] = {"pi": [session_id]}
+        save(profile, cfg)
+        original = lookup("read", id=hit["id"], original=True)
+        assert "OMIT_PI" in original["message"]["text"]
+    print("Pi opt-in capture, resume, deduplication, private search and live source passed", flush=True)
     # A resumed transcript may contain earlier context. A new marker must
     # never be attached by the startup hook while the selection is paused.
     add("paused")

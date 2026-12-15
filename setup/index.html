@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>连接模型 · MARS</title>
+<link rel="stylesheet" href="/setup.css">
+<script src="/setup.js" defer></script>
+</head>
+<body>
+<main>
+<header><span class="planet" aria-hidden="true"></span>MARS <span class="tag">本机设置</span></header>
+<h1>为记忆连接模型</h1>
+<p>向量模型按语义找回记忆，对话模型筛选证据。跳过后仍可用关键词搜索。</p>
+<section>
+<div class="row"><h2>本机 Ollama</h2><button id="refresh">重新检测</button></div>
+<div id="models"></div>
+<p id="disk"></p>
+<p id="help" hidden>未连接本机 Ollama。请先<a href="https://ollama.com/download" target="_blank" rel="noreferrer">安装并启动 Ollama</a>，然后重新检测。离线机器可提前导入模型。</p>
+<p id="deps" hidden>六路检索缺少依赖。在仓库根目录运行以下命令后重新启动引导。<code>python3 -m pip install -r requirements-deep6.txt</code></p>
+<button id="local" class="primary" hidden></button>
+</section>
+<section id="existing" hidden>
+<h2>使用已配置的模型服务</h2>
+<p>检测到启动环境中的模型配置。只发送临时测试样本，服务商可能计费。不会下载本机模型。</p>
+<button id="configured">验证已有服务</button>
+</section>
+<section id="feedback" role="status" aria-live="polite">
+<h2 id="heading">正在检查环境…</h2>
+<p id="status"></p>
+<div id="counts"></div>
+<code id="command" hidden></code>
+<button id="cancel" hidden>取消</button>
+</section>
+<details id="skip"><summary>暂时跳过模型设置</summary>
+<p>在未设置模型环境变量的终端中启动基础服务，不会下载模型。</p>
+<code>python3 -m ledger.server</code></details>
+<footer>验证只用临时样本，不读取已有记忆。关闭引导后，运行启动命令才会把记忆交给所选模型处理。按 Ctrl+C 退出引导。</footer>
+</main>
+</body>
+</html>

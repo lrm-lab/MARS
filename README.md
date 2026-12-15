@@ -266,6 +266,23 @@ python3 -m ledger.server
 
 数据库和凭证默认保存在 `~/.local/share/memory-ledger/`。连接器使用单独的 `access-token`，并从数据目录的 `endpoint` 文件发现服务地址。独立测试可用 `--data` 更换服务数据目录，连接器使用对应的 `LEDGER_DATA`。
 
+### 首次设置模型
+
+如需向量和六路检索，在仓库根目录、同一 Python 环境中运行以下命令。普通启动不会下载模型。
+
+```bash
+python3 -m pip install -r requirements-deep6.txt
+python3 -m ledger setup-models
+```
+
+引导仅监听本机临时端口。没有桌面的内网服务器可运行 `python3 -m ledger setup-models --terminal`。退出用 Ctrl+C。它不修改系统配置、现有记忆、Agent 绑定或团队权限。
+
+- **使用本机模型**。先[安装并启动 Ollama](https://ollama.com/download)。引导会[检查本机清单](https://docs.ollama.com/api/tags)，列出缺少的 [Qwen3 Embedding 0.6B](https://ollama.com/library/qwen3-embedding:0.6b) 和 [Qwen2.5 3B](https://ollama.com/library/qwen2.5:3b)，确认后才[下载](https://docs.ollama.com/api/pull)。两者合计约 2.54 GB，实际以仓库版本为准。请核对 Ollama 所在卷的可用空间。取消时等待当前请求或进度更新，已下载文件保留。断网后重新检测，已安装的模型会跳过。离线环境可先在 Ollama 导入同名模型。
+- **使用已有内网或云端服务**。按[模型配置](#语义检索和知识问答)设置环境变量，再选择验证已有服务。此路径不下载模型。验证会向指定服务发送合成样本，可能计费。只在允许该服务处理实际记忆时才启动正式服务。
+- **核对结果**。临时库写入 12 条样本，实际生成向量、查询、排序并核对 10 条原文。各路计数可能为零。没有向量命中或只运行了基础检索时不会报六路通过。CES 单列选择状态。测试反映当前连接和流程，不衡量模型质量，也不会切换 Pi、Codex 或 CoForge Agent 的来源。
+
+验证后按页面给出的命令启动。使用本机组合时运行 `python3 -m ledger.server --ollama`，它只用上述两个本机模型，不复用远端模型密钥。使用已有服务时在同一环境中运行 `python3 -m ledger.server`。在网页搜索中选择六路或互补深搜。运行时的模型故障仍可能导致某次检索降级。
+
 ## 接入 Agents
 
 ### Pi

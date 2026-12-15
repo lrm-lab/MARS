@@ -73,8 +73,13 @@ def main():
     importer.add_argument("--apply", action="store_true")
     setup = commands.add_parser("codex-hooks")
     setup.add_argument("--home", type=Path, default=Path(os.environ.get("CODEX_HOME", Path.home() / ".codex")))
+    models = commands.add_parser("setup-models", help="Check models and optionally download to local Ollama")
+    models.add_argument("--terminal", action="store_true", help="Use a terminal on a headless server")
     args = parser.parse_args()
     try:
+        if args.command == "setup-models":
+            from .setup_wizard import launch
+            return launch(args.terminal)
         if args.command == "search":
             print(json.dumps(call("search?" + urlencode({"q": args.query, "space": args.space, "limit": args.limit})),
                              indent=2, ensure_ascii=False))

@@ -12,7 +12,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote, urlsplit
 
 from .adapters import normalize
-from .intelligence import Intelligence
+from .intelligence import Intelligence, ModelClient
 from .protocol import DATA, ROOT
 from .review import list_drafts, review_draft
 from .store import Store
@@ -272,6 +272,7 @@ def main():
     parser.add_argument("--host", default="127.0.0.1", help="IPv4 address to listen on")
     parser.add_argument("--no-browser-login", action="store_true", help="Let browsers on the listening network open the web interface directly")
     parser.add_argument("--data", type=type(DATA), default=DATA)
+    parser.add_argument("--ollama", action="store_true", help="Use the local Ollama pair from setup-models")
     parser.add_argument("--verbose", action="store_true")
     args = parser.parse_args()
     try:
@@ -281,6 +282,14 @@ def main():
     except ValueError:
         parser.error("--host must be a specific IPv4 address")
     logging.basicConfig(level=logging.INFO)
+    model = ModelClient()
+    if args.ollama:
+        from .model_setup import inventory, local_settings
+        if inventory() != []:
+            parser.error("Local Ollama or models unavailable. Run python3 -m ledger setup-models")
+        model = ModelClient(local_settings())
+    if not all(model.configured().values()):
+        logging.info("Six-way search is not configured. Run python3 -m ledger setup-models for a guided check.")
     store = Store(args.data / "ledger.db")
     with ThreadingHTTPServer((args.host, args.port), Handler) as server:
         server.store = store
@@ -288,7 +297,7 @@ def main():
         server.browser_token = secrets.token_urlsafe(32)
         server.web_token = load_token(args.data, "web-access-token") if not (address.is_loopback or args.no_browser_login) else ""
         server.allowed_hosts = {args.host} | ({"localhost", "127.0.0.1", "::1"} if address.is_loopback else set())
-        server.intelligence = Intelligence(store)
+        server.intelligence = Intelligence(store, model)
         server.verbose = args.verbose
         endpoint = f"http://{args.host}:{server.server_port}"
         with tempfile.NamedTemporaryFile(mode="w", dir=args.data, delete=False) as file:

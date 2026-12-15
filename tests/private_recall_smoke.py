@@ -32,10 +32,14 @@ class Recall(OwnerFixture):
         self.rows = [dict(type="session_meta", payload=dict(id=self.session, cwd=str(self.root)))]
 
     def turn(self, n):
+        base = f"北辰项目 北京 会议 时间 计划 {n}" + (" 长城 审批" if n==0 else "")
+        self.dialogue(f"决定：{base} 日程 {n}。重要：{base} 场地 {n}。临时草稿不保存", n)
+
+    def dialogue(self, text, n=0):
         for role in ("user", "assistant"):
             self.rows.append(dict(type="response_item", timestamp=f"2026-12-01T12:{n:02d}:0{int(role=='assistant')}Z",
                                   payload=dict(type="message", role=role,
-                                               content=[dict(type="input_text", text=f"北辰项目 北京 会议 时间 计划 {role} {n}" + (" 长城 审批" if n==0 else ""))])))
+                                               content=[dict(type="input_text", text=text if role=="user" else "ok")])))
 
     def write(self):
         self.input.write_text("".join(json.dumps(r)+"\n" for r in self.rows))
@@ -147,7 +151,7 @@ class Recall(OwnerFixture):
         self.assertIn(FIELDS["content"], (self.agent / "notes/knowledge/structured.md").read_text())
         for file in self.agent.rglob("*"):
             if file.is_file():
-                self.assertNotIn("北辰项目".encode(), file.read_bytes())
+                self.assertNotIn("临时草稿".encode(), file.read_bytes())
         with self.assertRaises(PermissionError):
             originals()
         self.activate()
@@ -225,10 +229,13 @@ r.tool('codex', sys.argv[1], sys.argv[2], 'ledger_search', dict(query='会议'))
         self.with_model()
         owner = LocalOwner(self.data, self.root, self.cfg["binding"])
         with owner.session(startup=True):
-            with owner.bound(self.cfg["space"]).store.connect(write=True) as db:
-                db.executemany("INSERT INTO private_turns VALUES(?,?,?,?,?,?,?)", (
-                    ("codex", self.session, f"m{i}", None, ("user", "assistant")[i % 2],
-                     "2026-12-01T12:00:00Z", f"ScaleProbe {i} 北京 会议") for i in range(1198)))
+            records = owner.bound(self.cfg["space"])
+            with records.store.connect(write=True) as db:
+                from ledger.private_capture import capture_turn
+                for i in range(1198):
+                    messages = [dict(id=f"m{i}", role="user", time="2026-12-01T12:00:00Z",
+                                     text=f"决定：ScaleProbe {i} 北京 会议"), dict(role="assistant")]
+                    capture_turn(db, self.cfg, records, "codex", self.session, None, "scale.jsonl", messages)
         fixture = FixtureModel()
         with patch.object(recall.ModelClient, "post", side_effect=fixture.post):
             found = self.tool(query="ScaleProbe 北京 会议")

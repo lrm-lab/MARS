@@ -9,19 +9,13 @@ from contextlib import closing, contextmanager
 from time import monotonic
 from uuid import uuid4
 
-from .adapters import snapshot
+from .private_capture import capture_turn, original, origins, read_transcript
 from .fusion import WEIGHTS
 from .intelligence import Intelligence, ModelClient, passages
 from .private_owner import briefing
 from .private_records import decode_document
 from .private_startup import selected, selection
 from .store import Store, string
-
-# Keep raw turns separate from structured records and from native migration.
-# A workflow using only startup (old profiles) never captures anything.
-TURNS = """CREATE TABLE IF NOT EXISTS private_turns(
-    client TEXT, session TEXT, message TEXT, scope TEXT, role TEXT, sent TEXT, body TEXT,
-    PRIMARY KEY(client,session,message))"""
 
 
 def scope_of(conversations):
@@ -39,33 +33,18 @@ def capture(client, session, cwd, transcript, reply=""):
         runtime = cfg.get("runtime", {})
         if runtime.get("capture") is not True:
             return False
-        root = Path(runtime["sessionsRoot"][client])
-        file = Path(transcript)
-        if (not root.is_absolute() or root.resolve(strict=True) != root or not file.is_relative_to(root)
-                or file.resolve(strict=True) != file or file.suffix != ".jsonl"):
-            raise PermissionError("Unexpected transcript")
-        data = snapshot(file, client, "default", reply)
-        if data["native_id"] != session or data["project"] != cfg["project"]:
-            raise PermissionError("Session changed")
-        # Never bulk-import prior turns when enabling on an existing session.
-        messages = data["messages"]
-        start = next((i for i in reversed(range(len(messages))) if messages[i]["role"] == "user"), None)
-        if start is None or messages[-1]["role"] != "assistant":
-            return False
+        relative, messages = read_transcript(cfg, client, session, transcript, reply)
         scope = scope_of(conversations)
         with records.store.connect(write=True) as db:
             records.require_writes(db)
+            result = capture_turn(db, cfg, records, client, session, scope, relative, messages)
             if selection(profile) != cfg:
                 raise PermissionError("Selection changed")
-            db.execute(TURNS)
-            for m in messages[start:]:
-                db.execute("INSERT OR IGNORE INTO private_turns VALUES(?,?,?,?,?,?,?)",
-                           (client, session, m["id"], scope, m["role"], m["time"], m["text"]))
-    return True
+            return result
 
 
 def samples(records, space, scope):
-    """Read only active heads and authorized turns before tokenizing or embedding."""
+    """Read only active structured heads before tokenizing or embedding."""
     result = {}
     def add(origin, **row):
         key = sha256(json.dumps([space, origin, row], sort_keys=True).encode()).hexdigest()
@@ -74,6 +53,7 @@ def samples(records, space, scope):
     with records.store.connect() as db:
         db.execute("BEGIN")
         records.require_writes(db)
+        links = origins(db, scope)
         for r in db.execute("""SELECT r.document FROM private_revisions r
                 JOIN private_heads h ON (r.key,r.revision)=(h.key,h.revision)
                 WHERE r.state='active' AND (r.conversation IS NULL OR r.conversation=?)
@@ -81,13 +61,13 @@ def samples(records, space, scope):
             entry, _ = decode_document(r["document"])
             if entry.get("conversationId") not in (None, scope) or entry["status"] != "active":
                 raise PermissionError("Private head changed")
+            origin = links.get((entry["key"], entry["revision"]))
+            meta = {}
+            if origin and origin["scope"] == entry.get("conversationId"):
+                meta = dict(session=origin["session"], message_id=origin["message"],
+                            time=origin["sent"], signal=origin["signal"], client=origin["client"])
             add(entry["key"], source="private", title=entry["title"], body=entry["content"],
-                key=entry["key"], revision=entry["revision"], provenance=entry["source"])
-        if db.execute("SELECT 1 FROM sqlite_master WHERE name='private_turns'").fetchone():
-            for r in db.execute("""SELECT * FROM private_turns WHERE scope IS NULL OR scope=?
-                                   ORDER BY rowid""", (scope,)):
-                add(r["session"], source=r["client"], title=r["role"], body=r["body"],
-                    session=r["session"], message_id=r["message"], time=r["sent"])
+                key=entry["key"], revision=entry["revision"], provenance=entry["source"], **meta)
     return result
 
 
@@ -97,9 +77,9 @@ def labels(row):
     try:
         sent = datetime.fromisoformat(row["time"])
         if sent.tzinfo is not None:
-            return ["actor:" + row["title"], "channel:" + sha256(row["session"].encode()).hexdigest()[:40],
+            return ["actor:user", "channel:" + sha256(row["session"].encode()).hexdigest()[:40],
                     "sent:" + sent.astimezone(timezone.utc).isoformat()]
-    except (ValueError, TypeError, OverflowError):
+    except (ValueError, TypeError, OverflowError, AttributeError):
         pass
     return []
 
@@ -233,6 +213,13 @@ def tool(client, session, cwd, name, args):
             row = rows[args["id"]]
             if args.get("message_id") and args["message_id"] != row.get("message_id"):
                 raise KeyError("Unknown reference")
+            if args.get("original") is True:
+                with records.store.connect() as db:
+                    origin = origins(db, scope).get((row["key"], row["revision"]))
+                result = original(cfg, origin, scope) if origin else {"status": "unavailable"}
+                if selection(path) != cfg or row != samples(records, cfg["space"], scope).get(row["id"]):
+                    raise PermissionError("Source access changed")
+                return result
             return row
         if name != "ledger_search":
             raise ValueError("Unavailable in private memory")

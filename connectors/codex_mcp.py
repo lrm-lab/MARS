@@ -44,10 +44,14 @@ LEGACY_NAMES = {
 
 
 def listing():
+    tools = dict(TOOLS)
+    if "MARS_PRIVATE_STARTUP" in os.environ:
+        tools["ledger_read"] = ("Read a private fact. Only when verifying a source, set original=true for a permitted live message.",
+                                {**TOOLS["ledger_read"][1], "original": {"type": "boolean"}}, ["id"])
     return [{"name": name, "description": description, "inputSchema": {
         "type": "object", "properties": properties, "required": required, "additionalProperties": False,
     }, "annotations": {"readOnlyHint": name not in ("ledger_remember", "ledger_synthesize"), "destructiveHint": False,
-                       "idempotentHint": name != "ledger_synthesize"}} for name, (description, properties, required) in TOOLS.items()
+                       "idempotentHint": name != "ledger_synthesize"}} for name, (description, properties, required) in tools.items()
             if "MARS_PRIVATE_STARTUP" not in os.environ or name != "ledger_synthesize"]
 
 

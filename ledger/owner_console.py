@@ -83,6 +83,13 @@ class Console:
         binding = self.owner.binding
         print("\n工作区", binding["workspace"], "· Agent", binding["agent"])
         print("本机选择", LABELS[state["backend"]], "· 配置版本", state["revision"])
+        print("私有记忆 · 宿主生效来源未知（缺在线回执）")
+        print("团队记忆 · 已选来源和生效来源需在宿主独立核对。本操作保持原选择。")
+        if state.get("stop"):
+            if state["backend"] in ("switching", "preparing", "rollback"):
+                print("暂停使用 · 保持停写")
+            elif state["revision"] > state["stop"]["epoch"]:
+                print("等待重启 · 若启动失败，请保留备份并核对宿主后重试。")
         print("安装", self.cfg["installation"], "· 私库", state.get("space", "准备后确定"))
         if state.get("stop"):
             print("已记录本机停写确认，批次", state["stop"]["epoch"], "· 实际进程状态需在宿主核实")
@@ -129,6 +136,9 @@ class Console:
             if action not in actions:
                 continue
             code = f"{action} {state['revision']}"
+            if action in ("switch", "restore", "confirm"):
+                print("切换完成后需要重启此 CoForge Agent", self.cfg["binding"]["agent"])
+                print("请在宿主核对接入和实际来源。本工具不会重启进程。")
             print(ACTIONS[action])
             if input(f"确认请完整输入 {code}，其他输入放弃本步 > ").strip() != code:
                 continue

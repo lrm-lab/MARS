@@ -3,9 +3,10 @@ import { createRoot } from 'react-dom/client'
 import { HashRouter, Link, NavLink, Navigate, Route, Routes, useNavigate, useParams } from 'react-router'
 import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query'
 import { Button } from 'react-aria-components'
-import { ArrowUpRight, BookOpen, ChevronDown, CircleAlert, Languages, LogOut, MonitorSmartphone, Moon, Sun, Users } from 'lucide-react'
+import { HardDrive, ArrowUpRight, BookOpen, ChevronDown, CircleAlert, Languages, LogOut, MonitorSmartphone, Moon, Sun, Users } from 'lucide-react'
 import { ApiError, getJSON, spacesPath } from './api'
 import type { User, Space, Translate, PanelProps } from './api'
+import {PrivateSource} from './PrivateSource'
 import Memory from './Memory'
 import Management, {Join} from './Management'
 import './style.css'
@@ -47,7 +48,7 @@ async function loadIdentity({signal}: {signal: AbortSignal}): Promise<Identity> 
   return {user, items}
 }
 
-function Workspace({t, refresh, join}: {t: Translate; refresh: () => void; join?:boolean}) {
+function Workspace({t, refresh, join, privateSource}: {t: Translate; refresh: () => void; join?:boolean; privateSource?:boolean}) {
   const params = useParams()
   const navigate = useNavigate()
   const session = useQuery({queryKey:['identity'], queryFn:loadIdentity, retry:false,
@@ -75,6 +76,9 @@ function Workspace({t, refresh, join}: {t: Translate; refresh: () => void; join?
   const back = <Link to="/" className="primary">{t('查看可用空间','Show available spaces')}</Link>
   if (params.workspace && params.workspace !== user.workspace_id)
     return <main className="notice"><h1>{t('此链接属于其他工作区','This link belongs to another workspace')}</h1>{back}</main>
+  if (privateSource) return <PrivateSource user={user} t={t}/>
+  const privateLink=<NavLink className="private-nav legacy" to={'/private/'+encodeURIComponent(user.workspace_id)}>
+    <HardDrive size={18} aria-hidden/>{t('Agent 私有记忆','Agent private memory')}</NavLink>
   if (join && params.space) {
     const target = params.space
     if (!/^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(target))
@@ -84,7 +88,7 @@ function Workspace({t, refresh, join}: {t: Translate; refresh: () => void; join?
     return <Join key={target} user={user} space={target} t={t}/>
   }
   if (!items.length) return <main className="notice"><h1>{t('还没有可用空间','No spaces yet')}</h1>
-    <a href="/" className="primary">{t('在原版中创建空间','Create a space in the classic portal')}</a></main>
+    <a href="/" className="primary">{t('在原版中创建空间','Create a space in the classic portal')}</a>{privateLink}</main>
   if (!params.space) return <Navigate replace to={route(user,items[0],'memory')}/>
   const space = items.find(item => item.space === params.space)
   if (!space || !Object.hasOwn(pages, params.page ?? ''))
@@ -122,6 +126,7 @@ function Workspace({t, refresh, join}: {t: Translate; refresh: () => void; join?
           const [Icon,zh,en] = pages[key]
           return <NavLink key={key} to={route(user,space,key)}><Icon size={18} aria-hidden/>{t(zh,en)}</NavLink>
         })}
+        {privateLink}
       </nav>
       <div className="account"><span>{user.name || user.sub}</span>
         <Button onPress={signOut} aria-label={t('退出登录','Sign out')}><LogOut size={18}/></Button>
@@ -170,6 +175,7 @@ function Session(props:{t:Translate;refresh:()=>void}) {
   useEffect(()=>()=>client.clear(),[client])
   return <QueryClientProvider client={client}><Routes>
     <Route path="/" element={<Workspace {...props}/>}/>
+    <Route path="/private/:workspace" element={<Workspace {...props} privateSource/>}/>
     <Route path="/join/:workspace/:space" element={<Workspace {...props} join/>}/>
     <Route path="/w/:workspace/:space/:page" element={<Workspace {...props}/>}/>
     <Route path="*" element={<Navigate replace to="/"/>}/>

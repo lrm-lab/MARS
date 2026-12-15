@@ -1,0 +1,16 @@
+.private-source {max-width:50rem;line-height:1.65}
+.private-source .legacy,.private-source h2 {display:inline-flex;align-items:center;gap:8px}
+.private-source h2 {font-size:1.1rem;margin:0}
+.private-source section {padding-block:1.25rem;border-top:1px solid var(--line)}
+.private-source .private-status {display:flex;align-items:start;gap:12px;background:var(--accent-quiet);padding:1.25rem;border-radius:1rem;margin:1.5rem 0;border:0}
+.private-status svg {color:var(--accent);flex:none}
+.private-source p:last-child {margin-bottom:0}
+.private-source code {display:block;background:var(--surface);padding:1rem;border-radius:.6rem;user-select:all}
+.private-source ol {padding-inline-start:1.3rem}
+.private-source li {padding:.3rem}
+@media(max-width:740px) {
+  nav:has(.private-nav) {display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}
+  nav .private-nav {white-space:normal}
+}
+.private-source ol {list-style:decimal}
+.private-source code {font-size:.875rem;white-space:pre-wrap;word-break:normal}

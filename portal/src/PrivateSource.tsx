@@ -1,0 +1,39 @@
+import {Link} from 'react-router'
+import {ArrowLeft, CirclePause, HardDrive, ShieldQuestion} from 'lucide-react'
+import type {Translate,User} from './api'
+import './private-source.css'
+
+export function PrivateSource({user,t}:{user:User;t:Translate}) {
+  return <main className="private-source">
+    <Link className="legacy" to="/"><ArrowLeft size={16}/>{t('返回空间','Back to spaces')}</Link>
+    <p className="meta">{user.name || user.sub} · {user.workspace_id}</p>
+    <h1>{t('Agent 私有记忆','Agent private memory')}</h1>
+    <p>{t('每个 Agent 单独选择记忆来源。首次使用默认为 CoForge 原生。安装 App 或加入小组不会切换私库。',
+      'Each Agent starts with CoForge native memory. Installing the App or joining a group leaves its source unchanged.')}</p>
+    <section className="private-status" role="status">
+      <ShieldQuestion size={22} aria-hidden/>
+      <div><h2>{t('尚未验证所有权','Ownership not verified')}</h2>
+        <p>{t('此处无法核实你可管理的 Agent，也无法确认宿主已停写。当前来源未知。网页不会读取私库或执行切换。',
+          'This page cannot verify ownership or confirm that host writes have stopped. The current source is unknown. Private records and switching are unavailable here.')}</p></div>
+    </section>
+    <section>
+      <h2><HardDrive size={20} aria-hidden/>{t('在 Agent 所在电脑核对','Check on the Agent’s computer')}</h2>
+      <p>{t('仅限独占 Linux 账户的本机所有者。在安装了所有者工具的 MARS 目录执行，先查看配置说明。',
+        'For a dedicated Linux account only. In the local MARS installation with the owner tools, review the configuration first.')}</p>
+      <code>python3 -m ledger.owner_console --help</code>
+      <ol>
+        <li>{t('按 PRIVATE_OWNER.md 准备本机配置。先核对工作区、Agent 和旧版切换状态，再查看当前来源和配置版本。',
+          'Follow PRIVATE_OWNER.md to prepare the local profile. Verify the workspace, Agent and previous transition before checking the source and revision.')}</li>
+        <li>{t('迁入前保留原库备份，停止写入并核实队列已排空。先暂存副本，再核对私库、记录和版本，确认后切换。',
+          'Back up the original data, stop writers and verify the queue has drained. Stage the copy and verify its destination and revisions before confirming.')}</li>
+        <li>{t('迁回前再次停写，核对冻结副本。恢复完成后检查备份和版本，再按宿主流程启动。',
+          'Before returning to native memory, stop writes again. Verify the frozen copy, restore, check the backup and revisions, then follow the host startup procedure.')}</li>
+      </ol>
+    </section>
+    <section>
+      <h2><CirclePause size={20} aria-hidden/>{t('切换中断时','If interrupted')}</h2>
+      <p>{t('保持停写，使用原配置重新查看状态。目录交换开始后仅可继续恢复。旧版尚未完成的操作须在原宿主处理。',
+        'Keep writers stopped and check the same profile again. After directory exchange begins, only resume is available. Finish older transitions on the original host.')}</p>
+    </section>
+  </main>
+}

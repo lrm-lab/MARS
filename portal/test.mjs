@@ -106,6 +106,24 @@ async function check(width, colorScheme) {
   await fits()
   await checkTargets()
   if (process.env.MARS_SHOTS) await page.screenshot({path:resolve(process.env.MARS_SHOTS,width+'-'+colorScheme+'.png')})
+  const previousReads=reads.length
+  await page.getByRole('link',{name:'Agent private memory'}).click()
+  await show('Ownership not verified')
+  await noLeak('Engineering · Morgan')
+  assert.equal(await page.locator('main input,main button,main select').count(),0)
+  await fits()
+  await checkTargets()
+  if (process.env.MARS_SHOTS) await page.screenshot({path:resolve(process.env.MARS_SHOTS,'owner-'+width+'-'+colorScheme+'.png'),fullPage:true})
+  await page.getByRole('button',{name:'Switch to Chinese'}).click()
+  await show('尚未验证所有权')
+  await fits()
+  await page.getByRole('button',{name:'切换为英文'}).click()
+  assert.equal(reads.length,previousReads)
+  assert.equal(writes.length,0)
+  await page.goto(app+'#/private/another')
+  await show('This link belongs to another workspace')
+  await page.goto(deep)
+  await show('Engineering · Morgan')
   const members = page.getByRole('link',{name:'Members'})
   if (mobile) await members.tap()
   else { await members.focus(); await page.keyboard.press('Enter') }
@@ -124,7 +142,7 @@ async function check(width, colorScheme) {
   const late = Promise.withResolvers()
   delay = late.promise
   const started = page.waitForRequest(r=>r.url().includes(group.space+'/entries'))
-  await page.getByRole('link',{name:'Memory'}).click()
+  await page.getByRole('link',{name:'Memory',exact:true}).click()
   await started
   await page.selectOption('#space',other.space)
   await show('Product · Morgan')

@@ -16,7 +16,7 @@ B = GOLD["transfer"]["binding"]
 INSTALL = GOLD["settings"][2]["config"]["personal"]["installationId"]
 
 
-class OwnerTest(TestCase):
+class OwnerFixture(TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(TemporaryDirectory()))
         self.data = self.root / "data"
@@ -42,6 +42,7 @@ class OwnerTest(TestCase):
     def memory(self, operation, **fields):
         return self.op("memory", command={"operation": operation, **fields})
 
+class OwnerTest(OwnerFixture):
     def test_ownership_binding_and_revision(self):
         self.activate()
         with patch("ledger.private_owner.os.geteuid", return_value=987654), self.assertRaises(PermissionError):

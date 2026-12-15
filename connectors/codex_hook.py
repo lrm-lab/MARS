@@ -20,7 +20,13 @@ def main():
     name = event.get("hook_event_name", sys.argv[1] if len(sys.argv) > 1 else "")
     result = {}
     try:
-        if name == "SessionStart":
+        if "MARS_PRIVATE_STARTUP" in os.environ:
+            if name == "SessionStart":
+                from ledger.private_startup import private_context
+                context = private_context("codex", event.get("session_id"), event.get("cwd"))
+                if context:
+                    result = {"hookSpecificOutput": {"hookEventName": name, "additionalContext": context}}
+        elif name == "SessionStart":
             query = urlencode({"space": SPACE, "project": event.get("cwd", "")})
             context = context_text(call("context?" + query, timeout=1.0))
             call("connectors/codex", {}, timeout=0.6)

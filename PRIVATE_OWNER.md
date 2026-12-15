@@ -37,3 +37,38 @@ command 支持 list、search、get、history、save 和 archive。分页用返�
 冷启动及恢复时由本机调用方提供真实会话集合，来源不明确传空数组。仅有一个会话时可包含该会话的有效条目，其他情况只给全局记忆。偏好优先，按 key 去重。text 是字节预算内的历史参考，incomplete 表示需另查完整记录。不会自动向宿主注入文本。
 
 在仓库根运行 `python3 tests/private_owner_smoke.py` 可复验本地所有者、恢复、并发和会话行为。
+
+## 让本机 Pi 和 Codex 在启动和恢复时读简报
+
+只适用于独占的 Linux 账户，客户端的模型会收到允许的简报。先确认项目、模型和历史保存位置允许接收这些内容。无论来源如何，已进入客户端旧会话的消息不会因停用连接器而撤回。切换用户、项目或授权范围请另开会话。
+
+1. 旧宿主仍负责正在进行的切换。核对该 Agent 在旧 Web 的 `system.mars-memory-provider` 设置和版本。若为 switching 或 rollback，先在旧宿主按原流程完成或取消。若为 mars，先使用旧系统核对后恢复到 native。已开始目录交换时需由旧版完成。未知、缺失或未核实的状态请停在这里。Computer 的导出文件不包含 Web 设置。
+2. 在宿主手动停止写入者，确认旧进程退出、队列排空且没有自动重启，保留备份，按前文完成 stop、switch、confirm。恢复宿主服务后用 started 确认，再启动客户端。迁移不会自动停启宿主。旧系统的暂停锁在旧进程内生效，独立本机命令不能持有它。
+3. 在工作区外建一个只有所有者可访问的目录，使用 0600 权限保存下面的配置。示例值全部替换为实际值。revision、installation 和 space 取自 started 之后的 status。legacy 填入已核实、停写后保留的旧设置快照（revision 和 config）。仅从未使用旧版的新建环境可填字符串 "fresh"。快照是操作者提供的过渡凭据，连接器不会在线查询旧 Web。
+4. 仅对指定客户端进程设置环境变量 `MARS_PRIVATE_STARTUP` 为该文件的绝对路径。使用已有 Codex SessionStart 钩子或通过 `pi --no-extensions -e /absolute/path/to/MARS/connectors/pi.ts` 加载。Pi 默认使用 python3，可用 MARS_PYTHON 指向安装好依赖的绝对解释器路径。启动目录必须等于 project 的真实绝对路径。
+
+```json
+{
+  "version": 1,
+  "legacy": {"revision": 4, "config": {"version": 1, "teamRecall": false, "personal": {"state": "native"}}},
+  "workspaceRoot": "/path/to/workspaces",
+  "data": "/path/to/mars-data",
+  "project": "/path/to/project",
+  "binding": {
+    "issuer": "https://example.test/oidc",
+    "workspace": "11111111-1111-4111-8111-111111111111",
+    "agent": "22222222-2222-4222-8222-222222222222"
+  },
+  "revision": 4,
+  "installation": "44444444-4444-4444-8444-444444444444",
+  "space": "55555555-5555-4555-8555-555555555555",
+  "budget": 4096,
+  "sessions": {"pi": {}, "codex": {}}
+}
+```
+
+sessions 按客户端、客户端原生会话 ID 映射到经所有者核实的 CoForge 会话 UUID 数组。只有恰好一个不同 UUID 时才增加该会话条目。没有映射的新会话、多会话只读全局记忆。budget 限制记录 JSON 的 UTF-8 字节数。不要用提示词、工作目录或上次选择猜测会话。Pi 每轮、Codex 每次 SessionStart 都重新核对选择。每次停启或重连后更新配置版本再使用。
+
+未设置环境变量时保留原生 context 和采集。只要设置了该变量，自动采集关闭，配置无效、暂停或停写时不注入任何简报。独立的显式工具仍按各自配置工作。回滚完成后移除该变量再启动原生客户端。
+
+复验使用 `python3 tests/private_startup_smoke.py` 和 `python3 tests/private_clients.py`。后者使用 CI 固定的 Pi、Codex、本地模拟模型和一次性目录。若有归档的 CoForge 02a9cea76 和 Computer 0.1.48，可用 `bun tests/legacy_pause.ts /absolute/path/to/packages/daemon /absolute/path/to/computer-0.1.48` 验证旧写入队列、暂停期间导出和暂存、拒写及恢复。

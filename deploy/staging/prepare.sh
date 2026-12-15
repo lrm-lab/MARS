@@ -10,8 +10,11 @@ git merge-base --is-ancestor "$rev" origin/main
 git diff --quiet HEAD -- deploy
 work=$(mktemp -d)
 trap 'test -n "$work" && rm -r -- "$work"' EXIT
+# The temporary root stays private. Copied application code must be readable by UID 10001.
+umask 022
 git archive "$rev" -- deploy ledger web/hosted.css web/hosted.html web/hosted.js web/hosted.welcome.html \
   requirements-coforge.txt requirements-deep6.txt | tar -xf - -C "$work"
+umask 077
 cd "$work"
 export MARS_IMAGE="mars-staging:git-$rev"
 docker build --file deploy/Dockerfile --tag "$MARS_IMAGE" --label "org.opencontainers.image.revision=$rev" .

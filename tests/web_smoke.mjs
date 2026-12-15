@@ -151,7 +151,7 @@ try {
   await page.getByText("保存后采用 · 20 min", { exact: true }).waitFor();
   await page.getByRole("button", { name: "保存判断" }).click();
   await page.getByText("已保存分歧判断").waitFor();
-  const timeline = page.locator(nativeGraph ? "#content .kg-time" : "#content .timeline");
+  const timeline = page.locator(nativeGraph ? "#content .kg-graph > .kg-time" : "#content .timeline");
   const cap = timeline.locator(nativeGraph ? ".kg-focus h3" : ".time-cap");
   const review = nativeGraph ? timeline.locator(".kg-focus") : timeline;
   const expand = name => nativeGraph ? timeline.locator(".kg-focus summary").filter({hasText:name}) : timeline.getByRole("button",{name});

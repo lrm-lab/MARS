@@ -183,7 +183,7 @@ function GraphPage(ctx:LocalProps) {
   const {data,failed,retry} = useRead(JSON.stringify([space,epoch]),()=>Promise.all([
     request<Graph>('graph'),request<Overview>('knowledge'),request<unknown[]>('knowledge/drafts')
   ]),request)
-  return <div className="kg">
+  return <div className="kg kg-graph">
     <Timeline ctx={ctx} inspect={inspect} changed={changed} epoch={epoch} renderGraph={filtered=>{
       if (!filtered && failed) return <p role="alert">{t('图谱加载失败','Graph unavailable')} <button onClick={retry}>{t('重试','Retry')}</button></p>
       if (!filtered && !data) return <p role="status">{t('加载中…','Loading…')}</p>

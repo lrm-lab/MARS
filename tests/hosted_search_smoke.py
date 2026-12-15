@@ -116,6 +116,30 @@ class HostedSearch(TestCase):
         self.assertEqual(self.search(self.a)[0], 403)
         self.assertEqual(self.search(self.b)[1]["items"][0]["excerpt"], "北京项目 B")
 
+    def test_generated_topic_is_internal_and_does_not_block_later_publications(self):
+        ids = []
+        for n in range(3):
+            note = self.catalog.store(self.source).save({"title": "Private", "body": str(n)})["id"]
+            ids.append(self.publish(self.a, note, f"北京项目 长城 审批 {n}"))
+        self.group.tick()
+        with patch.object(self.model, "chat", return_value="INTERNAL TOPIC [1] [2] [3]"):
+            self.group.engine.synthesize_topic({"title": "Summary", "sources": ids})
+        self.publish(self.a, self.note, "北京项目 长城 审批 fourth")
+        embed = self.model.embed
+
+        def reject_internal(texts):
+            if any("INTERNAL TOPIC" in text for text in texts):
+                raise ModelError("Internal topic leaked to embeddings")
+            return embed(texts)
+
+        with patch.object(self.model, "embed", side_effect=reject_internal):
+            self.group.tick()
+        self.assertEqual(self.group.progress()["indexed"], 4)
+        status, result = self.search(self.a)
+        self.assertEqual((status, result["mode"]), (200, "ces"))
+        self.assertEqual(len(result["items"]), 4)
+        self.assertNotIn("INTERNAL TOPIC", json.dumps([self.model.calls, result]))
+
     def test_partial_http_200_falls_back_and_scheduler_continues(self):
         self.publish(self.a, self.note, "北京项目 长城 审批")
         self.publish(self.b, self.note, "北京项目 B")

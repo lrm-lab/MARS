@@ -172,12 +172,14 @@ class Intelligence:
                 pause = 20
             self.stop.wait(pause)
 
-    def index_pending(self):
+    def index_pending(self, *, publications_only=False):
         with self.store.connect() as db:
             pending = list(db.execute("""SELECT e.id, c.vectors FROM entries e
                 LEFT JOIN embedding_cache c ON c.entry=e.id AND c.model=?
-                WHERE c.stamp IS NULL OR c.stamp!=e.updated_at ORDER BY e.updated_at LIMIT 6""",
-                (self.model.index_key,)))
+                WHERE (c.stamp IS NULL OR c.stamp!=e.updated_at)
+                AND (?=0 OR (e.collection='memories' AND e.source='publication'))
+                ORDER BY e.updated_at LIMIT 6""",
+                (self.model.index_key, publications_only)))
         for pending_item in pending:
             if self.stop.is_set():
                 break

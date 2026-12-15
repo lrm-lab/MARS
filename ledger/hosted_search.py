@@ -69,7 +69,7 @@ class GroupSearch:
     def tick(self):
         self.sync()
         try:
-            self.engine.index_pending()
+            self.engine.index_pending(publications_only=True)
         finally:
             # A temporary embedding outage must not suspend knowledge analysis.
             self.engine.knowledge_pending()

@@ -32,6 +32,7 @@ jobs:
         run: |
           python3 -m compileall -q ledger connectors tests
           node --check web/app.js
+          bash deploy/staging/check.sh
           python3 tests/storage_smoke.py
           python3 tests/knowledge_smoke.py
           python3 tests/background_smoke.py

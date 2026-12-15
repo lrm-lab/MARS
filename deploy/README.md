@@ -4,6 +4,8 @@ This container serves the MARS portal, its collaboration spaces and the CoForge 
 It does not publish the local Ledger interface, administrative operations, raw Space API,
 personal Agent transfers or MCP. The local command keeps its loopback listener.
 
+For the existing staging gateway and volume, use the [independent staging procedure](staging/README.md).
+
 ## Prepare the application
 
 Build from the repository root with `docker build -f deploy/Dockerfile -t mars-hosted:local .`.

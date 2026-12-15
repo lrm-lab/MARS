@@ -12,6 +12,7 @@ await nativeTest(async ({view,origin,api})=>{
       await page.goto(origin+'/app/local.html?space=default#/memories/'+id)
       const detail=page.locator('.lm-detail')
       await detail.getByText(text,{exact:true}).waitFor()
+      await detail.getByRole("button",{name:label("置顶","Pin"),exact:true}).waitFor()
       assert.equal(await page.locator('html').getAttribute('lang'),label('zh-CN','en'))
       await page.getByRole('link',{name:label('知识图谱','Knowledge graph'),exact:true}).waitFor()
       await detail.getByRole('button',{name:label('编辑','Edit'),exact:true}).click()
@@ -23,6 +24,13 @@ await nativeTest(async ({view,origin,api})=>{
       }
       await dialog.getByRole('button',{name:label('取消','Cancel'),exact:true}).click()
       await check()
+      if(theme==='dark') {
+        await page.goto(origin+'/app/local.html?space=default#/memories')
+        const input=page.locator('.lm-list input')
+        assert.equal(await input.evaluate(el=>getComputedStyle(el,'::placeholder').color),'rgb(177, 194, 210)')
+        await page.goto(origin+'/app/local.html?space=default#/memories/'+id)
+        await detail.getByText(text,{exact:true}).waitFor()
+      }
       await page.locator('#classic').click()
       await page.locator('#detail').getByText(text,{exact:true}).waitFor()
       assert.equal(await page.locator('html').getAttribute('lang'),'zh-CN')

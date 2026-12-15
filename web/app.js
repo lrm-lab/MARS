@@ -1059,7 +1059,7 @@ function recordActions(item) {
     button(t("编辑", "Edit"), () => entryEditor(item)),
     button(t("关联", "Link"), () => linkEditor(item)));
   if (item.collection === "memories") {
-    actions.append(button(item.pinned ? t("取消置顶", "Unpin") : t("置顶", "Pinned"), async () => {
+    actions.append(button(item.pinned ? t("取消置顶", "Unpin") : t("置顶", "Pin"), async () => {
       await api("entries/" + encodeURIComponent(id), { method: "PATCH", data: { pinned: !item.pinned, ...expected(item) } });
       await render(true);
     }));

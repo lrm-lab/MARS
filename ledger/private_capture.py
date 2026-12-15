@@ -28,7 +28,7 @@ BACKUPS = """CREATE TABLE IF NOT EXISTS private_backups(
 # Only select short, self-contained user statements. Never use an assistant's
 # speculation or an entire turn as a fallback when extraction is uncertain.
 SIGNALS = (
-    ("correction", "experience", r"纠正|更正|说过了|说错|弄错|不对(?:[：:]|$)|改成|改为|改在|不要把|我说过好几次|别再|不要再|别放|不得|禁止|不允许|\b(?:correction|instead of|stop doing)\b"),
+    ("correction", "experience", r"纠正|更正|说过了|说错|弄错|不对(?:[：:]|$)|改成|改为|改用|改在|不要把|我说过好几次|别再|不要再|别放|不得|禁止|不允许|\b(?:correction|instead of|stop doing)\b"),
     ("decision", "decision", r"决定|敲定|拍板|最终确定|确认采用|定了(?:[：:]|$)|定于|定在|已确认|正式发布|上线成功|里程碑|\b(?:decision|decided|agreed|milestone)\b"),
     ("preference", "preference", r"以后|今后|默认|偏好|每次都|始终|\b(?:always|prefer|from now on|by default)\b"),
     ("important", "fact", r"重要|关键|牢记|记住|务必|\b(?:important|critical|remember)\b"),
@@ -61,9 +61,8 @@ def skip(text):
             or re.search(r"(?:不要|别|不用)(?:把.{0,20})?(?:记住|保存|记录|记下来|存进)|do not (save|remember|record)", text, re.I))
 
 
-# Keep offsets into the user's text. Never reconstruct a claim by stitching
-# together fragments across a discarded clause.
-BOUNDARY = re.compile(r"[，,]|[—–]+|\s+-\s+")
+# Extract complete clauses and preserve the original message as the source.
+BOUNDARY = re.compile(r"[，,]|[—–]+|\s+[-/]\s+")
 ASIDE = re.compile(
     r"(?:临时|一次性|仅本次|只限这次|这次先|仅今天|只限今天)|"
     r"(?:快递|包裹)?(?:取件|提货|取餐|订单|快递|外卖|验证|排队|快递单)(?:号|码)|"
@@ -79,40 +78,60 @@ TRANSIENT = re.compile(
 QUALIFIER = re.compile(
     r"^(?:但|不过|然而|除非|除了|仅当|仅限|如果|若|只要|只有|否则|前提|而|仅对|"
     r"(?:but|except|unless|if|only|provided|otherwise|however)\b)", re.I)
-# An imperative verb alone is not evidence that two clauses are related.
-# Match the main instruction, never a new subject introduced by an exception.
-TOPIC = re.compile(r"周报|日报|月报|报告|汇报|邮件|简报|发票|账单|合同|图表|图纸|会议|稿件|"
-                   r"\b(?:reports?|emails?|charts?|invoices?|meetings?)\b", re.I)
-DIMENSIONS = tuple(re.compile(pattern, re.I) for pattern in (
-    r"中文|英文|英语|德语|法语|日语|韩语|汉语|西班牙语|繁体|简体|"
-    r"\b(?:English|Chinese|French|Spanish|Japanese|German|Korean)\b",
-    r"公制|英制|公里|英里|\b(?:metric|imperial|met(?:er|re)s?|miles?|feet|km)\b",
-    r"\b(?:pdf|docx?|xlsx?|csv|tsv|markdown|png|jpg|jpeg|svg|webp)\b",
-))
-DIRECTIVE = re.compile(
-    r"仍然?|依然|继续|需|必须|应当|改为|改用|要保留|要删除|不写|去掉|不用|要求|"
-    r"使用|采用|保留|输出|写成|附上|用.{1,12}(?:语|文|版|格式)$|\b(?:still|must|use|keep|remain|only|instead)\b", re.I)
-EXCEPTION = re.compile(r"^(?:除.{1,20}外|.{1,20}(?:除外|例外)|except (?:for )?[\w -]{2,40})$", re.I)
+# Only accept complete predicates for an exception. Matching the same
+# language or a noun somewhere in both clauses is not sufficient.
+LANG = r"(?:中文|英文|法文|日文|英语|德语|法语|日语|韩语|汉语|西班牙语|繁体|简体)"
+LANG_EN = r"(?:English|Chinese|French|German|Spanish|Japanese|Korean)"
+DOC = r"(?:周报|日报|月报|会议纪要|纪要|报告|邮件|简报|通知|公文|文档)"
+AUDIENCE = r"(?:(?:海外|国内|国际|内部|外部|境外|对外|对内|外国)(?:客户|团队|用户|读者|同事|分部|版本)?|客户|[\u4e00-\u9fff]{2,5}(?:分部|分公司))"
+LANG_CHANGE = re.compile(
+    rf"(?:但是?|不过|除非|如果|仅对|而)?(?:给|对)?(?P<audience>{AUDIENCE})?(?:的)?(?P<doc>{DOC})?"
+    rf"(?:仍然?|继续|依然|还|则|统一)?(?:使用|用|改用|改为|要求|保留|写成){LANG}(?:版)?")
+LANG_CHANGE_EN = re.compile(
+    rf"(?:(?:but|except|unless) )?(?:keep|use|write in) {LANG_EN} for "
+    r"(?:[A-Z][a-z]{1,18}|(?:overseas|internal|external|international) (?:clients|teams|customers))"
+    rf"|except for [A-Z][a-z]{{1,18}} where we use {LANG_EN}")
+UNIT = re.compile(r"公制|英制|\b(?:metric|imperial|met(?:er|re)s?|miles?|feet|km)\b", re.I)
+DIRECTIVE = re.compile(r"仍然?|依然|继续|需|必须|应当|改为|改用|要保留|要删除|不写|去掉|不用|要求|"
+                       r"使用|采用|保留|输出|写成|附上|用.{1,12}(?:语|文|版|格式)$|\b(?:still|must|use|keep|remain|only|instead)\b", re.I)
 RETRACTED = re.compile(
     r"撤回|收回刚才|作废|当我没说|取消(?:刚才|之前|前面|上次|这[个条])的?(?:决定|要求|偏好)|"
     r"\b(?:forget (?:that|this)|scratch that|disregard (?:that|this)|take that back)\b", re.I)
 
 
 def related(head, clause):
-    if EXCEPTION.fullmatch(clause):
+    if re.fullmatch(rf"(?:除{AUDIENCE}外|{AUDIENCE}(?:除外|例外))", clause):
         return True
-    if not DIRECTIVE.search(clause) and not QUALIFIER.match(clause):
-        return False
-    if any(dim.search(head) and dim.search(clause) for dim in DIMENSIONS):
+    match = LANG_CHANGE.fullmatch(clause)
+    if match and re.search(LANG, head):
+        document = match["doc"]
+        return (not document or document in head) and bool(match["audience"] or document)
+    if re.search(LANG_EN, head, re.I) and LANG_CHANGE_EN.fullmatch(clause):
         return True
-    if set(TOPIC.findall(head.lower())).intersection(TOPIC.findall(clause.lower())):
-        return True
-    # Explicitly announced corrections/decisions and complementary redaction
-    # instructions can span two clauses even without a repeated noun.
+    if UNIT.search(head):
+        return bool(re.fullmatch(r"除非客户要求(?:公制|英制)|(?:but )?(?:keep|use) (?:miles|feet|km) for "
+                                 r"(?:[A-Z]{2} )?(?:routes|maps|charts)|except for existing "
+                                 r"(?:charts|maps|routes) in (?:feet|miles|km)", clause))
+    # Explicitly announced corrections and complementary redaction rules.
     if re.fullmatch(r"(?:纠正一下|不对|定了|周[一二三四五六日天]定了)", head):
-        return bool(DIRECTIVE.search(clause))
+        return bool(re.fullmatch(rf"(?:客户|内部|外发|对外)?(?:{DOC}|材料)(?:去掉|不写|保留|加上).{{1,20}}", clause))
     return bool(re.search(r"别放|不写|去掉|不要把", head)
-                and re.match(r"(?:但)?(?:内部|对内|原始|原版).{1,24}保留$", clause))
+                and re.fullmatch(r"(?:但)?(?:内部|对内|原始|原版)(?:成本表|报价单|表格|文件)(?:要|需)?保留", clause))
+
+
+# A scoped requirement restating its own subject is independently useful.
+SCOPED_RULE = re.compile(
+    rf"(?:内部|外部|对外|客户|海外|国内)(?:合规|审计|财务)?{DOC}(?:需|应|必须|要)(?:附上?|包含|保留|注明).{{1,24}}")
+# Recognize incidental events on their own, without matching the topic of
+# any other clause. Unknown qualifications still cause abstention.
+EVENT = re.compile(
+    r"(?:我|今天|昨天|刚才|刚刚|我的|今天的)?(?:快递|包裹|外卖|订单|快件)(?:已|刚|已经)?(?:到|放|寄|送|取|收|在|来)|"
+    r"(?:my |the )?(?:parcel|package|delivery|order|courier) (?:has |was |is )?(?:arrived|delivered|left|at)\b", re.I)
+SEPARATE = re.compile(
+    r".{1,16}的.{1,18}(?:需要|需附|必须|要用|需用|要买)|"
+    r".{1,16}(?:快递|包裹|外卖|取件|收货)|"
+    r".*\b(?:courier|delivery|parcel|package|homework|groceries|taxi|lunch|dinner)\b", re.I)
+PAREN = re.compile(r"\s*(?:\(([^()]+)\)|（([^（）]+)）)\s*$")
 
 
 AMBIGUOUS = re.compile(
@@ -129,83 +148,100 @@ COMPLETE = re.compile(
 EVENT_START = re.compile(
     r"(?:今天|昨天|今晚|刚才|刚刚|早上|中午|晚上|我|午饭|晚饭|早饭|i |today |yesterday )", re.I)
 SCOPE_CHANGE = re.compile(r"但|除非|如果|不过|例外|仅限|仍用|否则|除外|除.+外|\b(?:but|if|unless|except)\b", re.I)
-LABEL = re.compile(r"^(?:请记住|重要|决定|纠正|important|decision|correction)[：:]\s*", re.I)
+LABEL = re.compile(r"^(?:请记住|重要|决定|纠正|更正|important|decision|correction)[：:]\s*", re.I)
 
 
 def candidates(sentence, emphasized=False):
-    """Return only supported spans. Abstain on unresolved scope or mixed text."""
+    """Extract supported clauses. Keep exceptions with the rule they qualify."""
     if not eligible(sentence, allow_asides=True):
         return []
+    # Parentheses may themselves contain a condition. Strip only a recognized
+    # event with no instruction inside; leave other parentheses to abstain.
+    note = PAREN.search(sentence)
+    if note:
+        detail = note[1] or note[2]
+        if (EVENT.match(detail) or ASIDE.match(detail)) and not has_instruction(detail):
+            sentence = sentence[:note.start()]
     groups = []
-    start = 0
-    for end in [*BOUNDARY.finditer(sentence), None]:
-        stop = end.start() if end else len(sentence)
-        raw = sentence[start:stop]
+    for raw in BOUNDARY.split(sentence):
         text = raw.strip()
-        left = start + len(raw) - len(raw.lstrip())
-        start = end.end() if end else stop
         if not text:
+            continue
+        if EVENT.match(text) and not has_instruction(text):
             continue
         aside = ASIDE.search(text)
         if aside:
-            # Also handle dictated input without a comma. Do not cut a
-            # conditional/exception, negation or another rule off its premise.
             prefix, tail = text[:aside.start()].rstrip(), text[aside.start():]
-            if (SCOPE_CHANGE.search(tail) or DIRECTIVE.search(tail)
-                    or any(rule.search(tail) for _, _, rule in RULES)):
+            if has_instruction(tail):
                 return []
             if not prefix or prefix in ("我", "还有", "顺便", "另外"):
                 continue
             if not COMPLETE.search(prefix) or not EVENT_START.match(tail):
                 return []
             text = prefix
-        if not eligible(text) or AMBIGUOUS.search(text) or EMPHASIS.fullmatch(text):
-            return []
-        right = left + len(text)
         signal = next(((s, k) for s, k, rule in RULES if rule.search(text)), None)
-        if TRANSIENT.search(text) and (not signal or signal[0] != "decision"):
-            return []
-        if QUALIFIER.match(text) or (not signal and groups):
-            if (not groups or not related(head, text)
-                    or not re.fullmatch(r"\s*[，,]\s*", sentence[groups[-1][1]:left])):
+        if SEPARATE.match(text):
+            if signal:
                 return []
-            left, _, parent = groups[-1]
-            groups[-1] = (left, right, parent)
+            if not QUALIFIER.match(text):
+                continue
+        if (not eligible(text) or AMBIGUOUS.search(text) or EMPHASIS.fullmatch(text)
+                or (TRANSIENT.search(text) and (not signal or signal[0] != "decision"))):
+            return []
+        if SCOPED_RULE.fullmatch(text):
+            signal = ("important", "fact")
+        if QUALIFIER.match(text) or (not signal and groups):
+            if groups and related(groups[-1][1][0], text):
+                groups[-1][1].append(text)
+            elif not signal and SEPARATE.match(text):
+                continue
+            else:
+                return []
         elif signal or emphasized:
-            head = text
-            groups.append((left, right, signal or ("important", "fact")))
+            groups.append((signal or ("important", "fact"), [text]))
         else:
             return []
     if emphasized and len(groups) > 1:
         return []
     items = []
-    for left, right, (signal, kind) in groups:
-        body = LABEL.sub("", sentence[left:right])
-        if len(body) < 3 or ASIDE.search(body):
+    for (signal, kind), clauses in groups:
+        sep = "，" if re.search(r"[\u4e00-\u9fff]", clauses[0]) else ", "
+        body = LABEL.sub("", sep.join(clauses))
+        if len(body) < 3 or len(body) > 240 or ASIDE.search(body):
             return []
         items.append((signal, kind, body))
     return items
 
 
+def has_instruction(text):
+    return (SCOPE_CHANGE.search(text) or DIRECTIVE.search(text)
+            or any(rule.search(text) for _, _, rule in RULES))
+
+
 def highlights(text, *, followup=False):
-    if skip(text) or RETRACTED.search(text):
+    if skip(text):
         return []
     parts = statements(text)
     if followup and len(parts) != 1:
         return []
     selected = []
     for i, part in enumerate(parts):
+        if RETRACTED.search(part):
+            # Do not apply a withdrawal to a later independent statement.
+            if i and re.fullmatch(r"刚才那句作废|当我没说|scratch that", part, re.I):
+                selected = [item for index, item in selected if index != i - 1]
+            continue
         if FRICTION.fullmatch(part):
             if not followup:
-                selected.append(("unresolved", "experience", "反馈待澄清，未确认具体原因"))
+                selected.append((i, ("unresolved", "experience", "反馈待澄清，未确认具体原因")))
             continue
         if EMPHASIS.fullmatch(part):
             continue
         emphasized = (followup or (i == 1 and EMPHASIS.fullmatch(parts[0]))
                       or (i + 1 < len(parts) and EMPHASIS.fullmatch(parts[i + 1])))
-        selected.extend(candidates(part, emphasized))
+        selected.extend((i, item) for item in candidates(part, emphasized))
     priority = {"correction": 0, "important": 1, "decision": 2, "preference": 3, "unresolved": 4}
-    return sorted(dict.fromkeys(selected), key=lambda row: priority[row[0]])[:6]
+    return sorted(dict.fromkeys(item for _, item in selected), key=lambda row: priority[row[0]])[:6]
 
 
 def digest(value):
@@ -226,6 +262,45 @@ def read_transcript(cfg, client, session, file, reply=""):
     if data["native_id"] != session or data["project"] != cfg["project"]:
         raise PermissionError("Session changed")
     return file.relative_to(root).as_posix(), data["messages"]
+
+
+# An exact, single-subject replacement can supersede the previous auto
+# highlight. Never infer a target from a keyword, a prior session or a
+# different revision. Keep every historical revision in the owner store.
+LANGUAGE_RULE = re.compile(
+    rf"(?:(?:更正|纠正)[：:]\s*)?(?:以后|今后|默认)?(?P<subject>{DOC})(?:默认)?"
+    rf"(?:改为|改用|使用|用|写成){LANG}")
+WITHDRAW = re.compile(rf"(?:请)?撤回上一条(?P<subject>{DOC})语言偏好")
+
+
+def retire_previous(db, records, client, session, scope, previous, current, items):
+    """Archive only an unmodified auto record from the verified preceding turn."""
+    raw = current["text"].strip(" 。！!")
+    withdrawal = WITHDRAW.fullmatch(raw)
+    replacement = LANGUAGE_RULE.fullmatch(raw)
+    if not withdrawal and not (replacement and len(items) == 1
+                               and re.search(r"更正|纠正|改为|改用", raw)):
+        return False
+    prior = LANGUAGE_RULE.fullmatch(previous["text"].strip(" 。！!"))
+    if not prior or prior["subject"] != (withdrawal or replacement)["subject"]:
+        return False
+    rows = db.execute("""SELECT r.document FROM private_origins o
+        JOIN private_heads h ON (o.key,o.revision)=(h.key,h.revision)
+        JOIN private_revisions r ON (h.key,h.revision)=(r.key,r.revision)
+        WHERE o.client=? AND o.session=? AND o.scope IS ? AND o.message=?
+          AND o.digest=? AND r.conversation IS ? AND r.state='active'""",
+        (client, session, scope, previous["id"], digest(previous), scope)).fetchall()
+    if len(rows) != 1:
+        return False
+    prior_entry, _ = decode_document(rows[0]["document"])
+    body = LANGUAGE_RULE.fullmatch(prior_entry["content"])
+    if not body or body["subject"] != prior["subject"]:
+        return False
+    document = make_document(record_fields(prior_entry), scope, "archived")
+    entry, stamp = decode_document(document)
+    records.insert(db, document, entry, stamp)
+    records.set_head(db, entry)
+    return True
 
 
 def capture_turn(db, cfg, records, client, session, scope, relative, messages):
@@ -250,9 +325,11 @@ def capture_turn(db, cfg, records, client, session, scope, relative, messages):
         user = previous
         items = highlights(user["text"], followup=True)
     backup = permitted(cfg, "backupSessions", client, session)
-    if not items and not backup:
-        return False
     db.execute(ORIGINS)
+    retired = (cursor and previous and user is not previous and cursor["last_user"] == digest(previous)
+               and retire_previous(db, records, client, session, scope, previous, user, items))
+    if not items and not backup and not retired:
+        return False
     if backup:
         # One snapshot of the selected branch. Never expose it via normal search.
         db.execute(BACKUPS)

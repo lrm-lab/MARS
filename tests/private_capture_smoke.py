@@ -254,10 +254,10 @@ class Retention(OwnerFixture):
         for text in [
             "今天午饭吃橙子", "取件号 BOX382", "临时决定：先发草稿", "以后就按这个来",
             "以后周报用中文，但海外客户还没定", "以后周报用中文，那个看情况",
-            "以后周报用中文，不过这次先用法语", "以后周报用中文，今天午饭吃橙子，但海外客户仍用英文",
+            "以后周报用中文，不过这次先用法语",
             "以后周报用中文，附件里的那个", "以后周报用中文（另一个方案待确认）",
             "以后周报用中文 SNACK735", "以后周报用中文，天气挺好",
-            "以后周报用中文，今天我还需要去拿外卖", "以后周报用中文 今天要接孩子",
+            "以后周报用中文 今天要接孩子",
             "以后周报用中文我刚下班", "以后周报用中文，今天需要带伞",
             "重要：取件号 123456", "以后不要保留取件号", "以后周报用中文，别记录",
             "Always use English, unless maybe the other one", "如果还没决定，以后周报用中文",
@@ -305,21 +305,75 @@ class Retention(OwnerFixture):
         self.assertFalse(self.tool("search", query="NEW735")["items"])
 
     def test_continuations_need_shared_scope(self):
-        for text in [
-            "以后周报用中文，孩子的手工作业需要胶水",
-            "以后周报用中文，但海外客户仍用英文，孩子的手工作业需要胶水",
-            "Always use English, use gate 3 for the courier",
-            "Always use English, but keep French for Paris, use gate 3 for the courier",
-            "以后周报用中文，但孩子仍需要胶水", "以后照前面那个做",
-            "以后周报改为英文，撤回这个决定", "取消刚才的决定", "决定周三上线。刚才那句作废。",
+        rule = "以后周报用中文"
+        exception = rule + "，但海外客户仍用英文"
+        english = "Always use English"
+        def bodies(text):
+            return [r[2] for r in capture.highlights(text)]
+        for main, noise in [
+            (rule, "孩子的手工作业需要胶水"),
+            (rule, "今天我还需要去拿外卖"),
+            (exception, "孩子的手工作业需要胶水"),
+            (rule, "孩子的手工作业需要中文贴纸"),
+            (rule, "但孩子的手工作业需要英文贴纸"),
+            (rule, "但孩子的作业仍需要胶水"),
+            ("以后报告用中文", "搬家公司的验收报告需要附房东的手机号"),
+            (english, "use gate 3 for the courier"),
+            (english + ", but keep French for Paris", "use gate 3 for the courier"),
+            ("Always use English for reports", "use French labels for the courier parcel"),
         ]:
-            self.assertEqual(capture.highlights(text), [], text)
-        for text in [
-            "以后周报用中文，内部合规周报需附决策列表",
-            "Always use meters, except for existing charts in feet",
-            "以后周报用中文，但海外客户仍用英文",
+            self.assertEqual(bodies(main + ", " + noise), [main])
+        for text in ["以后照前面那个做", "以后周报改为英文，撤回这个决定",
+                     "取消刚才的决定", "决定周三上线。刚才那句作废。"]:
+            self.assertEqual(bodies(text), [])
+        self.assertEqual(bodies("决定撤回上次要求。以后周报改用英文。"), ["以后周报改用英文"])
+        for mixed in ["以后周报用中文 孩子的作业需要英文翻译", "Always use English / use French for the courier",
+                      "以后周报用中文 家里的小票需要中文翻译"]:
+            self.assertNotRegex(str(bodies(mixed)), "courier|作业|小票")
+        self.assertEqual(bodies(rule + "，今天午饭吃橙子，但海外客户仍用英文"), [exception])
+        self.assertCountEqual(bodies(rule + "，内部合规周报需附决策列表"),
+                              [rule, "内部合规周报需附决策列表"])
+        for text in ["Always use meters, except for existing charts in feet", exception]:
+            self.assertEqual(bodies(text), [text])
+
+    def test_delivery_notes_and_scoped_language(self):
+        for rule, exception, aside, sep in [
+            ("今后会议纪要默认用中文", "但伦敦分部仍用英文", "今天快递放前台", "，"),
+            ("By default write meeting minutes in Chinese", "except for London where we use English",
+             "my parcel arrived today", ", "),
         ]:
-            self.assertEqual([r[2] for r in capture.highlights(text)], [text])
+            for joiner in (sep, " — ", " / ", " ("):
+                text = rule + joiner + aside + (")" if joiner == " (" else "")
+                self.assertEqual([r[2] for r in capture.highlights(text)], [rule])
+            mixed = sep.join([rule, aside, exception])
+            self.assertEqual([r[2] for r in capture.highlights(mixed)], [rule + sep + exception])
+
+    def test_explicit_withdrawal_and_replacement_are_reversible(self):
+        old = "以后周报用中文"
+        self.put(self.a, old)
+        hit = self.hit()
+        self.assertTrue(self.put(self.a, old, "撤回上一条周报语言偏好"))
+        self.assertFalse(self.tool("search", query="周报")["items"])
+        self.assertNotIn(old, self.tool("working_memory")["text"])
+        with self.assertRaises(KeyError):
+            self.tool("read", id=hit["id"])
+        self.assertEqual(len(self.memory("list", archived=True)["entries"]), 1)
+        self.assertEqual(self.memory("get", key=hit["key"], revision=hit["revision"])["entries"][0]["content"], old)
+        self.put(self.b, old)
+        self.put(self.b, old, "更正：以后周报改为法文")
+        self.assertEqual([self.tool("read", id=r["id"])["body"] for r in self.tool("search", query="周报")["items"]],
+                         ["以后周报改为法文"])
+        self.assertNotIn(old, startup(self.profile, "codex", str(uuid4()), str(self.root)))
+        self.assertEqual(len(self.memory("list", archived=True)["entries"]), 2)
+
+    def test_ambiguous_updates_do_not_retire_other_subjects(self):
+        old = "以后周报用中文"
+        self.put(self.a, old)
+        self.put(self.a, old, "撤回上一条日报语言偏好")
+        self.put(self.b, old, "撤回上一条周报语言偏好")
+        self.put(self.a, old, "撤回上一条日报语言偏好", "那个不要了")
+        self.assertEqual(self.tool("read", id=self.hit()["id"])["body"], old)
+        self.assertFalse(self.memory("list", archived=True)["entries"])
 
     def test_signals(self):
         for value in ["重要吗？", "以后要重启吗？", "临时决定只限这次", "随便聊聊",

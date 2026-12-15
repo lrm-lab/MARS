@@ -1,7 +1,7 @@
-"""Bounded joint evidence selection for the single-user ledger.
+"""Bounded joint evidence selection within a single ledger.
 
 Ranker output is local positions only. Follow-up queries stay in the same
-space, collection and source. No scoped/team endpoint calls this module.
+space, collection and source. Hosted retrieval uses only an isolated publication index.
 """
 import json
 import re

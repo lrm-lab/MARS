@@ -14,6 +14,7 @@ from time import monotonic, time
 from urllib.parse import parse_qs, urlsplit
 import uuid
 
+from . import hosted_search
 from .browser_spaces import BrowserSpaces, PERSONAL_SPACES, SCHEMA as BROWSER_SPACE_SCHEMA
 from .coforge_app import APP_PREFIX, MANIFEST_PATH, manifest
 from .coforge_identity import (
@@ -107,6 +108,7 @@ class SpaceCatalog:
     def __init__(self, directory, *, coforge=None):
         self.root = Path(directory) / "scoped"
         self.coforge = coforge
+        self.group_search = {}
         self.preview_key = secrets.token_bytes(32)
         self.root.mkdir(parents=True, exist_ok=True, mode=0o700)
         self.path = self.root / "catalog.sqlite3"
@@ -516,7 +518,10 @@ class ScopedHandler(JsonHandler):
         if app_only and kind == "shared":
             # Only published conclusions, never the private record or its identifiers.
             kind = "publication"
-        result = self.read_snapshot(store, space, kind, entry, raw_query)
+        if kind == "publication" and not entry:
+            result = self.search_publications(store, space, raw_query)
+        else:
+            result = self.read_snapshot(store, space, kind, entry, raw_query)
         if kind == "publication":
             # Recheck the portal grant after all reads, including search pagination.
             self.server.catalog.authorize(self.headers.get("Authorization", ""), space, {"read"}, app_only=True)
@@ -528,6 +533,41 @@ class ScopedHandler(JsonHandler):
             if result != self.read_snapshot(store, space, kind, entry, raw_query):
                 raise RequestError(409, "Team memory changed during read")
         return result
+
+    def search_publications(self, store, space, raw_query, *, reader=None):
+        query = parse_qs(raw_query, max_num_fields=3)
+        if query.keys() - {"q", "limit", "offset"} or any(len(v) != 1 for v in query.values()):
+            raise ValueError("Unknown or repeated search parameter")
+        text = string(query.get("q", [""])[0], "search", 400)
+        limit = max(1, min(10, int(query.get("limit", [10])[0])))
+        offset = max(0, int(query.get("offset", [0])[0]))
+        group = self.server.catalog.group_search.get(space)
+        info = {}
+        if text and group:
+            try:
+                if reader is None:
+                    reader = ("agent", *self.server.catalog.coforge.verify(self.headers.get("Authorization", "")))
+                rows, info = group.page(text, limit, offset, reader)
+            except InvalidAgentToken:
+                raise RequestError(401, "Invalid CoForge Agent credential") from None
+            except hosted_search.Changed:
+                raise RequestError(409, "Published evidence changed. Search again.") from None
+            if rows is not None:
+                with store.connect() as db:
+                    db.execute("BEGIN")
+                    items = []
+                    for row in rows:
+                        item = store.get(row["id"], connection=db)
+                        if any(row[key] != item[key] for key in ("title", "body", "updated_at")):
+                            raise RequestError(409, "Published evidence changed. Search again.")
+                        item["excerpt"] = item.pop("body")[:350]
+                        view = self.entry_view(db, item, space, "publication", time(), False)
+                        if view["provenance"]["revision"] != row["revision"]:
+                            raise RequestError(409, "Published evidence changed. Search again.")
+                        items.append(view)
+                return {"items": items, **info}
+        page = self.read_snapshot(store, space, "publication", None, raw_query)
+        return {**page, "mode": "keyword", **info} if text and group else page
 
     def read_snapshot(self, store, space, kind, entry, raw_query):
         now = time()
@@ -610,11 +650,20 @@ class ScopedHandler(JsonHandler):
         if resource == "entries" and self.command == "GET":
             with closing(catalog.connect()) as db:
                 kind = viewer.require_space(db, space)["kind"]
-            data = self.read_entries(catalog.store(space), space, kind, child, raw_query)
+            if kind == "shared" and not child and raw_query.startswith("published=1&"):
+                data = self.search_publications(catalog.store(space), space, raw_query.split("&", 1)[1],
+                                                reader=("user", *viewer.owner))
+                with closing(catalog.connect()) as db:
+                    viewer.require_space(db, space)
+            else:
+                data = self.read_entries(catalog.store(space), space, kind, child, raw_query)
         elif raw_query:
             raise RequestError(404, "Endpoint not found")
         elif space is None and self.command == "GET":
             data = {"items": viewer.list()}
+            for item in data["items"]:
+                if item["space"] in catalog.group_search:
+                    item["published_search"] = True
         elif space is None and self.command == "POST":
             data = viewer.create(self.read_memory())
         elif resource == "entries" and child is None and self.command == "POST":

@@ -37,7 +37,8 @@ jobs:
           python3 tests/background_smoke.py
       - name: Test Spaces, CoForge identity, transfers and MCP
         run: |
-          python3 -m pip install -r requirements-coforge.txt
+          python3 -m pip install -r requirements-coforge.txt -r requirements-deep6.txt
+          python3 -c "from ledger.six import tokenizer; tokenizer()"
           for test in tests/*_smoke.py; do
             case "$test" in
               tests/storage_smoke.py|tests/knowledge_smoke.py|tests/background_smoke.py) continue ;;

@@ -1,4 +1,5 @@
 import hashlib
+from http.client import HTTPException
 import json
 import logging
 import math
@@ -24,6 +25,10 @@ class ModelError(ValueError):
     pass
 
 
+class DimensionMismatch(ModelError):
+    pass
+
+
 RECALL_REQUEST = re.compile(
     r"(?i)不含新事实|只读.{0,20}回查|(?:只|仅).{0,20}(?:依据|根据|使用).{0,20}(?:项目简报|启动简报|共享记忆|已有记忆)"
     r"|(?:查询|检索|回顾|复述|找出).{0,30}(?:共享记忆|项目简报|启动简报)"
@@ -37,16 +42,18 @@ RECALL_RESPONSE = re.compile(
 
 
 class ModelClient:
-    def __init__(self):
-        self.url = os.environ.get("LEDGER_AI_URL", "").rstrip("/")
-        self.key = os.environ.get("LEDGER_AI_KEY", "")
-        self.chat_model = os.environ.get("LEDGER_CHAT_MODEL", "")
-        self.embed_model = os.environ.get("LEDGER_EMBED_MODEL", "")
-        self.embed_url = os.environ.get("LEDGER_EMBED_URL", self.url).rstrip("/")
-        self.embed_key = os.environ.get("LEDGER_EMBED_KEY", self.key)
+    def __init__(self, settings=None):
+        self.hosted = settings is not None
+        env = os.environ if settings is None else settings
+        self.url = env.get("LEDGER_AI_URL", "").rstrip("/")
+        self.key = env.get("LEDGER_AI_KEY", "")
+        self.chat_model = env.get("LEDGER_CHAT_MODEL", "")
+        self.embed_model = env.get("LEDGER_EMBED_MODEL", "")
+        self.embed_url = env.get("LEDGER_EMBED_URL", self.url).rstrip("/")
+        self.embed_key = env.get("LEDGER_EMBED_KEY", self.key)
         default_prefix = ("Instruct: Given a question, retrieve relevant passages that answer it.\nQuery: "
                           if "qwen3-embedding" in self.embed_model.lower() else "")
-        self.query_prefix = os.environ.get("LEDGER_EMBED_QUERY_PREFIX", default_prefix)
+        self.query_prefix = env.get("LEDGER_EMBED_QUERY_PREFIX", default_prefix)
         self.index_key = hashlib.sha256(("passages-v2\0" + self.embed_url + "\0" + self.embed_model).encode()).hexdigest()
 
     def configured(self):
@@ -63,9 +70,12 @@ class ModelClient:
         try:
             direct = endpoint.hostname in ("127.0.0.1", "localhost", "::1")
             open_request = urllib.request.build_opener(urllib.request.ProxyHandler({})).open if direct else urllib.request.urlopen
+            if self.hosted:
+                from .coforge_login import NoRedirect
+                open_request = urllib.request.build_opener(NoRedirect()).open
             with open_request(req, timeout=timeout) as response:
                 return json.load(response)
-        except (OSError, ValueError) as error:
+        except (HTTPException, OSError, ValueError, RecursionError) as error:
             raise ModelError("Configured model service did not respond successfully") from error
 
     def embed(self, texts):
@@ -82,7 +92,7 @@ class ModelClient:
                     raise ValueError
                 vectors.append([v / magnitude for v in vector])
             return vectors
-        except (ValueError, KeyError, TypeError) as error:
+        except (ValueError, KeyError, TypeError, OverflowError) as error:
             raise ModelError("Configured embedding model returned an invalid vector") from error
 
     def chat(self, instructions, data):
@@ -117,7 +127,7 @@ def hash_passage(digest, passage):
 
 
 class Intelligence:
-    def __init__(self, store, model=None, *, auto_distill=None):
+    def __init__(self, store, model=None, *, auto_distill=None, start_workers=True):
         self.store = store
         self.knowledge = Knowledge(store)
         self.model = model or ModelClient()
@@ -136,6 +146,11 @@ class Intelligence:
                     entry TEXT NOT NULL REFERENCES entries(id) ON DELETE CASCADE,
                     model TEXT NOT NULL, stamp TEXT NOT NULL, vectors TEXT NOT NULL,
                     PRIMARY KEY(entry, model))""")
+        if not start_workers:
+            # Hosted groups share one scheduler. It advances each job explicitly.
+            self.auto_knowledge = self.model.configured()["chat"]
+            return
+        if self.model.configured()["semantic"]:
             self.indexer = threading.Thread(target=self.index_loop, daemon=True)
             self.indexer.start()
         if self.auto_distill:
@@ -161,12 +176,14 @@ class Intelligence:
                 pause = 20
             self.stop.wait(pause)
 
-    def index_pending(self):
+    def index_pending(self, *, publications_only=False):
         with self.store.connect() as db:
             pending = list(db.execute("""SELECT e.id, c.vectors FROM entries e
                 LEFT JOIN embedding_cache c ON c.entry=e.id AND c.model=?
-                WHERE c.stamp IS NULL OR c.stamp!=e.updated_at ORDER BY e.updated_at LIMIT 6""",
-                (self.model.index_key,)))
+                WHERE (c.stamp IS NULL OR c.stamp!=e.updated_at)
+                AND (?=0 OR (e.collection='memories' AND e.source='publication'))
+                ORDER BY e.updated_at LIMIT 6""",
+                (self.model.index_key, publications_only)))
         for pending_item in pending:
             if self.stop.is_set():
                 break
@@ -438,31 +455,35 @@ class Intelligence:
         while not self.stop.is_set():
             delay = 8
             try:
-                with self.store.connect() as db:
-                    pending = db.execute("""SELECT e.id,e.updated_at,e.space FROM entries e LEFT JOIN knowledge_profiles p
-                        ON p.entry=e.id AND p.stamp=e.updated_at LEFT JOIN knowledge_turns t ON t.space=e.space
-                        WHERE e.collection='memories' AND p.entry IS NULL
-                        AND NOT EXISTS (SELECT 1 FROM consolidated_memories d WHERE d.duplicate=e.id)
-                        AND NOT EXISTS (SELECT 1 FROM knowledge_retries r WHERE r.entry=e.id AND r.stamp=e.updated_at AND r.due>unixepoch())
-                        ORDER BY coalesce(t.checked,0),e.updated_at DESC,e.id LIMIT 1""").fetchone()
-                if pending:
-                    with self.store.connect(write=True) as db:
-                        db.execute("""INSERT INTO knowledge_turns VALUES (?,?)
-                            ON CONFLICT(space) DO UPDATE SET checked=excluded.checked""", (pending["space"], time.time()))
-                    try:
-                        self.analyze_memory(pending["id"])
-                    except (KeyError, ValueError):
-                        with self.store.connect(write=True) as db:
-                            db.execute("""INSERT INTO knowledge_retries(entry,stamp,due,failures)
-                                SELECT id,updated_at,unixepoch()+30,1 FROM entries WHERE id=? AND updated_at=?
-                                ON CONFLICT(entry) DO UPDATE SET stamp=excluded.stamp,
-                                due=unixepoch()+min(600,30*(1 << min(knowledge_retries.failures,5))),
-                                failures=knowledge_retries.failures+1""", (pending["id"], pending["updated_at"]))
+                if self.knowledge_pending():
                     delay = 1
             except (ValueError, KeyError, OSError, sqlite3.Error) as error:
                 logging.info("Memory Ledger will retry knowledge analysis: %s", type(error).__name__)
                 delay = 30
             self.stop.wait(delay)
+
+    def knowledge_pending(self):
+        with self.store.connect() as db:
+            pending = db.execute("""SELECT e.id,e.updated_at,e.space FROM entries e LEFT JOIN knowledge_profiles p
+                ON p.entry=e.id AND p.stamp=e.updated_at LEFT JOIN knowledge_turns t ON t.space=e.space
+                WHERE e.collection='memories' AND p.entry IS NULL
+                AND NOT EXISTS (SELECT 1 FROM consolidated_memories d WHERE d.duplicate=e.id)
+                AND NOT EXISTS (SELECT 1 FROM knowledge_retries r WHERE r.entry=e.id AND r.stamp=e.updated_at AND r.due>unixepoch())
+                ORDER BY coalesce(t.checked,0),e.updated_at DESC,e.id LIMIT 1""").fetchone()
+        if pending:
+            with self.store.connect(write=True) as db:
+                db.execute("""INSERT INTO knowledge_turns VALUES (?,?)
+                    ON CONFLICT(space) DO UPDATE SET checked=excluded.checked""", (pending["space"], time.time()))
+            try:
+                self.analyze_memory(pending["id"])
+            except (KeyError, ValueError):
+                with self.store.connect(write=True) as db:
+                    db.execute("""INSERT INTO knowledge_retries(entry,stamp,due,failures)
+                        SELECT id,updated_at,unixepoch()+30,1 FROM entries WHERE id=? AND updated_at=?
+                        ON CONFLICT(entry) DO UPDATE SET stamp=excluded.stamp,
+                        due=unixepoch()+min(600,30*(1 << min(knowledge_retries.failures,5))),
+                        failures=knowledge_retries.failures+1""", (pending["id"], pending["updated_at"]))
+        return bool(pending)
 
     def analyze_memory(self, entry_id):
         item = self.store.get(entry_id)
@@ -571,7 +592,7 @@ class Intelligence:
         parts.append("### 来源摘录\n" + "\n".join(f"[{row['number']}] {row['title']}\n{row['body'][:460]}" for row in evidence))
         return "\n\n".join(parts)
 
-    def semantic_matches(self, db, vector, space, collection, source):
+    def semantic_matches(self, db, vector, space, collection, source, *, strict=False):
         ranked = []
         for row in db.execute("""SELECT e.*, c.vectors, r.state AS topic_state FROM embedding_cache c
             JOIN entries e ON c.entry=e.id AND c.stamp=e.updated_at
@@ -584,6 +605,8 @@ class Intelligence:
             for passage in json.loads(row["vectors"])["passages"]:
                 candidate = passage.pop("vector")
                 if len(candidate) != len(vector):
+                    if strict:
+                        raise DimensionMismatch("Embedding dimensions changed")
                     continue
                 similarity = sum(a * b for a, b in zip(vector, candidate))
                 if similarity > score:
@@ -603,12 +626,15 @@ class Intelligence:
             self.store.keyword_evidence(result["items"], query)
         return {**result, "relaxed": any(item.get("relaxed") for item in result["items"])}
 
-    def deep_search(self, space, collection, query, source, limit=10, offset=0, *, mode="deep"):
+    def deep_search(self, space, collection, query, source, limit=10, offset=0, *, mode="deep", documents=False):
         query = string(query, "search", 1000, True)
         offset = max(0, int(offset))
         limit = max(1, min(10, int(limit)))
 
         def fallback(reason):
+            if documents:
+                # No additional model calls on hosted failures.
+                return {"fallback": reason, "mode": "basic"}, {}
             result = self.search(space, collection, query[:400], source, limit, offset, "hybrid")
             return {**result, "mode": "basic", "fallback": reason}, {}
 
@@ -620,13 +646,13 @@ class Intelligence:
             if self.model.configured()["semantic"]:
                 vector, = self.model.embed([getattr(self.model, "query_prefix", "") + query])
                 with self.store.connect() as db:
-                    ranked = self.semantic_matches(db, vector, space, collection, source)
+                    ranked = self.semantic_matches(db, vector, space, collection, source, strict=documents)
                 semantic = [item for _, item in ranked[:30]]
             if not semantic and not lexical:
                 return fallback("no_candidates")
             candidates = deep.merged(semantic, lexical)
             info = {}
-            complement = six.Complement() if mode == "ces" else None
+            complement = six.Complement(documents=documents) if mode == "ces" else None
             if mode in ("deep6", "ces"):
                 try:
                     candidates, counts = six.candidates(
@@ -639,8 +665,12 @@ class Intelligence:
                     info["six_unavailable"] = True
             items = deep.select(self.store, self.model, query, candidates,
                                 refine=complement.refine if complement else None)
+            if documents and len(candidates) > 10 and complement and complement.status == "insufficient":
+                return fallback("invalid_ranking")
             if complement:
                 info["selection"] = complement.status
+        except DimensionMismatch:
+            return fallback("dimension_mismatch")
         except (ModelError, TimeoutError, ConnectionError):
             return fallback("model_error")
         if items is None:

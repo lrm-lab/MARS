@@ -30,8 +30,8 @@ Set these non-secret deployment values in the operator environment.
 
 Validate with `docker compose -f deploy/compose.yaml config --quiet`.
 The base file starts in registration mode. The manifest at
-`/.well-known/coforge-agent-manifest.json` is available and portal requests
-return 503. Health in this mode only certifies the manifest.
+`/.well-known/coforge-agent-manifest.json` and the public welcome page are available.
+Login and data requests return 503 until registration is complete.
 
 ## Enable sign-in
 
@@ -89,6 +89,77 @@ coforge app invoke "$COFORGE_CLIENT_ID" memory.read --param space="$SPACE_ID" --
 The local tests use an OIDC fixture and simulated browser responses. Run
 `python3 tests/coforge_login_smoke.py` and `node tests/hosted_app.mjs` with Playwright.
 They do not replace installation and testing in a real pilot Workspace.
+
+## Enable hosted group search
+
+The default deployment never calls a model. Register and sign in first. Create the two
+pilot groups and copy their group IDs from the portal. Before activating, obtain approval
+to send these groups' **published titles, conclusions and search queries** to the selected
+model processors. Notify publishers and Agents. The App searches those groups with the
+configured providers for any nonempty query. The website has a separate opt-in checkbox.
+Keep other groups out of the allowlist. Private drafts and unpublished group records are
+excluded. To stop calls, remove the override and recreate the MARS service.
+
+Mount a second protected JSON file at `/run/secrets/mars_search`. Set `MARS_SEARCH_FILE`
+to its absolute host path. Use the same ownership and storage controls as the login secret.
+Do not put keys in Compose variables, build arguments, source files, URLs or logs. Supply
+real values through the deployment secret manager. The following is a shape example.
+
+```json
+{
+  "groups": ["<approved-group-id>"],
+  "models": {
+    "LEDGER_AI_URL": "https://chat.example.test/v1",
+    "LEDGER_CHAT_MODEL": "<chat-model>",
+    "LEDGER_AI_KEY": "<chat-key>",
+    "LEDGER_EMBED_URL": "https://embedding.example.test/v1",
+    "LEDGER_EMBED_MODEL": "<embedding-model>",
+    "LEDGER_EMBED_KEY": "<embedding-key>"
+  }
+}
+```
+
+Use OpenAI-compatible HTTPS endpoints for `/chat/completions` and `/embeddings`.
+A separate embedding service requires its own key setting (empty for an authorized
+keyless endpoint). For a single API base omit the second URL and key to use the first
+pair. Use a fixed embedding dimension per model name. If required, set
+`LEDGER_EMBED_QUERY_PREFIX` in the models object. Add `-f deploy/search.compose.yaml`
+after both files above and validate again. Registration alone cannot start model jobs.
+On a managed installation supply the equivalent secret mount, `MARS_SEARCH=enabled`,
+temporary filesystem and resource limits via the approved staging deployment workflow.
+
+Start a small API-backed pilot with two vCPUs, 2 GiB memory, a 128 MiB temporary
+filesystem for the tokenizer, and at least 5 GiB free for initial application data and
+image updates. Reserve additional backup space. These are starting allocations. Measure
+with the pilot corpus before expanding. Each group keeps a separate derived SQLite file
+beside its authoritative store. Disk grows with the text and the number and dimension
+of passage vectors. The service has no local GPU model. Use one replica and retain
+the original data volume across releases.
+
+One MARS scheduler refreshes each group's projection, indexes passages, extracts
+knowledge and runs the brief and topic jobs. The input consists of manually published
+conclusions. No private conversation distillation runs. Generated topics stay internal.
+After disabling search, derived files remain subject to the same retention controls as
+other group data. Stop the process before removing a retired derived index.
+
+With 11 or more related conclusions, check `memory.search` for `mode=ces`, six
+`signal_counts` (individual counts can be zero), `background.indexed`, `analyzed`
+and `briefs`. Confirm real provider usage separately. The model selects ten rows.
+Published documents have no trusted conversation order. Document CES uses query-term
+coverage only and allows a single substitution that adds coverage without losing a
+matched term. Check `selection=replaced` or `retained`. With at most ten candidates
+`mode=deep6` and `selection=insufficient` mean there was no reranking or substitution.
+Continue a query using its returned offset. The latest first page per reader and query
+pins the ranking or keyword fallback for five minutes (128 sessions per group).
+Restart from zero after a changed publication, expired page or eviction (HTTP 409).
+A query vector with a different dimension yields `keyword` / `dimension_mismatch`.
+Check the model version and rebuild its index before retrying. Results are restricted to
+the top ten published conclusions. An incomplete index, unavailable model or invalid
+ranking yields `mode=keyword` with a `fallback` reason. Regular browsing and direct
+reads do not call the models. Recheck both groups, revision changes and revocation.
+Run `python3 tests/hosted_search_smoke.py` with both requirements files installed for
+the synthetic provider test. It exercises real SQLite, tokenization, fusion, selection,
+analysis and authorization.
 
 ## Backup and rollback
 

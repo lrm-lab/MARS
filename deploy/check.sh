@@ -41,7 +41,10 @@ m=json.loads(body)
 assert m['app_origin']=='https://mars-staging.example.test'
 assert len(m['actions'])==3
 if mode=='registration':
- for p in ['/','/coforge/login','/v1/agent-shared-spaces','/coforge/actions/spaces']:
+ _,welcome=call('/',[200])
+ assert '正在等待工作区注册' in welcome.decode()
+ call('/coforge/portal.css',[200])
+ for p in ['/coforge/session','/coforge/login','/v1/agent-shared-spaces','/coforge/actions/spaces']:
   call(p,[503])
 else:
  for p in ['/','/coforge/portal.css','/coforge/portal.js']:call(p,[200])

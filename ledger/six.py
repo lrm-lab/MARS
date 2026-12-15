@@ -1,4 +1,4 @@
-"""Six-way candidate selection for the local, single-user deep search."""
+"""Six-way candidate selection for one isolated search corpus."""
 from collections import Counter
 from functools import lru_cache
 
@@ -43,7 +43,8 @@ def history(store, space, collection, source, base):
 class Complement:
     """Request-local features in the same order as the fused candidate pool."""
 
-    def __init__(self):
+    def __init__(self, *, documents=False):
+        self.documents = documents
         self.status = "insufficient"
 
     def prepare(self, pool, chats, rows, question, tagged):
@@ -61,6 +62,17 @@ class Complement:
 
     def refine(self, selected):
         if len(selected) != 10:
+            return selected
+        if self.documents:
+            # Published conclusions have no trusted conversation/turn metadata.
+            # Use facet coverage only. Do not invent temporal neighbors.
+            proposal = evidence_pack.pack(selected, self.turns, self.terms, self.query, temporal=False)
+            def covered(indices):
+                return set(self.query).intersection(w for i in indices for w in self.terms[i])
+            if len(set(selected) - set(proposal)) == 1 and covered(selected) < covered(proposal):
+                self.status = "replaced"
+                return proposal
+            self.status = "retained"
             return selected
         if not any(self.groups[i] is not None for i in selected[8:]):
             self.status = "no_context"

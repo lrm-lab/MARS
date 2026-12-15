@@ -1,5 +1,6 @@
 **
 !requirements-coforge.txt
+!requirements-deep6.txt
 !ledger/
 !ledger/**/*.py
 !web/

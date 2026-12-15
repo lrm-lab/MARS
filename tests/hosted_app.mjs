@@ -29,7 +29,7 @@ try {
       }
       if (path === "/coforge/session") return route.fulfill({ json: {
         user: { sub: "owner", workspace_id: "test-workspace" } } });
-      if (path === root) return route.fulfill({ json: { items: [group, personal] } });
+      if (path === root) return route.fulfill({ json: { items: [{ ...group, published_search: true }, personal] } });
       if (path === root + "/" + personal.space + "/entries") {
         if (req.method() === "POST") {
           notes.push({ ...req.postDataJSON(), id: "new-note" });
@@ -55,11 +55,37 @@ try {
         writes.push(req.postDataJSON());
         return route.fulfill({ json: writes.at(-1) });
       }
+      if (path === root + "/" + group.space + "/entries" && new URL(req.url()).searchParams.has("published")) {
+        const q = new URL(req.url()).searchParams.get("q");
+        if (q === "翻页") {
+          if (new URL(req.url()).searchParams.get("offset") === "10") {
+            return route.fulfill({ status: 409, json: {} });
+          }
+          return route.fulfill({ json: { items: [{ id: "old", title: "过期条目", excerpt: "待更新" }],
+            next_offset: 10, mode: "keyword", fallback: "index_incomplete" } });
+        }
+        const status = q === "审批" ? { mode: "ces", selection: "retained" } : { mode: "keyword", fallback: "model_error" };
+        return route.fulfill({ json: { ...status, items: [], next_offset: null } });
+      }
       if (path.startsWith(root + "/" + group.space + "/")) return route.fulfill({ json: { items: [] } });
       return route.abort();
     });
     await page.goto("https://mars.test/");
     await page.locator("#spaces").selectOption(group.space);
+    await page.locator("#published-search").check();
+    for (const [query, result] of [["审批", "CES 已执行"], ["备用", "已使用关键词检索"]]) {
+      await page.locator("#query").fill(query);
+      await page.locator("#search button").click();
+      await page.locator("#memory-status").filter({ hasText: result }).waitFor();
+    }
+    await page.locator("#query").fill("翻页");
+    await page.locator("#search button").click();
+    await page.locator("#more").click();
+    await page.locator("#memory-status").filter({ hasText: "重新搜索" }).waitFor();
+    assert(await page.locator("#more").isHidden());
+    assert.equal(await page.locator("#memories li").count(), 0);
+    await page.locator("#search button").click();
+    await page.locator("#more").waitFor();
     const form = page.locator("#share-space");
     const role = form.locator("select[name=role]");
     await role.selectOption("write");
@@ -79,6 +105,8 @@ try {
     assert(await role.isEnabled());
     assert(await page.locator("#private-editor").isHidden());
     await page.locator("#spaces").selectOption(personal.space);
+    assert(await page.locator("#published-search").isHidden());
+    assert(!await page.locator("#published-search").isChecked());
     await page.locator("#private-editor summary").click();
     await page.locator("#private-note input").fill("日程");
     await page.locator("#private-note textarea").fill("私人草稿");

@@ -2,11 +2,14 @@
 import json
 import os
 import sys
+import threading
 from http.client import HTTPConnection
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from ledger import hosted_search
+from ledger.protocol import ROOT
 from ledger.coforge_app import APP_PREFIX, MANIFEST_PATH, manifest
 from ledger.coforge_identity import CoForgeVerifier
 from ledger.coforge_login import BrowserLogin, CALLBACK, LOGIN, LOGOUT, SESSION
@@ -18,12 +21,18 @@ SECRET = Path("/run/secrets/mars_client_secret")
 
 
 class HostedHandler(ScopedHandler):
-    """Only the manifest is available until the operator enables browser login."""
+    """Registration exposes only public information and the application manifest."""
     def respond(self):
         path = urlsplit(self.path).path
         if path == MANIFEST_PATH:
             return super().respond()
         if not self.server.browser_login:
+            if self.command == "GET" and self.path in ("/", "/coforge/portal.css"):
+                filename, mime = HOSTED_STATIC[path]
+                if path == "/":
+                    filename = "hosted.welcome.html"
+                self.result(200, (ROOT / "web" / filename).read_bytes(), mime)
+                return
             self.result(503, {"error": "Awaiting CoForge application registration"})
             return
         if (path in HOSTED_STATIC or path in (LOGIN, LOGOUT, SESSION, CALLBACK)
@@ -61,12 +70,21 @@ def main():
         raise SystemExit("Expected hosted or registration mode")
     os.umask(0o077)
     catalog = SpaceCatalog("/data", coforge=verifier)
+    stop = threading.Event()
+    if os.environ.get("MARS_SEARCH") == "enabled":
+        if not login:
+            raise SystemExit("Group search requires hosted mode")
+        catalog.group_search = hosted_search.configure(catalog, Path("/run/secrets/mars_search"))
+        threading.Thread(target=hosted_search.serve, args=(catalog.group_search, stop), daemon=True).start()
     with ThreadingHTTPServer(("0.0.0.0", PORT), HostedHandler) as server:
         server.catalog = catalog
         server.app_manifest = app
         server.browser_login = login
         server.verbose = False
-        server.serve_forever()
+        try:
+            server.serve_forever()
+        finally:
+            stop.set()
 
 
 if __name__ == "__main__":

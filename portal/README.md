@@ -13,7 +13,7 @@ Chromium tests serve the built assets, the existing hosted page and simulated AP
 
 ## Integration
 
-Mount the contents of dist at /app/ on the existing MARS origin when releasing this frontend. Do not redirect the entire site to the SPA. The current service image does not include this build. Keep /, /coforge/ routes and the public App manifest on the existing service. The sign-in callback still returns to / and the classic invitation prefill remains there.
+Mount the contents of dist at /app/ on the existing MARS origin when releasing this frontend. Do not redirect the entire site to the SPA. The current service image does not include this build. Keep /, /coforge/ routes and the public App manifest on the existing service. The sign-in link opens in a new tab. The callback still returns to / and the classic invitation prefill remains there. Return to the original tab to recheck the session on the current deep link, or press Reload if the browser kept both tabs visible. A real sign-in and this return path on staging still need verification after the static mount.
 
 Use /app/#/w/:workspace/:space/memory, /access or /clients as the last segment. A hash refresh requests /app/ from the server. Identity comes from /coforge/session. Deep links select only spaces in the current user's list. The workspace and member headers are preconditions checked by the service. They cannot confer access.
 

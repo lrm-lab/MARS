@@ -63,7 +63,11 @@ function Workspace({t, refresh}: {t: Translate; refresh: () => void}) {
       : status === 503 ? t('应用暂不可用','App unavailable')
       : t('无法加载空间，请检查网络','Unable to load spaces. Check your connection.')
     return <main className="notice" role="alert"><CircleAlert/><h1>{message}</h1>
-      {status === 401 ? <a className="primary" href="/coforge/login">{t('使用 CoForge 登录','Sign in with CoForge')}</a>
+      {status === 401 ? <>
+        <a className="primary" href="/coforge/login" target="_blank" rel="noopener noreferrer">{t('使用 CoForge 登录','Sign in with CoForge')}</a>
+        <p className="meta">{t('登录将在新标签页打开。进入原版后，请回到此页。','Sign in opens a new tab. Return here once the classic portal appears.')}</p>
+        <Button onPress={refresh}>{t('已登录，重新加载','Signed in? Reload')}</Button>
+      </>
         : <Button className="primary" onPress={refresh}>{t('重新加载','Reload')}</Button>}</main>
   }
   if (!session.data || leaving) return <main className="notice" role="status">{t('正在核对身份…','Checking account…')}</main>

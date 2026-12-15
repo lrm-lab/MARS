@@ -64,9 +64,23 @@ async function check(width, colorScheme) {
   const show = text => page.getByText(text,{exact:true}).first().waitFor()
   const noLeak = async text => assert.ok(!(await page.locator('body').innerText()).includes(text))
   const fits = async () => assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth <= innerWidth))
+  const checkTargets = async () => {
+    if (!mobile) return
+    const sizes = await page.locator('button:visible, a:visible, select:visible').evaluateAll(els =>
+      els.map(el => {
+        const {width,height} = el.getBoundingClientRect()
+        return [el.getAttribute('aria-label') || el.id || el.textContent, width, height]
+      }))
+    assert.ok(sizes.length > 0)
+    assert.deepEqual(sizes.filter(([,w,h])=>w<44 || h<44),[])
+    console.log('Touch targets', sizes.length, 'minimum width and height',
+      Math.min(...sizes.map(row=>row[1])),Math.min(...sizes.map(row=>row[2])))
+  }
   await page.goto(deep)
   await show('Sign in to view your spaces')
   assert.equal(await page.locator('main a').getAttribute('href'),'/coforge/login')
+  assert.equal(await page.locator('main a').getAttribute('target'),'_blank')
+  await checkTargets()
   for (const [code,label] of [[403,'Access denied'],[412,'Account or workspace changed'],[503,'App unavailable']]) {
     status = code
     await page.reload()
@@ -90,6 +104,7 @@ async function check(width, colorScheme) {
   assert.equal(page.url(),deep)
   assert.equal(await page.locator('html').getAttribute('data-theme'),colorScheme)
   await fits()
+  await checkTargets()
   if (process.env.MARS_SHOTS) await page.screenshot({path:resolve(process.env.MARS_SHOTS,width+'-'+colorScheme+'.png')})
   const members = page.getByRole('link',{name:'Members'})
   if (mobile) await members.tap()
@@ -101,6 +116,7 @@ async function check(width, colorScheme) {
   await page.getByRole('button',{name:'Switch to Chinese'}).click()
   await page.locator('h1').getByText('客户端').waitFor()
   await fits()
+  await checkTargets()
   await page.getByRole('button',{name:'切换为英文'}).click()
   await page.getByRole('button',{name:colorScheme === 'light'?'Dark':'Light'}).click()
   await page.locator('html[data-theme="'+(colorScheme==='light'?'dark':'light')+'"]').waitFor()

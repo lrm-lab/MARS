@@ -85,3 +85,7 @@ main {min-width:0;overflow-wrap:anywhere;padding:32px clamp(24px,4vw,56px);width
   h1 {font-size:1.55rem}
 }
 @media(max-width:365px){nav svg,.classic svg{display:none}}
+@media (any-pointer:coarse), (max-width:740px) {
+  button,select,.primary,header a,nav a,.legacy {min-width:44px;min-height:44px}
+  .legacy {display:inline-flex;align-items:center}
+}

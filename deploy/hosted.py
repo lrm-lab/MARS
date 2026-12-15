@@ -13,7 +13,7 @@ from ledger.protocol import ROOT
 from ledger.coforge_app import APP_PREFIX, MANIFEST_PATH, manifest
 from ledger.coforge_identity import CoForgeVerifier
 from ledger.coforge_login import BrowserLogin, CALLBACK, LOGIN, LOGOUT, SESSION
-from ledger.scoped import (BROWSER_SPACES_ROUTE, HOSTED_STATIC, TASK_RECALL_ROUTE,
+from ledger.scoped import (BROWSER_SPACES_ROUTE, HOSTED_STATIC, PUBLISHED_ROUTE, TASK_RECALL_ROUTE,
                            SpaceCatalog, ScopedHandler)
 
 PORT = 14244
@@ -37,6 +37,7 @@ class HostedHandler(ScopedHandler):
             return
         if (path in HOSTED_STATIC or path in (LOGIN, LOGOUT, SESSION, CALLBACK)
                 or BROWSER_SPACES_ROUTE.fullmatch(path)
+                or (self.command == "GET" and PUBLISHED_ROUTE.fullmatch(path))
                 or path.startswith(APP_PREFIX + "/")
                 or path == "/v1/agent-shared-spaces"
                 or TASK_RECALL_ROUTE.fullmatch(path)):
@@ -70,6 +71,7 @@ def main():
         raise SystemExit("Expected hosted or registration mode")
     os.umask(0o077)
     catalog = SpaceCatalog("/data", coforge=verifier)
+    catalog.published_clients = bool(login) and os.environ.get("MARS_PUBLISHED_CLIENTS") == "enabled"
     stop = threading.Event()
     if os.environ.get("MARS_SEARCH") == "enabled":
         if not login:

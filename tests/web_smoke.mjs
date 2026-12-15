@@ -68,7 +68,7 @@ try {
     executablePath = path.join(directory, executable);
   }
   browser = await chromium.launch({ headless: true, executablePath });
-  const page = await browser.newPage({ viewport: { width: 1440, height: 1000 }, httpCredentials });
+  const page = await browser.newPage({ locale:"zh-CN", viewport: { width: 1440, height: 1000 }, httpCredentials });
   const errors = [];
   page.on("pageerror", error => errors.push(error.message));
   await page.goto(home);
@@ -111,9 +111,11 @@ try {
   await page.getByText("启动简报已保存").waitFor();
 
   await page.getByRole("link", { name: "知识图谱" }).click();
-  await page.locator("canvas").waitFor();
+  const nativeGraph = !!process.env.MARS_LOCAL_WEB;
+  await page.locator(nativeGraph ? ".kg-map svg" : "canvas").waitFor();
   await page.getByLabel("打开一条图谱记录").selectOption(held.id);
   await page.getByRole("heading", { name: "存储决策", exact: true }).waitFor();
+  if (nativeGraph) await page.getByRole("button",{name:"关闭详情"}).click();
   await page.getByRole("link", { name: "连接与备份" }).click();
   const [download] = await Promise.all([page.waitForEvent("download"), page.getByRole("button", { name: "导出备份" }).click()]);
   assert.equal(download.suggestedFilename(), "memory-ledger-backup.json");
@@ -149,15 +151,18 @@ try {
   await page.getByText("保存后采用 · 20 min", { exact: true }).waitFor();
   await page.getByRole("button", { name: "保存判断" }).click();
   await page.getByText("已保存分歧判断").waitFor();
-  const timeline = page.locator("#content .timeline");
-  await timeline.locator(".time-cap strong").filter({ hasText: "20 min" }).waitFor();
-  await timeline.getByRole("button", { name: "修正判断" }).click();
-  await timeline.getByRole("button", { name: "撤销判断" }).click();
-  await timeline.locator(".time-cap.uncertain").waitFor();
-  await timeline.getByRole("button", { name: "核对分歧" }).click();
-  await timeline.getByLabel("处理方式").selectOption("newer_current");
-  await timeline.getByRole("button", { name: "保存判断" }).click();
-  await timeline.locator(".time-cap strong").filter({ hasText: "20 min" }).waitFor();
+  const timeline = page.locator(nativeGraph ? "#content .kg-time" : "#content .timeline");
+  const cap = timeline.locator(nativeGraph ? ".kg-focus h3" : ".time-cap");
+  const review = nativeGraph ? timeline.locator(".kg-focus") : timeline;
+  const expand = name => nativeGraph ? timeline.locator(".kg-focus summary").filter({hasText:name}) : timeline.getByRole("button",{name});
+  await cap.locator("strong").filter({ hasText: "20 min" }).waitFor();
+  await expand("修正判断").click();
+  await review.getByRole("button", { name: "撤销判断" }).click();
+  await timeline.locator(nativeGraph ? "[data-state=disputed]" : ".time-cap.uncertain").first().waitFor();
+  await expand("核对分歧").click();
+  await review.getByLabel("处理方式").selectOption("newer_current");
+  await review.getByRole("button", { name: "保存判断" }).click();
+  await cap.locator("strong").filter({ hasText: "20 min" }).waitFor();
   await page.getByRole("button", { name: "综合 3 条证据" }).click();
   dialog = page.getByRole("dialog");
   await dialog.getByLabel("专题标题").fill("缓存配置参考");
@@ -249,13 +254,13 @@ try {
   await page.locator("#detail .timeline .time-cap").getByText("周三").waitFor();
   await page.getByRole("link", { name: "知识图谱", exact: true }).click();
   await timeline.getByLabel("截至日期").fill("2022-01-06");
-  await timeline.locator(".time-cap").getByText("周三").waitFor();
-  await page.getByText("筛选结果 · 1 个节点 · 0 条关联").waitFor();
+  await cap.getByText("周三").waitFor();
+  await page.getByText(nativeGraph ? "1 个节点 · 0 条关联" : "筛选结果 · 1 个节点 · 0 条关联").waitFor();
   await timeline.getByLabel("回看视角").selectOption("recorded");
   await timeline.getByText("这个范围内没有可回看的事实。").waitFor();
   await timeline.getByRole("button", { name: "回到现在" }).click();
   await timeline.getByLabel("筛选时间线").fill("客户评审会");
-  await timeline.locator(".time-cap").getByText("周三").waitFor();
+  await cap.getByText("周三").waitFor();
   for (const width of [340, 390, 900, 1440]) {
     await page.setViewportSize({ width, height: 880 });
     assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "Timeline overflow at " + width);

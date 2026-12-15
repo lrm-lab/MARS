@@ -32,7 +32,13 @@ function mount({view,space,selected,models,open}: Route) {
   }
   scope = new AbortController()
   const active = scope.signal
-  const props:LocalProps = {space,selected,models,...localRequests(space,active),
+  const denied = ()=>{
+    if (active.aborted) return
+    scope?.abort()
+    root?.render(<p role="alert">{navigator.language.startsWith('en')
+      ? 'Access changed. Reload to verify.' : '访问权限已变化，请重新加载。'}</p>)
+  }
+  const props:LocalProps = {space,selected,models,...localRequests(space,active,denied),
     open:(page,id)=>{if (!active.aborted) open(page,id)},
     t:(cn,en)=>navigator.language.startsWith('en')?en:cn}
   root.render(<Suspense fallback={<p role="status">…</p>}><Panel {...props}/></Suspense>)

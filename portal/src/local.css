@@ -7,3 +7,4 @@
 @media(any-pointer:coarse),(max-width:740px) {
   button, select, .sidebar nav a {min-height:44px;min-width:44px}
 }
+#create {flex:none}

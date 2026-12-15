@@ -830,6 +830,16 @@ async function graph() {
       h("div", "graph-legend", ...[...collections, "entity"].map(item => tag(labels[item], item))), canvas, choices);
     requestAnimationFrame(() => { if (canvas.isConnected) paintGraph(canvas, graphData); });
   }
+  const current = graphActions(knowledge, drafts);
+  const history = timePanel(timeline, "", filtered => {
+    current.hidden = Boolean(filtered);
+    drawGraph(filtered);
+  });
+  return h("div", "", title, h("div", "stack", history, panel, current));
+}
+
+// Keep the same action forms, revision checks and draft workflow in both views.
+function graphActions(knowledge, drafts, includeRelations = true) {
   const relationships = h("section", "card", h("h2", "", "实体关系"));
   relationships.append(...(knowledge.relations.length ? knowledge.relations.map(edge => h("p", "relation",
     h("span", "", `${edge.subject} → ${edge.relation} → ${edge.object}`), anchor("查看证据", itemHref({ id: edge.entry, collection: "memories" })))) :
@@ -847,13 +857,9 @@ async function graph() {
       h("small", "", group.evidence_count + " 条关联记忆")))) : null;
   const suggestions = h("section", "card", h("h2", "", "后台审核"), ...(drafts.length
     ? drafts.map(draftPanel) : [empty("当前没有待整理的反复做法、规则或重复记录。")]));
-  const current = h("div", "stack", communities, relationships, conflicts, evolution, topics, suggestions);
-  const history = timePanel(timeline, "", filtered => {
-    current.hidden = Boolean(filtered);
-    drawGraph(filtered);
-  });
-  return h("div", "", title, h("div", "stack", history, panel, current));
+  return h("div", "stack", communities, includeRelations ? relationships : null, conflicts, evolution, topics, suggestions);
 }
+if (window.marsLocalPanel) window.marsGraphActions = graphActions;
 
 const evolutionLabels = { replaces: "替代", enriches: "补充", confirms: "印证", challenges: "有分歧" };
 

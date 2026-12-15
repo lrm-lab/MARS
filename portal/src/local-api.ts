@@ -13,7 +13,7 @@ export type LocalProps = {
 
 // Writes are serialized before dispatch. Navigating away invalidates their UI
 // response, but cannot move a submitted operation to the newly selected space.
-export function localRequests(space:string, signal:AbortSignal): Pick<LocalProps,'api'|'request'> {
+export function localRequests(space:string, signal:AbortSignal, denied?:()=>void): Pick<LocalProps,'api'|'request'> {
   async function api<T>(path:string, options:Write = {}):Promise<T> {
     signal.throwIfAborted()
     const url = new URL('/api/'+path,location.origin)
@@ -25,6 +25,11 @@ export function localRequests(space:string, signal:AbortSignal): Pick<LocalProps
     if (data !== undefined) headers.set('Content-Type','application/json')
     const res = await fetch(url,{method:options.method, body:JSON.stringify(data), headers,
       signal:options.method && options.method !== 'GET' ? undefined : signal, redirect:'error', mode:'same-origin'})
+    signal.throwIfAborted()
+    if ([401,403,412].includes(res.status)) {
+      denied?.()
+      throw new Error('Access changed')
+    }
     const result = await res.json()
     signal.throwIfAborted()
     if (!res.ok) throw new Error(result.error || 'Request failed')

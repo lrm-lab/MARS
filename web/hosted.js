@@ -623,8 +623,15 @@ async function showMemories(space, version, offset = 0) {
       memoryStatus.textContent = [status, memoryStatus.textContent].filter(Boolean).join("。");
     }
     more.hidden = nextOffset === null;
-  } catch {
-    if (version === scopeVersion && requestVersion === searchVersion) {
+  } catch (error) {
+    if (version !== scopeVersion || requestVersion !== searchVersion) return;
+    if (error.status === 409) {
+      searchVersion++;
+      nextOffset = null;
+      more.hidden = true;
+      memories.replaceChildren();
+      memoryStatus.textContent = "搜索结果已变化或过期，请重新搜索以查看最新内容。";
+    } else {
       memoryStatus.textContent = "暂时无法加载记忆，请重试。";
     }
   }

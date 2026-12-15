@@ -57,6 +57,13 @@ try {
       }
       if (path === root + "/" + group.space + "/entries" && new URL(req.url()).searchParams.has("published")) {
         const q = new URL(req.url()).searchParams.get("q");
+        if (q === "翻页") {
+          if (new URL(req.url()).searchParams.get("offset") === "10") {
+            return route.fulfill({ status: 409, json: {} });
+          }
+          return route.fulfill({ json: { items: [{ id: "old", title: "过期条目", excerpt: "待更新" }],
+            next_offset: 10, mode: "keyword", fallback: "index_incomplete" } });
+        }
         const status = q === "审批" ? { mode: "ces", selection: "retained" } : { mode: "keyword", fallback: "model_error" };
         return route.fulfill({ json: { ...status, items: [], next_offset: null } });
       }
@@ -71,6 +78,14 @@ try {
       await page.locator("#search button").click();
       await page.locator("#memory-status").filter({ hasText: result }).waitFor();
     }
+    await page.locator("#query").fill("翻页");
+    await page.locator("#search button").click();
+    await page.locator("#more").click();
+    await page.locator("#memory-status").filter({ hasText: "重新搜索" }).waitFor();
+    assert(await page.locator("#more").isHidden());
+    assert.equal(await page.locator("#memories li").count(), 0);
+    await page.locator("#search button").click();
+    await page.locator("#more").waitFor();
     const form = page.locator("#share-space");
     const role = form.locator("select[name=role]");
     await role.selectOption("write");

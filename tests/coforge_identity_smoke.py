@@ -304,8 +304,8 @@ class IdentitySmoke(unittest.TestCase):
 
     def test_standard_hosted_dispatch_never_injects_task_recall(self):
         from deploy.hosted import HostedHandler
-        with patch("scoped_smoke.ScopedHandler", HostedHandler), scoped_server(
-                self.catalog, manifest("https://mars.test"), browser_login=True) as endpoint:
+        with scoped_server(self.catalog, manifest("https://mars.test"), browser_login=True,
+                           handler=HostedHandler) as endpoint:
             for task in ({"visibility": "public"}, {}, {"assignee": "changed"},
                          {"revoked": True}, {"users": ["new-member"]}):
                 token = self.bearer(claims={"mars_context": json.dumps(task)})

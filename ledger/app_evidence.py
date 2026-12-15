@@ -41,6 +41,8 @@ def annotate(store, space, kind, result, origin, *, leased=False, conflicts=None
             }
 
         for item in items:
+            item.pop("conflictsWith", None)
+            item.pop("conflictWarning", None)
             entry = item["id"]
             peers = {row[0]: None for row in db.execute("""SELECT CASE WHEN a=? THEN b ELSE a END
                 FROM links WHERE (a=? OR b=?) AND relation IN ('conflict','contradicts','分歧')""",

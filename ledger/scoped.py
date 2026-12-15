@@ -601,7 +601,12 @@ class ScopedHandler(JsonHandler):
                 item = store.get(entry, connection=db)
                 if item["collection"] != "memories":
                     raise KeyError(entry)
-                return self.entry_view(db, item, space, kind, now, leased)
+                view = self.entry_view(db, item, space, kind, now, leased)
+                # Published-device reads and App reads share the reference.
+                # The link itself always requires an independent App grant.
+                if kind == "publication":
+                    self.attach_evidence(store, space, kind, view)
+                return view
             query = parse_qs(raw_query, max_num_fields=3)
             if query.keys() - {"q", "limit", "offset"} or any(len(values) != 1 for values in query.values()):
                 raise ValueError("Unknown or repeated search parameter")

@@ -13,7 +13,7 @@ from ledger.protocol import ROOT
 from ledger.coforge_app import APP_PREFIX, MANIFEST_PATH, manifest
 from ledger.coforge_identity import CoForgeVerifier
 from ledger.coforge_login import BrowserLogin, CALLBACK, LOGIN, LOGOUT, SESSION
-from ledger.scoped import (BROWSER_SPACES_ROUTE, HOSTED_STATIC,
+from ledger.scoped import (BROWSER_SPACES_ROUTE, HOSTED_STATIC, TASK_RECALL_ROUTE,
                            SpaceCatalog, ScopedHandler)
 
 PORT = 14244
@@ -34,6 +34,10 @@ class HostedHandler(ScopedHandler):
                 self.result(200, (ROOT / "web" / filename).read_bytes(), mime)
                 return
             self.result(503, {"error": "Awaiting CoForge application registration"})
+            return
+        # Standard App identities cannot attest the complete task audience.
+        if TASK_RECALL_ROUTE.fullmatch(path):
+            self.result(404, {"error": "Automatic task recall unavailable"})
             return
         if (path in HOSTED_STATIC or path in (LOGIN, LOGOUT, SESSION, CALLBACK)
                 or BROWSER_SPACES_ROUTE.fullmatch(path)

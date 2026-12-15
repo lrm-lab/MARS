@@ -387,6 +387,34 @@ class Retention(OwnerFixture):
         self.assertEqual(self.tool("read", id=self.hit("月报")["id"])["body"], "以后月报用俄语")
         self.assertFalse(self.memory("list", archived=True)["entries"])
 
+    def test_complete_predicates_and_coordination(self):
+        for text in [
+            "以后周报用中文和英文", "以后周报和月报都用中文", "以后周报用中文，但伦敦和巴黎团队仍用英文",
+            "Always write reports in English and French", "Always write reports and invoices in English",
+            "Always write reports in English, but use French for Paris and Lyon",
+        ]:
+            self.assertEqual([r[2] for r in capture.highlights(text)], [text])
+        for rule, aside, joins in [
+            ("以后周报用中文", "走廊里放着两个纸箱", ("，", " ", "", "还有", "以及", "。")),
+            ("Always write reports in English", "my hat is on the rack", (", ", " ", " and ", " plus ", " — ")),
+        ]:
+            for join in joins:
+                self.assertEqual([r[2] for r in capture.highlights(rule + join + aside)], [rule])
+        for text in ["以后周报用中文还有一段不明内容", "Always use English and make it like that",
+                     "以后周报用中文 接着随便说点什么", "决定周五发布尚有其他要求"]:
+            self.assertFalse(capture.highlights(text), text)
+
+    def test_named_withdrawal_checks_value_and_keeps_new_rule(self):
+        old = "以后周报用中文。"
+        self.put(self.a, old)
+        self.put(self.a, old, "撤回周报用日语的要求。")
+        self.assertEqual(len(self.memory("list")["entries"]), 1)
+        self.put(self.b, "以后月报用中文。")
+        self.put(self.b, "以后月报用中文。", "撤回月报用中文的要求。以后发票默认用 PDF。")
+        active = [e["content"] for e in self.memory("list")["entries"]]
+        self.assertCountEqual(active, ["以后周报用中文", "以后发票默认用 PDF"])
+        self.assertEqual(len(self.memory("list", archived=True)["entries"]), 1)
+
     def test_signals(self):
         for value in ["重要吗？", "以后要重启吗？", "临时决定只限这次", "随便聊聊",
                       "假设我决定用英文", "不要保存。以后周报用中文", "这很重要"]:

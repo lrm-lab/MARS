@@ -1,0 +1,13 @@
+services:
+  mars:
+    environment:
+      MARS_SEARCH: enabled
+    cpus: 2.0
+    mem_limit: 2g
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=128m,mode=1777
+    secrets:
+      - mars_search
+secrets:
+  mars_search:
+    file: ${MARS_SEARCH_FILE:?Set the path to the protected model configuration file}

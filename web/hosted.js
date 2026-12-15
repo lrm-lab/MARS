@@ -36,6 +36,7 @@ let searchVersion = 0;
 let clientVersion = 0;
 let nextOffset = null;
 let query = "";
+let published = false;
 let currentMember = "";
 let currentWorkspace = "";
 let availableSpaces = new Map();
@@ -205,6 +206,9 @@ function selectSpace() {
   resetNote();
   id("private-editor").hidden = profile?.kind !== "user" || !profile.owner;
   query = "";
+  published = false;
+  id("published-search").checked = false;
+  id("published-option").hidden = !profile?.published_search;
   nextOffset = null;
   memberRoles.clear();
   hideToken();
@@ -579,7 +583,8 @@ async function showMemories(space, version, offset = 0) {
     memories.replaceChildren();
   }
   try {
-    const { items, next_offset } = await request(route + "?" + params);
+    const { items, next_offset, mode, selection, fallback } =
+      await request(route + (published ? "?published=1&" : "?") + params);
     if (version !== scopeVersion || requestVersion !== searchVersion) return;
     nextOffset = next_offset;
     const profile = availableSpaces.get(space);
@@ -611,6 +616,12 @@ async function showMemories(space, version, offset = 0) {
       memories.append(item);
     }
     memoryStatus.textContent = !offset && !items.length ? "没有匹配的记忆。" : "";
+    if (published && query) {
+      const status = mode === "ces"
+        ? (selection === "insufficient" ? "六路检索 · 候选不足，未执行 CES" : "六路检索 · CES 已执行")
+        : (fallback === "index_incomplete" ? "索引准备中，已使用关键词检索" : "深搜暂不可用，已使用关键词检索");
+      memoryStatus.textContent = [status, memoryStatus.textContent].filter(Boolean).join("。");
+    }
     more.hidden = nextOffset === null;
   } catch {
     if (version === scopeVersion && requestVersion === searchVersion) {
@@ -765,6 +776,7 @@ submit("create-client", clientStatus, "未能生成客户端凭证，请重试�
 
 submit("search", memoryStatus, "暂时无法加载记忆，请重试。", async (form, space, version) => {
   query = id("query").value.trim();
+  published = id("published-search").checked;
   await showMemories(space, version);
 });
 

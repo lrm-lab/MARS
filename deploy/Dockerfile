@@ -1,7 +1,8 @@
 FROM python:3.12-slim-bookworm
 WORKDIR /srv/mars
-COPY requirements-coforge.txt ./
-RUN python -m pip install --no-cache-dir --disable-pip-version-check --only-binary=:all: -r requirements-coforge.txt \
+COPY requirements-coforge.txt requirements-deep6.txt ./
+RUN python -m pip install --no-cache-dir --disable-pip-version-check --only-binary=:all: --no-binary=jieba -r requirements-coforge.txt -r requirements-deep6.txt \
+    && python -c "import jieba.posseg, igraph" \
     && install -d -o 10001 -g 10001 -m 0700 /data
 COPY ledger/ ./ledger/
 COPY web/hosted.* ./web/

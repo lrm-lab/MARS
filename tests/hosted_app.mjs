@@ -16,6 +16,7 @@ try {
     page.setDefaultTimeout(5000);
     const writes = [];
     const notes = [];
+    const publishes = [];
     const errors = [];
     page.on("pageerror", e => errors.push(e.message));
     await page.route("**/*", async route => {
@@ -35,6 +36,19 @@ try {
           return route.fulfill({ json: { id: "new-note" } });
         }
         return route.fulfill({ json: { items: notes, next_offset: null } });
+      }
+      if (path === root + "/" + personal.space + "/entries/new-note") {
+        return route.fulfill({ json: notes[0] });
+      }
+      if (path === root + "/" + personal.space + "/publications/new-note") {
+        const payload = req.postDataJSON();
+        publishes.push(payload);
+        if (payload.confirmation === "first") return route.fulfill({ status: 409, json: {} });
+        if (payload.confirmation === "second") return route.fulfill({ json: { published: true, revision: 1 } });
+        const recipients = [{ kind: "user", member: "owner", role: "write" }];
+        if (publishes.length > 1) recipients.push({ kind: "app_agent", member, role: "read" });
+        return route.fulfill({ json: { ...payload, group: group.name, revision: 0, recipients,
+          confirmation: publishes.length === 1 ? "first" : "second" } });
       }
       if (path.startsWith(root + "/" + personal.space + "/")) return route.fulfill({ json: { items: [] } });
       if (path === root + "/" + group.space + "/members" && req.method() === "POST") {
@@ -74,11 +88,33 @@ try {
     assert.equal(notes[0].body, "私人草稿");
     assert.match(notes[0].request_id, /^[a-f0-9-]{36}$/);
     assert.equal(await page.locator("#private-note textarea").inputValue(), "");
+    await page.locator("#memories summary").click();
+    await page.locator("#memories button").click();
+    await page.locator("#publish-form select").selectOption(group.space);
+    await page.locator("#publish-form input").fill("日程");
+    await page.locator("#publish-form textarea").fill("周一开会");
+    const confirm = page.locator("#publish-submit");
+    await confirm.click();
+    await page.locator("#publish-preview").waitFor();
+    assert(!(await page.locator("#preview-members").innerText()).includes(member));
+    await confirm.click();
+    await page.getByText(/请重新预览后确认/).waitFor();
+    assert.equal(await page.locator("#publish-form textarea").inputValue(), "周一开会");
+    assert.equal(publishes.length, 2);
+    await confirm.click();
+    await page.locator("#publish-preview").waitFor();
+    assert.match(await page.locator("#preview-members").innerText(), /Agent · App 只读/);
+    assert((await page.locator("#preview-members").innerText()).includes(member));
+    await confirm.click();
+    await page.locator("#publication").waitFor({ state: "hidden" });
+    const draft = { title: "日程", body: "周一开会", target: group.space };
+    assert.deepEqual(publishes, [draft, { ...draft, confirmation: "first" },
+      draft, { ...draft, confirmation: "second" }]);
     await page.locator("#spaces").selectOption(group.space);
     assert(await page.locator("#private-editor").isHidden());
     assert.deepEqual(errors, []);
     await page.close();
-    console.log(width, "portal App grant, removal and private draft passed");
+    console.log(width, "portal App grant, removal, private draft and roster reconfirmation passed");
   }
 } finally {
   await browser.close();

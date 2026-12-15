@@ -1,0 +1,56 @@
+name: MARS staging image
+
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: mars-staging-image
+  cancel-in-progress: false
+
+env:
+  REV: "dbe70b913c9e4d2bf0e4fddfa0cf4b491ad5c4c6"
+  IMAGE: ghcr.io/lrm-lab/mars/staging
+
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main' && github.repository == 'lrm-lab/MARS'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Build and test the pinned main revision
+        run: |
+          set -euo pipefail
+          git merge-base --is-ancestor "$REV" "$GITHUB_SHA"
+          git checkout --detach "$REV"
+          bash deploy/staging/prepare.sh "$REV"
+          local_image="mars-staging:git-$REV"
+          test "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$local_image")" = linux/amd64
+          test "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$local_image")" = "$REV"
+          docker tag "$local_image" "$IMAGE:sha-$REV-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Push only the tested image and verify the registry digest
+        run: |
+          set -euo pipefail
+          tag="$IMAGE:sha-$REV-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          id=$(docker image inspect --format '{{.Id}}' "mars-staging:git-$REV")
+          test "$(docker image inspect --format '{{.Id}}' "$tag")" = "$id"
+          docker push "$tag"
+          ref=$(docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$tag" | grep -F "$IMAGE@sha256:")
+          digest=${ref#*@}
+          [[ "$ref" == "$IMAGE@$digest" && "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          docker pull "$ref"
+          test "$(docker image inspect --format '{{.Id}}' "$ref")" = "$id"
+          printf 'Revision %s\n\nImage ID %s\n\nPull %s\n' "$REV" "$id" "$ref" >> "$GITHUB_STEP_SUMMARY"

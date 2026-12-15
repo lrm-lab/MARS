@@ -60,3 +60,30 @@ alias before the release owner restores the previous service and configuration.
 Verify the previous digest, HTTPS, Web health and data availability. Never use a
 volume-removal option. Record the revision, image ID, mode and results without
 credentials or user data.
+
+## If the deployment host cannot reach Docker Hub
+
+Run the manual **MARS staging image** workflow on main after review and successful
+CI for both the workflow and its pinned main revision. This is an alternative to
+step 1 above. It runs the same isolated build and tests on Linux amd64 before
+pushing to the MARS repository's GHCR package. It neither changes package
+visibility nor connects to staging. Use the full registry digest from the
+successful job summary. A mutable tag or a local build ID is insufficient.
+
+On the host, pull that exact digest with the deployment account. Stop if access is
+denied. Verify the revision label, architecture and run the isolated smoke test
+from the pinned source before recording the two assignments for step 2. Local
+Docker engines may identify an image by its config or its index, so record the
+actual host ID. Keep all of the volume, gateway and cutover checks above.
+
+```sh
+set -eu
+test "$(git rev-parse HEAD)" = "$REV"
+docker pull "$MARS_IMAGE"
+test "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$MARS_IMAGE")" = "$REV"
+test "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$MARS_IMAGE")" = linux/amd64
+bash deploy/check.sh "$MARS_IMAGE"
+bash deploy/staging/check.sh
+docker image inspect --format 'MARS_IMAGE_ID={{.Id}}' "$MARS_IMAGE"
+printf 'MARS_IMAGE=%s\n' "$MARS_IMAGE"
+```

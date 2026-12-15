@@ -39,13 +39,13 @@ function Panel({ user, space, t, page, invalidate }: Omit<PanelProps, 'request'>
   return page === 'memory' ? <Memory {...props}/> : <Management {...props} page={page}/>
 }
 
-type Identity = {user: User; items: Space[]}
+type Identity = {user: User; items: Space[]; teamSources?:boolean}
 async function loadIdentity({signal}: {signal: AbortSignal}): Promise<Identity> {
   const {user} = await getJSON<{user: User}>('/coforge/session', {signal})
   if (!user?.workspace_id || !user.sub) throw new ApiError(401)
-  const {items} = await getJSON<{items: Space[]}>(spacesPath, {signal}, user)
+  const {items,teamSources} = await getJSON<Omit<Identity,"user">>(spacesPath, {signal}, user)
   if (!Array.isArray(items)) throw new ApiError(503)
-  return {user, items}
+  return {user, items, teamSources}
 }
 
 function Workspace({t, refresh, join, privateSource}: {t: Translate; refresh: () => void; join?:boolean; privateSource?:boolean}) {
@@ -76,7 +76,7 @@ function Workspace({t, refresh, join, privateSource}: {t: Translate; refresh: ()
   const back = <Link to="/" className="primary">{t('查看可用空间','Show available spaces')}</Link>
   if (params.workspace && params.workspace !== user.workspace_id)
     return <main className="notice"><h1>{t('此链接属于其他工作区','This link belongs to another workspace')}</h1>{back}</main>
-  if (privateSource) return <PrivateSource user={user} t={t}/>
+  if (privateSource) return <PrivateSource key={JSON.stringify([user.workspace_id,user.sub])} teamSources={session.data.teamSources} user={user} t={t}/>
   const privateLink=<NavLink className="private-nav legacy" to={'/private/'+encodeURIComponent(user.workspace_id)}>
     <HardDrive size={18} aria-hidden/>{t('Agent 私有记忆','Agent private memory')}</NavLink>
   if (join && params.space) {

@@ -1,9 +1,10 @@
+import {TeamSource} from './TeamSource'
 import {Link} from 'react-router'
 import {ArrowLeft, CirclePause, HardDrive, ShieldQuestion} from 'lucide-react'
 import type {Translate,User} from './api'
 import './private-source.css'
 
-export function PrivateSource({user,t}:{user:User;t:Translate}) {
+export function PrivateSource({user,t,teamSources}:{user:User;t:Translate;teamSources?:boolean}) {
   return <main className="private-source">
     <Link className="legacy" to="/"><ArrowLeft size={16}/>{t('返回空间','Back to spaces')}</Link>
     <p className="meta">{user.name || user.sub} · {user.workspace_id}</p>
@@ -12,8 +13,8 @@ export function PrivateSource({user,t}:{user:User;t:Translate}) {
       'Both sources default to CoForge native. Each requires a separate opt-in. Turn it off to return to native memory. App installation and group membership leave both unchanged.')}</p>
     <section className="private-status" role="status">
       <ShieldQuestion size={22} aria-hidden/>
-      <div><h2>{t('尚未验证所有权','Ownership not verified')}</h2>
-        <p>{t('此处无法核实你可管理的 Agent，也无法确认宿主已停写。当前来源未知。网页不会读取私库或执行切换。',
+      <div><h2>{teamSources?t('私库尚未验证','Private source unverified'):t('尚未验证所有权','Ownership not verified')}</h2>
+        <p>{teamSources?t('私库迁移需要单独确认归属和停写。','Private migration requires separate ownership and write-pause checks.'):t('此处无法核实你可管理的 Agent，也无法确认宿主已停写。当前来源未知。网页不会读取私库或执行切换。',
           'This page cannot verify ownership or confirm that host writes have stopped. The current source is unknown. Private records and switching are unavailable here.')}</p></div>
     </section>
     <div className="source-choices">
@@ -26,7 +27,7 @@ export function PrivateSource({user,t}:{user:User;t:Translate}) {
       <section>
         <h2>{t('团队记忆来源','Team source')}</h2>
         <p>{t('CoForge 原生团队记忆 ↔ MARS 小组','CoForge native ↔ MARS group')}</p>
-        <p>{t('已选来源未知 · 宿主生效来源未知','Selection unknown · Active source unknown')}</p>
+        {teamSources ? <TeamSource user={user} t={t}/> : <p>{t('已选来源未知 · 宿主生效来源未知','Selection unknown · Active source unknown')}</p>}
         <p className="meta">{t('独立于私库。MARS 仅读取获准小组的已发布结论。还需核对 Agent 及小组授权。','Independent of private storage. MARS reads only published conclusions in an authorized group. Agent and group grants must be verified.')}</p>
       </section>
     </div>

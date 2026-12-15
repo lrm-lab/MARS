@@ -15,6 +15,12 @@ CREATE TABLE IF NOT EXISTS browser_personal_spaces (
     name TEXT NOT NULL,
     UNIQUE (issuer, workspace, member, name)
 );
+CREATE TABLE IF NOT EXISTS browser_team_sources (
+    issuer TEXT NOT NULL, workspace TEXT NOT NULL, agent TEXT NOT NULL,
+    owner TEXT NOT NULL, revision INTEGER NOT NULL,
+    space TEXT REFERENCES browser_personal_spaces(space),
+    PRIMARY KEY (issuer, workspace, agent)
+);
 CREATE TABLE IF NOT EXISTS browser_personal_clients (
     credential TEXT PRIMARY KEY REFERENCES credentials(id) ON DELETE CASCADE,
     name TEXT NOT NULL

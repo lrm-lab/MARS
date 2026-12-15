@@ -16,3 +16,10 @@
 .private-source code {font-size:.875rem;white-space:pre-wrap;word-break:normal}
 .source-choices {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,18rem),1fr));gap:1rem;margin-bottom:1.5rem}
 .source-choices section {padding:1rem;border:1px solid var(--line);border-radius:.8rem}
+.source-choices > section {min-width:0;overflow-wrap:anywhere}
+.team-choice {display:grid;gap:.8rem;margin-block:1rem;min-width:0;grid-template-columns:minmax(0,1fr)}
+.team-choice select,.team-choice button {display:block;min-height:44px;width:100%;min-width:0;padding:.55rem;border-radius:.5rem;border:1px solid var(--line)}
+.team-choice select {background:var(--surface);color:var(--text)}
+.team-choice input {margin-inline-end:.5rem;accent-color:var(--accent)}
+.team-choice label:has(input) {display:flex;align-items:center;min-height:44px}
+.team-choice button:disabled {opacity:.55}

@@ -8,7 +8,10 @@ For the existing staging gateway and volume, use the [independent staging proced
 
 ## Prepare the application
 
-Build from the repository root with `docker build -f deploy/Dockerfile -t mars-hosted:local .`.
+From a clean checkout on Linux amd64 with Node 24 and npm, run
+`bash deploy/build-web.sh` first. The script uses Bun 1.4.5 and the frozen lockfile,
+installing the build tool temporarily if needed. The runtime image receives only
+the hosted HTML, CSS and JS from the build. Then build from the repository root with `docker build -f deploy/Dockerfile -t mars-hosted:local .`.
 Run `bash deploy/check.sh mars-hosted:local` for a local smoke test. The check uses a
 temporary volume, a synthetic login secret and a random loopback port. It inspects
 the authorization redirect without sending a user to an identity provider.
@@ -186,8 +189,8 @@ installation behind HTTPS. Existing read or write grants cannot be reused.
    current workspace and member preconditions and JSON
    `{"name":"Pi on laptop","role":"published"}`. Only shared groups are
    eligible. Store the one-time result in the local connector's protected file.
-   The existing connections list can revoke it. The new authorization form
-   awaits portal design approval.
+   The existing connections list can revoke it. The Clients page under `/app/` issues only published
+   read access for a shared group and lets the user revoke one device at a time.
 3. Use the existing Pi extension or the Codex stdio bridge. Give each device
    a distinct profile, for example:
 

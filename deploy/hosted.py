@@ -1,6 +1,7 @@
 """Run the scoped service on a private container network behind an HTTPS gateway."""
 import json
 import os
+import re
 import sys
 import threading
 from http.client import HTTPConnection
@@ -16,6 +17,8 @@ from ledger.coforge_login import BrowserLogin, CALLBACK, LOGIN, LOGOUT, SESSION
 from ledger.scoped import (BROWSER_SPACES_ROUTE, HOSTED_STATIC, PUBLISHED_ROUTE, TASK_RECALL_ROUTE,
                            SpaceCatalog, ScopedHandler)
 
+PORTAL = ROOT / "portal" / "dist"
+ASSET = re.compile(r"/app/assets/([a-zA-Z0-9_-]+\.(js|css))")
 PORT = 14244
 SECRET = Path("/run/secrets/mars_client_secret")
 
@@ -34,6 +37,24 @@ class HostedHandler(ScopedHandler):
                 self.result(200, (ROOT / "web" / filename).read_bytes(), mime)
                 return
             self.result(503, {"error": "Awaiting CoForge application registration"})
+            return
+        if self.command == "GET" and path == "/app":
+            self.result(308, {}, headers={"Location": "/app/"})
+            return
+        if self.command == "GET" and path.startswith("/app/"):
+            asset = ASSET.fullmatch(path)
+            if path == "/app/":
+                filename, mime = PORTAL / "index.html", "text/html; charset=utf-8"
+            elif asset:
+                filename = PORTAL / "assets" / asset[1]
+                mime = "text/javascript" if asset[2] == "js" else "text/css"
+            else:
+                self.result(404, {"error": "Unknown Web asset"})
+                return
+            if not filename.is_file():
+                self.result(404, {"error": "Web asset unavailable"})
+                return
+            self.result(200, filename.read_bytes(), mime)
             return
         if (path in HOSTED_STATIC or path in (LOGIN, LOGOUT, SESSION, CALLBACK)
                 or BROWSER_SPACES_ROUTE.fullmatch(path)
@@ -55,9 +76,11 @@ def main():
             if response.status != 200 or json.load(response) != app:
                 raise SystemExit("Unexpected MARS application manifest")
             if os.environ.get("MARS_MODE") == "hosted":
-                connection.request("GET", "/")
-                if connection.getresponse().status != 200:
-                    raise SystemExit("MARS portal is unavailable")
+                for path in ("/", "/app/"):
+                    connection.request("GET", path)
+                    page = connection.getresponse()
+                    if page.status != 200 or not page.read():
+                        raise SystemExit("MARS portal is unavailable")
         finally:
             connection.close()
         return

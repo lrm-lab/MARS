@@ -59,10 +59,12 @@ jobs:
       - name: Build and exercise the MARS Web portal
         working-directory: portal
         run: |
-          npm install --prefix "$RUNNER_TEMP/build-tools" --ignore-scripts --no-audit --no-fund @oven/bun-linux-x64@1.4.5
-          "$RUNNER_TEMP/build-tools/node_modules/@oven/bun-linux-x64/bin/bun" install --frozen-lockfile --ignore-scripts
-          npm run build
+          bash ../deploy/build-web.sh
           LEDGER_PLAYWRIGHT="$RUNNER_TEMP/web/node_modules/playwright" npm test
+      - name: Validate the same-origin hosted image on loopback
+        run: |
+          docker build -f deploy/Dockerfile -t mars-hosted:ci .
+          LEDGER_PLAYWRIGHT="$RUNNER_TEMP/web/node_modules/playwright" bash deploy/check.sh mars-hosted:ci
       - name: Test Pi and Codex with local inference fixtures
         run: |
           npm install --prefix "$RUNNER_TEMP/clients" --ignore-scripts --no-audit --no-fund \

@@ -38,12 +38,18 @@ def selection(path):
     } or type(profile["version"]) is not int or profile["version"] != 1:
         raise ValueError("Invalid startup profile")
     runtime = profile.get("runtime", {})
-    if (not isinstance(runtime, dict) or runtime.keys() - {"capture", "tools", "sessionsRoot", "model"}
+    if (not isinstance(runtime, dict) or runtime.keys() - {"capture", "tools", "sessionsRoot", "model", "sourceSessions", "backupSessions"}
             or not all(type(runtime.get(flag, False)) is bool for flag in ("capture", "tools"))
             or not isinstance(runtime.get("sessionsRoot", {}), dict)
             or not isinstance(runtime.get("model", {}), dict)
             or not all(isinstance(v, str) for v in runtime.get("model", {}).values())):
         raise ValueError("Invalid private runtime")
+    for option in ("sourceSessions", "backupSessions"):
+        grants = runtime.get(option, {})
+        if (not isinstance(grants, dict) or grants.keys() - {"pi", "codex"}
+                or any(not isinstance(ids, list) or any(not isinstance(s, str) or not s.strip() or s == "*"
+                                                        for s in ids) for ids in grants.values())):
+            raise ValueError("Expected exact private session IDs")
     if not legacy_ready(profile["legacy"]):
         raise PermissionError("Resolve the legacy backend on the original host first")
     return profile

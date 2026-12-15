@@ -186,8 +186,10 @@ export default function memoryLedger(pi) {
     schema({ query: text, collection: text, source: text }, ["query"]), args =>
       request("search?" + new URLSearchParams({ space, q: args.query, collection: args.collection || "",
         source: args.source || "", mode: "hybrid", limit: "12" }), undefined, 14000));
-  register("ledger_read", "Read an exact conversation passage, memory or note. Pass message_id and text_offset from a search hit.",
-    schema({ id: text, offset: { type: "integer", minimum: 0 }, message_id: text,
+  register("ledger_read", "MARS_PRIVATE_STARTUP" in process.env ?
+    "Read a private fact. Only when verifying a source, set original=true for a permitted live message." :
+    "Read an exact conversation passage, memory or note. Pass message_id and text_offset from a search hit.",
+    schema({ id: text, ...("MARS_PRIVATE_STARTUP" in process.env ? { original: { type: "boolean" } } : {}), offset: { type: "integer", minimum: 0 }, message_id: text,
       text_offset: { type: "integer", minimum: 0 } }, ["id"]), async args => {
       const query = args.message_id ? "?" + new URLSearchParams({ message_id: args.message_id,
         text_offset: String(args.text_offset || 0) }) : "";

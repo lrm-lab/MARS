@@ -8,6 +8,7 @@ from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
 import threading
+from unittest.mock import patch
 from uuid import uuid4
 
 from connectors_smoke import ROOT, InferenceFixture, configure_codex, cli, find_hits
@@ -145,8 +146,8 @@ def main():
                 else:
                     assert "BRIEF_"+client.tag in text and "local-"+client.tag in text, client.tag
             return results
-        parallel(lambda c:c.run("PROJECTDAY_"+c.tag+" Thursday"))
-        parallel(lambda c:c.run("Followup_"+c.tag,True))
+        parallel(lambda c:c.run("Decision: PROJECTDAY_"+c.tag+" Thursday. Temporary OMIT_CODEX"))
+        parallel(lambda c:c.run("Important: Followup_"+c.tag,True))
         assert len({c.session for c in clients}) == 3
         print("Cold + resume: distinct sessions, personal skill visible, local skills and briefs isolated",flush=True)
         result = parallel(lambda c:c.run("CODEX_PRIVATE_PROBE" if c!=personal else "Personal follow-up"))
@@ -162,9 +163,19 @@ def main():
             assert "PROJECTDAY_"+c.tag in json.dumps(outputs[1])
             with c.owner.session(startup=True):
                 with c.owner.bound(c.space).store.connect() as db:
-                    turns = " ".join(r[0] for r in db.execute("SELECT body FROM private_turns"))
+                    turns = " ".join(r[0] for r in db.execute("SELECT document FROM private_revisions"))
+                    assert "OMIT_CODEX" not in turns
                     assert "Followup_"+c.tag in turns and "PROJECTDAY_"+c.tag in turns
-        print("Stop capture and fresh Codex MCP deep6 with simulated embeddings + exact source read: each Agent found only its own turn",flush=True)
+            from ledger.private_recall import tool
+            hit = next(i for i in hits if "PROJECTDAY_" + c.tag in str(i))
+            assert "OMIT_CODEX" not in str(outputs)
+            profile = json.loads(c.profile.read_text())
+            profile["runtime"]["sourceSessions"] = {"codex": [hit["session"]]}
+            save(c.profile, profile)
+            with patch.dict(os.environ, MARS_PRIVATE_STARTUP=str(c.profile)):
+                source = tool("codex", c.session, str(c.project), "ledger_read", dict(id=hit["id"], original=True))
+                assert "OMIT_CODEX" in source["message"]["text"]
+        print("Stop capture and fresh Codex MCP deep6 with simulated embeddings + structured read: each Agent found only its own turn",flush=True)
         a.op("stop",confirmedStopped=True,reason="manual")
         a.op("restore")
         a.op("confirm")
@@ -173,12 +184,12 @@ def main():
         b.op("stop",confirmedStopped=True,reason="manual")
         b.op("reconnect",newInstallation=str(uuid4()))
         b.op("started",confirmedStarted=True)
-        paused = list(pool.map(lambda c: c.run("DO_NOT_CAPTURE"), [a,b]))
+        paused = list(pool.map(lambda c: c.run("Important: DO_NOT_CAPTURE"), [a,b]))
         for c, request in zip([a,b], paused):
             assert "BRIEF_" not in json.dumps(request)
             with c.owner.session(startup=True):
                 with c.owner.bound(c.space).store.connect() as db:
-                    assert not db.execute("SELECT 1 FROM private_turns WHERE body LIKE '%DO_NOT_CAPTURE%'").fetchone()
+                    assert not db.execute("SELECT 1 FROM private_revisions WHERE document LIKE '%DO_NOT_CAPTURE%'").fetchone()
         final = json.dumps(personal.run("Personal only"))
         assert "ledger_search" not in final and "BRIEF_" not in final and baseline()==before
         print("Native restore and revoked old profile: no new injection or capture. Personal config, hooks and skill unchanged.")

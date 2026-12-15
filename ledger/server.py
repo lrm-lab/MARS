@@ -165,13 +165,10 @@ class Handler(JsonHandler):
                 result = db.stats(space)
             case "GET", ["context"]:
                 result = db.context(space, query.get("project", ""), query.get("q", ""))
-                if result["recent_memories"] or result["pinned"]:
-                    items, _, _, _, _, claims = knowledge.read(space)
-                    pairs = knowledge.conflicts(space, items, claims)
-                    for memory in result["recent_memories"] + result["pinned"]:
-                        flags = [pair for pair in pairs if memory["id"] in (pair["older"]["id"], pair["newer"]["id"])][:3]
-                        if flags:
-                            memory["conflicts"] = flags
+            case "GET", ["timeline"]:
+                result = knowledge.timeline(space, entry=query.get("entry", ""), axis=query.get("axis", "event"),
+                                            until=query.get("until", ""), query=query.get("q", ""),
+                                            offset=query.get("offset", 0))
             case "GET", ["search"]:
                 result = intelligence.search(space, query.get("collection", ""), query.get("q", ""),
                                    query.get("source", ""), query.get("limit", 50), query.get("offset", 0), query.get("mode", ""))
@@ -191,7 +188,7 @@ class Handler(JsonHandler):
                         if points:
                             result["summaries"].append(points)
                 if result["collection"] == "memories":
-                    items, _, _, _, _, claims = knowledge.read(result["space"])
+                    items, _, _, _, _, claims = knowledge.read(result["space"], active_only=True)
                     pairs = knowledge.conflicts(result["space"], items, claims)
                     evolution = knowledge.evolution(items, claims, pairs)
                     result["evidence_status"] = knowledge.evidence_status(items.get(entry_id, result), items, evolution)
@@ -244,7 +241,8 @@ class Handler(JsonHandler):
             case "PATCH", ["knowledge", "drafts", identifier]:
                 result = review_draft(db, data.get("space", "default"), identifier, data.get("state"), data)
             case "PATCH", ["conflicts", conflict_id]:
-                result = knowledge.review(data.get("space", "default"), conflict_id, data.get("resolution", ""))
+                result = knowledge.review(data.get("space", "default"), conflict_id, data.get("resolution", ""),
+                                          expected=data.get("revision"), preview=data.get("preview") is True)
             case "POST", ["topics"]:
                 result = intelligence.synthesize_topic(data)
             case "POST", ["topics", topic_id]:

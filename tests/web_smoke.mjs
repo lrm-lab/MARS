@@ -135,8 +135,18 @@ try {
   await page.getByRole("link", { name: "知识图谱" }).click();
   await page.getByRole("heading", { name: "记忆分歧" }).waitFor();
   await page.getByRole("combobox", { name: "处理方式" }).selectOption("newer_current");
+  await page.getByText("保存后采用 · 20 min", { exact: true }).waitFor();
   await page.getByRole("button", { name: "保存判断" }).click();
   await page.getByText("已保存分歧判断").waitFor();
+  const timeline = page.locator("#content .timeline");
+  await timeline.locator(".time-cap strong").filter({ hasText: "20 min" }).waitFor();
+  await timeline.getByRole("button", { name: "修正判断" }).click();
+  await timeline.getByRole("button", { name: "撤销判断" }).click();
+  await timeline.locator(".time-cap.uncertain").waitFor();
+  await timeline.getByRole("button", { name: "核对分歧" }).click();
+  await timeline.getByLabel("处理方式").selectOption("newer_current");
+  await timeline.getByRole("button", { name: "保存判断" }).click();
+  await timeline.locator(".time-cap strong").filter({ hasText: "20 min" }).waitFor();
   await page.getByRole("button", { name: "综合 3 条证据" }).click();
   dialog = page.getByRole("dialog");
   await dialog.getByLabel("专题标题").fill("缓存配置参考");
@@ -183,6 +193,26 @@ try {
   await conflict.getByRole("button", { name: "取消", exact: true }).click();
   await importTranscript("更新后的正文", modifiedAt + 1);
   await page.getByLabel("记录详情").getByText("更新后的正文", { exact: true }).waitFor();
+  await page.getByRole("button", { name: /新建记忆/ }).click();
+  dialog = page.getByRole("dialog");
+  await dialog.getByLabel("标题").fill("补录的决定");
+  await dialog.getByLabel("正文").fill("客户评审会的时间是周三。");
+  await dialog.getByLabel(/发生时间/).fill("2022-01-05T10:30");
+  await dialog.getByRole("button", { name: "保存", exact: true }).click();
+  await page.locator("#detail .timeline .time-cap").getByText("周三").waitFor();
+  await page.getByRole("link", { name: "知识图谱", exact: true }).click();
+  await timeline.getByLabel("截至日期").fill("2022-01-06");
+  await timeline.locator(".time-cap").getByText("周三").waitFor();
+  await page.getByText("筛选结果 · 1 个节点 · 0 条关联").waitFor();
+  await timeline.getByLabel("回看视角").selectOption("recorded");
+  await timeline.getByText("这个范围内没有可回看的事实。").waitFor();
+  await timeline.getByRole("button", { name: "回到现在" }).click();
+  await timeline.getByLabel("筛选时间线").fill("客户评审会");
+  await timeline.locator(".time-cap").getByText("周三").waitFor();
+  for (const width of [340, 390, 900, 1440]) {
+    await page.setViewportSize({ width, height: 880 });
+    assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "Timeline overflow at " + width);
+  }
   assert.deepEqual(errors, []);
   if (process.env.LEDGER_SCREENSHOT) {
     await page.setViewportSize({ width: 390, height: 880 });

@@ -172,7 +172,9 @@ function appendItems(list, items, route) {
       item.topic_state ? tag({ pending: "待审核", confirmed: "已确认", dismissed: "已忽略" }[item.topic_state], item.topic_state === "pending" ? "library" : "") : null,
       item.topic_source_count ? tag(`${item.topic_source_count} 条来源`) : null,
       item.graph_match ? tag(item.graph_match.relation ? `${item.graph_match.via} · ${item.graph_match.relation} · ${item.graph_match.entity}` : `实体 ${item.graph_match.entity}`, "entity") : null,
-      item.conflicts?.some(pair => pair.resolution === "open") ? tag("有待核对的值", "library") : null,
+      item.facts?.some(f => f.status === "historical") ? tag(item.facts.every(f => f.status === "historical")
+        ? "历史记录" : "含历史值") : null,
+      item.facts?.some(fact => fact.status === "disputed") ? tag("有待核对的值", "library") : null,
       ...item.tags.slice(0, 3).map(label => tag(label)));
     const link = anchor(h("div", "record-title", item.title), itemHref({ ...item, collection: route || item.collection }),
       "record" + (item.id === selected ? " active" : ""));
@@ -349,6 +351,14 @@ function entryEditor(item = {}, source = null) {
   const pinned = h("input", "");
   pinned.type = "checkbox";
   pinned.checked = Boolean(item.pinned);
+  const eventTime = input("event_time", "");
+  eventTime.type = "datetime-local";
+  eventTime.step = "any";
+  if (item.event_time) {
+    const time = new Date(item.event_time);
+    eventTime.value = new Date(time.getTime() - time.getTimezoneOffset() * 60000).toISOString().slice(0, -1);
+  }
+  const originalTime = eventTime.value;
   const elements = [field("标题", title)];
   if (collection === "library" && !item.id) {
     const file = h("input", "");
@@ -364,7 +374,9 @@ function entryEditor(item = {}, source = null) {
     elements.push(field("导入文本文件（可选）", file));
   }
   if (collection !== "threads") elements.push(field("正文", body));
-  if (collection === "memories") elements.push(field("类型", kind));
+  if (collection === "memories") elements.push(field("类型", kind),
+    field("发生时间（可选，使用本地时区）", eventTime),
+    h("p", "time-note", "填写作出决定或发生变化的时间。留空时参考原消息时间，再参考录入时间。"));
   elements.push(field("标签（逗号分隔）", tags));
   if (item.id && !item.origin && collection !== "topics") elements.push(field("归属空间", target));
   if (source) elements.push(h("p", "description", "来源 · " + source.title));
@@ -373,7 +385,10 @@ function entryEditor(item = {}, source = null) {
     const labels = tags.value.split(/[,，]/).map(value => value.trim()).filter(Boolean);
     const data = { collection, title: title.value, space: target.value, tags: labels, pinned: pinned.checked };
     if (collection !== "threads") data.body = body.value;
-    if (collection === "memories") data.kind = kind.value;
+    if (collection === "memories") {
+      data.kind = kind.value;
+      if (eventTime.value !== originalTime) data.event_time = eventTime.value ? new Date(eventTime.value).toISOString() : "";
+    }
     if (source) {
       data.origin = source.id;
       if (source.messageId) data.origin_message = source.messageId;
@@ -635,8 +650,133 @@ async function settings() {
 
 }
 
+function timePanel(first, entry = "", updateGraph = null) {
+  const axis = optionsList([["event", "按发生时间"], ["recorded", "按录入时间"]], "event", "回看视角");
+  const day = input("until", "");
+  day.type = "date";
+  day.setAttribute("aria-label", "截至日期");
+  const term = input("timeline-query", "", { placeholder: "筛选事项、项目或值" });
+  term.type = "search";
+  term.setAttribute("aria-label", "筛选时间线");
+  const note = h("p", "time-note");
+  const body = h("div", "time-body");
+  const count = h("small", "time-note");
+  const pages = h("div", "actions");
+  const reset = button("回到现在", () => { day.value = ""; return load(); }, "ghost");
+  let selectedFact = "";
+  let sequence = 0;
+  const owner = space;
+  const root = h("section", entry ? "timeline subsection" : "timeline card",
+    h("div", "panel-head", h(entry ? "h3" : "h2", "", "记忆时间线"), count),
+    h("div", "time-filter", entry ? null : term, axis, day, reset), note, body, pages);
+
+  function draw(data, offset) {
+    const past = Boolean(day.value);
+    if (updateGraph) updateGraph(data.graph);
+    reset.hidden = !past;
+    count.textContent = data.total + " 项事实";
+    note.textContent = axis.value === "recorded"
+      ? "按录入先后查看。回看仅含当日已保存且此后未编辑的记录和当时已有时间戳的判断。"
+      : "按发生时间查看，未填写时依次参考原消息和录入时间。补录和后来的判断也会计入。";
+    if (past) note.textContent += " 截至所选日期当天结束（本地时间）。";
+    pages.replaceChildren();
+    if (data.total > 12) {
+      pages.append(h("span", "time-note", (offset + 1) + "–" + (offset + data.items.length) + " / " + data.total));
+      if (offset) pages.append(button("上一组", () => load(offset - 12), "ghost"));
+      if (offset + 12 < data.total) pages.append(button("下一组", () => load(offset + 12), "ghost"));
+    }
+    if (!data.items.length) {
+      body.replaceChildren(empty(past || term.value ? "这个范围内没有可回看的事实。" : "在长期记忆中记录事项，例如“评审会的时间是周四。”"));
+      return;
+    }
+    const picker = h("div", "time-picker");
+    const focus = h("div", "time-focus");
+    const name = g => [g.entity, g.property].join(" · ");
+    const scope = g => [g.project, g.scope].filter(Boolean).join(" · ");
+    const choose = group => {
+      selectedFact = group.id;
+      for (const pick of picker.children) pick.setAttribute("aria-pressed", String(pick.dataset.id === group.id));
+      const state = group.disputed ? "待核对" : group.values.length > 1 ? "分别适用" : past ? "截至当日" : "当前结论";
+      const cap = h("div", group.disputed ? "time-cap uncertain" : "time-cap",
+        h("div", "record-meta", tag(state, group.disputed ? "library" : "memories"), name(group)),
+        h("strong", "", group.values.join(" / ")), scope(group) ? h("small", "", scope(group)) : null);
+      const list = h("ol", "time-steps");
+      let previous;
+      for (const event of group.events) {
+        const before = previous?.run === event.run_id && previous.origin;
+        const origin = event.origin || event.id;
+        const label = { historical: "已替代", disputed: "待核对", current: "现行" }[event.status];
+        const basis = { event_time: "发生", evidence_time: "原消息", created_at: "发生时间未填", unknown: "时间未知" }[event.basis];
+        const when = event.basis === "created_at" || event.basis === "unknown" ? basis : basis + " " + timestamp(event.event_time);
+        const recorded = "录入 " + timestamp(event.recorded_at);
+        const links = h("div", "time-links", anchor(event.title, itemHref(event)));
+        if (event.origin && event.origin_message) links.append(anchor("原文 ↗",
+          itemHref({ collection: "threads", id: event.origin, message_id: event.origin_message })));
+        const line = h("li", "time-step " + event.status,
+          h("div", "time-point", h("strong", "", event.value), tag(label, event.status === "disputed" ? "library" :
+            event.status === "current" ? "memories" : "tag"),
+            before && before !== origin ? tag("再次确认", "entity") : null),
+          h("div", "time-stamps", ...((axis.value === "event" ? [when, recorded] : [recorded, when])
+            .map(text => h("span", "", text)))), links);
+        if (event.quote) line.append(h("details", "time-quote", h("summary", "", "证据摘录"), h("p", "", event.quote)));
+        list.append(line);
+        previous = { run: event.run_id, origin };
+      }
+      const trail = h("details", "time-trail", h("summary", "", "变更经过 · " + group.events.length + " 条记录"), list);
+      trail.open = !entry || group.events.length < 4;
+      focus.replaceChildren(cap, trail);
+      if (!past && group.conflicts.length) {
+        const revise = h("div", "time-revise");
+        const toggle = button(group.disputed ? "核对分歧" : "修正判断", () => {
+          revise.hidden = !revise.hidden;
+          toggle.setAttribute("aria-expanded", String(!revise.hidden));
+          if (!revise.childElementCount) revise.append(...group.conflicts.map(conflictPanel));
+        });
+        revise.hidden = true;
+        toggle.setAttribute("aria-expanded", "false");
+        focus.append(toggle, revise);
+      }
+    };
+    for (const group of data.items) {
+      const pick = button("", () => choose(group), "time-pick");
+      pick.dataset.id = group.id;
+      pick.append(h("strong", "", name(group)), h("small", "", (group.disputed ? "待核对 · " : "") + group.values.join(" / ")),
+        scope(group) ? h("small", "", scope(group)) : null);
+      picker.append(pick);
+    }
+    body.replaceChildren(...(data.items.length > 1 ? [picker, focus] : [focus]));
+    choose(data.items.find(group => group.id === selectedFact) || data.items[0]);
+  }
+
+  async function load(offset = 0) {
+    const seq = ++sequence;
+    const until = day.value ? new Date(day.value + "T23:59:59.999").toISOString().replace(".999Z", ".999999Z") : "";
+    body.setAttribute("aria-busy", "true");
+    try {
+      const data = await request("timeline", { space: owner, entry, axis: axis.value, q: term.value, until, offset });
+      if (seq === sequence && owner === space) draw(data, offset);
+    } catch (error) {
+      if (seq === sequence) {
+        body.replaceChildren(h("p", "error", error.message));
+        pages.replaceChildren();
+      }
+    } finally {
+      if (seq === sequence) body.removeAttribute("aria-busy");
+    }
+  }
+  for (const field of [day, axis]) field.addEventListener("change", () => load());
+  let debounce;
+  term.addEventListener("input", () => {
+    clearTimeout(debounce);
+    debounce = setTimeout(() => load(), 200);
+  });
+  draw(first, 0);
+  return root;
+}
+
 async function graph() {
-  const [data, knowledge, drafts] = await Promise.all([request("graph"), request("knowledge"), request("knowledge/drafts")]);
+  const [data, knowledge, drafts, timeline] = await Promise.all([
+    request("graph"), request("knowledge"), request("knowledge/drafts"), request("timeline")]);
   const virtual = new Map(knowledge.entities.slice(0, 28).map(entity => [entity.key, {
     id: "entity:" + entity.key, title: entity.name, collection: "entity",
   }]));
@@ -657,17 +797,30 @@ async function graph() {
     if (visible.has(edge.from.id) && visible.has(edge.to.id))
       data.edges.push({ a: edge.from.id, b: edge.to.id, relation: evolutionLabels[edge.type] });
   }
-  const canvas = h("canvas", "graph");
-  canvas.setAttribute("role", "img");
-  canvas.setAttribute("aria-label", "当前空间的知识图谱。图下方可用键盘打开记录。");
-  const choices = optionsList([["", "打开一条图谱记录"], ...data.nodes.map(node => [node.id, node.title])], "", "打开一条图谱记录");
-  choices.addEventListener("change", () => {
-    const item = data.nodes.find(node => node.id === choices.value);
-    if (item) openGraphNode(item);
-  });
-  const panel = h("section", "card graph-layout", h("div", "graph-legend", ...[...collections, "entity"].map(item => tag(labels[item], item))),
-    data.nodes.length ? canvas : empty("新增带来源或标签的记录后，关联会显示在这里。"), data.nodes.length ? choices : null);
-  if (data.nodes.length) requestAnimationFrame(() => { if (canvas.isConnected) paintGraph(canvas, data); });
+  const panel = h("section", "card graph-layout");
+  const title = heading("知识图谱", "当前空间");
+  function drawGraph(filtered) {
+    const graphData = filtered || data;
+    const { nodes, edges } = graphData;
+    const caption = (filtered ? "筛选结果 · " : "") + nodes.length + " 个节点 · " + edges.length + " 条关联";
+    title.querySelector(".description").textContent = caption;
+    graphObserver?.disconnect();
+    if (!nodes.length) {
+      panel.replaceChildren(empty(filtered ? "没有符合条件的记忆。" : "新增带来源或标签的记录后，关联会显示在这里。"));
+      return;
+    }
+    const canvas = h("canvas", "graph");
+    canvas.setAttribute("role", "img");
+    canvas.setAttribute("aria-label", "当前空间的知识图谱。图下方可用键盘打开记录。");
+    const choices = optionsList([["", "打开一条图谱记录"], ...nodes.map(node => [node.id, node.title])], "", "打开一条图谱记录");
+    choices.addEventListener("change", () => {
+      const item = nodes.find(node => node.id === choices.value);
+      if (item) openGraphNode(item);
+    });
+    panel.replaceChildren(filtered ? h("p", "time-note", "显示符合时间线筛选的记忆及演进关系，最多 80 条。") :
+      h("div", "graph-legend", ...[...collections, "entity"].map(item => tag(labels[item], item))), canvas, choices);
+    requestAnimationFrame(() => { if (canvas.isConnected) paintGraph(canvas, graphData); });
+  }
   const relationships = h("section", "card", h("h2", "", "实体关系"));
   relationships.append(...(knowledge.relations.length ? knowledge.relations.map(edge => h("p", "relation",
     h("span", "", `${edge.subject} → ${edge.relation} → ${edge.object}`), anchor("查看证据", itemHref({ id: edge.entry, collection: "memories" })))) :
@@ -685,8 +838,12 @@ async function graph() {
       h("small", "", group.evidence_count + " 条关联记忆")))) : null;
   const suggestions = h("section", "card", h("h2", "", "后台审核"), ...(drafts.length
     ? drafts.map(draftPanel) : [empty("当前没有待整理的反复做法、规则或重复记录。")]));
-  return h("div", "", heading("知识图谱", data.nodes.length + " 个节点 · " + data.edges.length + " 条关联"),
-    h("div", "stack", panel, communities, relationships, conflicts, evolution, topics, suggestions));
+  const current = h("div", "stack", communities, relationships, conflicts, evolution, topics, suggestions);
+  const history = timePanel(timeline, "", filtered => {
+    current.hidden = Boolean(filtered);
+    drawGraph(filtered);
+  });
+  return h("div", "", title, h("div", "stack", history, panel, current));
 }
 
 const evolutionLabels = { replaces: "替代", enriches: "补充", confirms: "印证", challenges: "有分歧" };
@@ -731,15 +888,31 @@ function conflictPanel(pair) {
   const statuses = [["open", "待核对"], ["newer_current", "采用较新记忆"], ["older_current", "保留较早记忆"],
     ["separate_contexts", "分别适用于不同情况"]];
   const resolution = optionsList(statuses, pair.resolution, "处理方式");
+  const impact = h("p", "time-note");
+  const payload = () => ({ space, resolution: resolution.value, revision: pair.revision });
+  const save = async value => {
+    await api("conflicts/" + pair.id, { method: "PATCH", data: { ...payload(), resolution: value } });
+    toast("已保存分歧判断");
+    await render(true);
+  };
+  let sequence = 0;
+  resolution.addEventListener("change", async () => {
+    const seq = ++sequence;
+    impact.textContent = "正在预览…";
+    try {
+      const result = await api("conflicts/" + pair.id, { method: "PATCH", data: { ...payload(), preview: true } });
+      if (seq === sequence) impact.textContent = "保存后" + (result.disputed ? "仍需核对" : "采用") + " · " + result.values.join(" / ");
+    } catch (error) {
+      if (seq === sequence) impact.textContent = error.message;
+    }
+  });
   return h("article", "knowledge-item", h("strong", "", `${pair.entity} · ${pair.property}`),
-    pair.scope ? h("p", "record-meta", pair.scope) : null,
+    pair.cycle ? h("p", "error", "旧判断形成循环，请重新核对。") : null,
+    h("p", "record-meta", [...new Set([pair.project, pair.scope].filter(Boolean))].join(" · ")),
     ...[["较早", pair.older], ["较新", pair.newer]].map(([label, part]) => h("p", "prose",
       `${label}记录 · ${part.value} · `, anchor(part.title, itemHref(part)))),
-    h("div", "actions", resolution, button("保存判断", async () => {
-      await api("conflicts/" + pair.id, { method: "PATCH", data: { space, resolution: resolution.value } });
-      toast("已保存分歧判断");
-      await render(true);
-    })));
+    h("div", "actions", resolution, button("保存判断", () => save(resolution.value)),
+      pair.resolution !== "open" || pair.cycle ? button("撤销判断", () => save("open"), "ghost") : null), impact);
 }
 
 function paintGraph(canvas, data) {
@@ -886,6 +1059,13 @@ async function showDetail(id, messageId = "") {
       toast("记录已删除");
     }, "ghost danger"));
     details.append(actions);
+    if (item.collection === "memories") {
+      const timeline = await request("timeline", { entry: id });
+      if (run !== detailGeneration) return;
+      if (timeline.total) details.append(timePanel(timeline, id));
+      else details.append(h("div", "time-stamps", item.event_time ? "发生 " + timestamp(item.event_time) : null,
+        "录入 " + timestamp(item.created_at)));
+    }
     if (item.project) details.append(h("p", "record-meta clip", item.project));
     if (item.origin) details.append(h("p", "record-meta",
       anchor("查看来源", itemHref({ ...(item.origin_record || { collection: "threads", id: item.origin }),

@@ -3,9 +3,12 @@ import json
 import re
 import unicodedata
 from collections import defaultdict, deque
+from contextlib import nullcontext
 from datetime import datetime, timezone
 from decimal import Decimal
 from itertools import combinations, product
+
+from .evolution import claim_states, project
 
 
 def normalize(value):
@@ -42,7 +45,7 @@ def direct_profile(item):
     relations = []
     patterns = (
         r"(?m)^([^\n|]{1,85})\|[ \t]*([^=\n]{1,85})=[ \t]*([^\n]{1,160})$",
-        r"(?m)^([^。；！\n|]{1,38})的([^。；！\n|]{1,30}?)[ \t]*(?:设为|改为|为|是)[ \t]*([^。；！\n]{1,110})[。；！]?$",
+        r"(?m)(?:^|(?<=[。；！]))([^。；！\n|]{1,38})的([^。；！\n|]{1,30}?)[ \t]*(?:设为|改为|为|是)[ \t]*([^。；！\n]{1,110})(?:[。；！]|$)",
         r"(?im)^([\w.-]{1,35})[ \t]+([a-z][a-z _-]{0,35}?)[ \t]+(?:is now|is|was set to|is set to)[ \t]+([^\n.!?]{1,110})[.!]?$",
     )
     for pattern in patterns:
@@ -82,16 +85,41 @@ def compact_record(item):
     return {key: item[key] for key in ("id", "title", "source", "collection", "origin", "origin_message")}
 
 
-def evidence_order(item):
-    for value in (item.get("evidence_time"), item["created_at"]):
+def digest(parts):
+    return hashlib.sha256(json.dumps(parts).encode()).hexdigest()[:32]
+
+
+def event_timestamp(value):
+    if value == "":
+        return ""
+    if not isinstance(value, str) or len(value) > 48:
+        raise ValueError("Invalid event time")
+    instant = datetime.fromisoformat(value)
+    if instant.tzinfo is None:
+        raise ValueError("Event time must include a timezone")
+    try:
+        return instant.astimezone(timezone.utc).isoformat(timespec="microseconds")
+    except OverflowError as exc:
+        raise ValueError("Invalid event time") from exc
+
+
+def event_clock(item):
+    for key in ("event_time", "evidence_time", "created_at"):
+        value = item.get(key)
         if not value:
             continue
         try:
-            instant = datetime.fromisoformat(value.replace("Z", "+00:00"))
-            return (instant.replace(tzinfo=timezone.utc) if instant.tzinfo is None else instant).timestamp(), item["id"]
-        except ValueError:
+            instant = datetime.fromisoformat(value)
+            if instant.tzinfo is None:
+                instant = instant.replace(tzinfo=timezone.utc)
+            return instant.astimezone(timezone.utc).isoformat(timespec="microseconds"), key
+        except (ValueError, OverflowError):
             continue
-    return 0, item["id"]
+    return "1970-01-01T00:00:00.000000+00:00", "unknown"
+
+
+def evidence_order(item):
+    return datetime.fromisoformat(event_clock(item)[0]).timestamp(), item["created_at"], item["id"]
 
 
 def independent(items, identifiers):
@@ -117,8 +145,8 @@ class Knowledge:
     def __init__(self, store):
         self.store = store
 
-    def read(self, space, *, active_only=False):
-        with self.store.connect() as db:
+    def read(self, space, *, active_only=False, connection=None, axis="event", cutoff=""):
+        with self.store.connect() if connection is None else nullcontext(connection) as db:
             items = [self.store.unpack(row) for row in db.execute("""SELECT e.*,p.metadata,
                 (SELECT time FROM messages m WHERE m.thread=e.origin AND m.id=e.origin_message) AS evidence_time FROM entries e
                 LEFT JOIN knowledge_profiles p ON p.entry=e.id AND p.stamp=e.updated_at
@@ -127,12 +155,16 @@ class Knowledge:
                 ORDER BY e.created_at,e.id""", (space, active_only))]
         by_id, names, aliases, mentions, relations, claims = {}, {}, defaultdict(set), defaultdict(set), [], []
         for item in items:
+            if cutoff and (event_clock(item)[0] if axis == "event" else item["updated_at"]) > cutoff:
+                continue
             identifier = item["id"]
             by_id[identifier] = item
             profile = direct_profile(item)
             metadata = item.pop("metadata")
             item["profile_analyzed"] = metadata is not None
             explicit = json.loads(metadata) if metadata else {}
+            if axis == "recorded" and cutoff and explicit.get("recorded_at", "") > cutoff:
+                explicit = {}
             scoped = {(normalize(claim["entity"]), normalize(claim["property"]), equal_value(claim["value"]))
                       for claim in explicit.get("claims", []) if claim["scope"]}
             profile["claims"] = [claim for claim in profile["claims"] if
@@ -160,8 +192,18 @@ class Knowledge:
         for relation in relations:
             relation.update({f"{key}_key": resolved.get(normalize(relation[key]), normalize(relation[key]))
                              for key in ("subject", "object")})
-        for claim in claims:
+        # Consecutive confirmations share a decision. A different intervening
+        # value starts another run, so changing back remains a fresh report.
+        last = {}
+        for claim in sorted(claims, key=lambda c: evidence_order(by_id[c["entry"]])):
             claim["entity_key"] = resolved.get(normalize(claim["entity"]), normalize(claim["entity"]))
+            claim["fact_id"] = digest([by_id[claim["entry"]]["project"], claim["entity_key"],
+                                       normalize(claim["property"]), normalize(claim["scope"])])
+            key, value = claim["fact_id"], equal_value(claim["value"])
+            claim["claim_id"] = digest([key, claim["entry"], value])
+            if key not in last or last[key][0] != value:
+                last[key] = (value, claim["claim_id"])
+            claim["run_id"] = last[key][1]
         return by_id, names, resolved, mentions, relations, claims
 
     def save_profile(self, entry_id, data, expected=None):
@@ -179,48 +221,167 @@ class Knowledge:
         with self.store.connect() as db:
             row = db.execute("SELECT metadata FROM knowledge_profiles WHERE entry=? AND stamp=?",
                              (item["id"], item["updated_at"])).fetchone()
-        return {"inferred": direct_profile(item), "explicit": json.loads(row["metadata"]) if row else None}
+        explicit = json.loads(row["metadata"]) if row else None
+        if explicit:
+            explicit.pop("recorded_at", None)
+        return {"inferred": direct_profile(item), "explicit": explicit}
 
-    def conflicts(self, space, by_id, claims):
+    def prune_reviews(self, db, entry):
+        """Retain decisions on unrelated facts when one record contains several."""
+        saved = db.execute("SELECT id,space FROM knowledge_resolutions WHERE older=? OR newer=?",
+                           (entry, entry)).fetchall()
+        if not saved:
+            return
+        space = saved[0]["space"]
+        items, *_, claims = self.read(space, connection=db)
+        keys = {c["fact_id"] for c in claims if c["entry"] == entry}
+        pairs = self.conflicts(space, items, [c for c in claims if c["fact_id"] in keys], connection=db)
+        valid = {pair["id"] for pair in pairs}
+        db.executemany("DELETE FROM knowledge_resolutions WHERE id=?",
+                       [(row["id"],) for row in saved if row["id"] not in valid])
+
+    def conflicts(self, space, by_id, claims, *, connection=None, recorded_until=None, proposed=None):
         groups = defaultdict(lambda: defaultdict(dict))
         for claim in claims:
-            entry = by_id[claim["entry"]]
-            key = (claim["entity_key"], normalize(claim["property"]), normalize(claim["scope"] or entry["project"]))
-            value = equal_value(claim["value"])
-            groups[key][value][entry["id"]] = claim
-        with self.store.connect() as db:
-            reviews = dict(db.execute("SELECT id,resolution FROM knowledge_resolutions WHERE space=?", (space,)))
+            groups[claim["fact_id"]][equal_value(claim["value"])][claim["entry"]] = claim
+        with self.store.connect() if connection is None else nullcontext(connection) as db:
+            if recorded_until:
+                # Old databases have no review timestamps. Never backdate an
+                # undated judgment into a recorded-time snapshot.
+                reviews = dict(db.execute("""SELECT e.conflict,e.resolution FROM review_events e
+                    JOIN knowledge_resolutions r ON r.id=e.conflict
+                    WHERE r.space=? AND e.changed_at<=? ORDER BY e.changed_at""", (space, recorded_until)))
+            else:
+                reviews = dict(db.execute("SELECT id,resolution FROM knowledge_resolutions WHERE space=?", (space,)))
+        if proposed:
+            reviews.update([proposed])
+        order = {key: evidence_order(item) for key, item in by_id.items()}
         result = []
-        for (entity, attribute, scope), groups_by_value in groups.items():
+        for fact_id, groups_by_value in groups.items():
             for left_claim, right_claim in (pair for left, right in combinations(groups_by_value.values(), 2)
                                              for pair in product(left.values(), right.values())):
                 if left_claim["entry"] == right_claim["entry"]:
                     continue
-                older, newer = sorted((left_claim, right_claim),
-                    key=lambda part: evidence_order(by_id[part["entry"]]))
-                signature = [entity, attribute, scope, older["entry"], equal_value(older["value"]), newer["entry"], equal_value(newer["value"])]
-                identifier = hashlib.sha256(json.dumps(signature).encode()).hexdigest()[:32]
-                result.append({"id": identifier, "entity": newer["entity"], "property": newer["property"], "scope": scope,
-                    "older": {**compact_record(by_id[older["entry"]]), "value": older["value"], "quote": older["quote"]},
-                    "newer": {**compact_record(by_id[newer["entry"]]), "value": newer["value"], "quote": newer["quote"]},
-                    "resolution": reviews.get(identifier, "open")})
-        result.sort(key=lambda row: evidence_order(by_id[row["newer"]["id"]]), reverse=True)
-        return sorted(result, key=lambda row: row["resolution"] != "open")
+                older, newer = sorted((left_claim, right_claim), key=lambda part: order[part["entry"]])
+                project_name = by_id[newer["entry"]]["project"]
+                scope = normalize(newer["scope"] or project_name)
+                # Preserve review IDs from existing databases.
+                signature = [newer["entity_key"], normalize(newer["property"]), scope,
+                             older["entry"], equal_value(older["value"]), newer["entry"], equal_value(newer["value"])]
+                identifier = digest(signature)
+                pair = {"id": identifier, "fact_id": fact_id, "entity": newer["entity"],
+                        "property": newer["property"], "scope": scope, "project": project_name,
+                        "resolution": reviews.get(identifier, "open")}
+                for side, claim in (("older", older), ("newer", newer)):
+                    item = by_id[claim["entry"]]
+                    pair[side] = {**compact_record(item), "value": claim["value"], "quote": claim["quote"],
+                                  "run_id": claim["run_id"], "updated_at": item["updated_at"], "space": space}
+                result.append(pair)
+        result.sort(key=lambda row: order[row["newer"]["id"]], reverse=True)
+        visible = project(result, checking=proposed[0] if proposed else None)
+        # Hash evidence once per claim, not once per pair.
+        revisions = defaultdict(list)
+        for claim in claims:
+            revisions[claim["fact_id"]].append((claim["claim_id"], claim["run_id"], claim["quote"],
+                                                by_id[claim["entry"]]["updated_at"]))
+        for row in result:
+            if row["id"] in reviews:
+                revisions[row["fact_id"]].append((row["id"], reviews[row["id"]]))
+        tokens = {key: digest(values) for key, values in revisions.items()}
+        for row in visible:
+            row["revision"] = tokens[row["fact_id"]]
+        return visible
 
-    def review(self, space, identifier, resolution):
+    def review(self, space, identifier, resolution, *, preview=False, expected=None):
         if resolution not in ("open", "newer_current", "older_current", "separate_contexts"):
             raise ValueError("Unknown conflict resolution")
-        items, _, _, _, _, claims = self.read(space)
-        match = next((row for row in self.conflicts(space, items, claims) if row["id"] == identifier), None)
-        if not match:
-            raise KeyError("Conflict no longer exists")
-        with self.store.connect(write=True) as db:
-            if any(self.store.need_entry(db, match[side]["id"])["updated_at"] != items[match[side]["id"]]["updated_at"]
-                   for side in ("older", "newer")):
-                raise ValueError("Conflict evidence changed. Reload before reviewing")
-            db.execute("""INSERT INTO knowledge_resolutions VALUES (?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET resolution=excluded.resolution""",
+        # Serialize the graph check with the write, including decisions on other
+        # edges. Checking just the two record revisions permits concurrent cycles.
+        with self.store.connect(write=not preview) as db:
+            if preview:
+                db.execute("BEGIN")
+            items, *_, claims = self.read(space, active_only=True, connection=db)
+            before = self.conflicts(space, items, claims, connection=db)
+            match = next((row for row in before if row["id"] == identifier), None)
+            if not match:
+                raise KeyError("分歧已变化或被后续判断解决，请刷新。")
+            token = match["revision"]
+            if expected is not None and expected != token:
+                raise ValueError("分歧已变化，请刷新后重新核对。")
+            after = self.conflicts(space, items, claims, connection=db, proposed=(identifier, resolution))
+            if preview:
+                states = claim_states(claims, after)
+                active = [f for facts in states.values() for f in facts
+                          if f["fact_id"] == match["fact_id"] and f["status"] != "historical"]
+                return {"values": list({equal_value(f["value"]): f["value"] for f in active}.values()),
+                        "disputed": any(f["status"] == "disputed" for f in active), "revision": token}
+            db.execute("""INSERT INTO knowledge_resolutions VALUES (?,?,?,?,?)
+                ON CONFLICT(id) DO UPDATE SET resolution=excluded.resolution""",
                 (identifier, space, match["older"]["id"], match["newer"]["id"], resolution))
-        return {**match, "resolution": resolution}
+            db.execute("INSERT INTO review_events VALUES (?,?,?)",
+                       (identifier, datetime.now(timezone.utc).isoformat(timespec="microseconds"), resolution))
+        return next((row for row in after if row["id"] == identifier), {**match, "resolution": resolution})
+
+    def timeline(self, space, *, entry="", axis="event", until="", query="", offset=0):
+        if axis not in ("event", "recorded"):
+            raise ValueError("Unknown timeline axis")
+        cutoff = event_timestamp(until)
+        offset = max(0, int(offset))
+        with self.store.connect() as db:
+            db.execute("BEGIN")
+            items, *_, claims = self.read(space, active_only=True, connection=db, axis=axis, cutoff=cutoff)
+            selection = claims
+            if entry and cutoff and entry not in items:
+                *_, selection = self.read(space, active_only=True, connection=db)
+            pairs = self.conflicts(space, items, claims, connection=db,
+                                   recorded_until=cutoff if axis == "recorded" else None)
+        selected = {claim["fact_id"] for claim in selection if claim["entry"] == entry} if entry else None
+        groups = {}
+        for key, facts in claim_states(claims, pairs).items():
+            item = items[key]
+            instant, basis = event_clock(item)
+            for claim in facts:
+                fact_id = claim["fact_id"]
+                if selected is not None and fact_id not in selected:
+                    continue
+                group = groups.setdefault(fact_id, {"id": fact_id, "entity": claim["entity"],
+                    "property": claim["property"], "scope": claim["scope"], "project": item["project"],
+                    "events": [], "conflicts": []})
+                group["events"].append({**compact_record(item), "value": claim["value"], "quote": claim["quote"],
+                    "status": claim["status"], "event_time": instant, "basis": basis, "run_id": claim["run_id"],
+                    "recorded_at": item["created_at"]})
+        for pair in pairs:
+            if not cutoff and pair["fact_id"] in groups:
+                groups[pair["fact_id"]]["conflicts"].append(pair)
+        rows = []
+        for group in groups.values():
+            events = group["events"]
+            if query and normalize(query) not in normalize(" ".join([group[k] for k in ("entity", "property", "scope", "project")]
+                    + [e["title"] + " " + e["value"] for e in events])):
+                continue
+            events.sort(key=lambda e: (e["recorded_at"] if axis == "recorded" else e["event_time"],
+                                      e["recorded_at"], e["id"]))
+            group["values"] = list({equal_value(e["value"]): e["value"] for e in events
+                                    if e["status"] != "historical"}.values())
+            group["disputed"] = any(e["status"] == "disputed" for e in events)
+            rows.append(group)
+        time_key = "recorded_at" if axis == "recorded" else "event_time"
+        rows.sort(key=lambda group: (len(group["events"]) > 1, group["events"][-1][time_key]), reverse=True)
+        result = {"items": rows[offset:offset + 12], "total": len(rows)}
+        if not entry and (cutoff or query):
+            # Only draw facts in the filtered result. Restrict both ends of
+            # every edge before sending it to the canvas.
+            visible = {event["id"] for group in rows for event in group["events"]}
+            ordered = sorted(visible, key=lambda key: items[key]["created_at"] if axis == "recorded"
+                             else event_clock(items[key])[0], reverse=True)[:80]
+            shown = set(ordered)
+            facts = {group["id"] for group in rows}
+            links = self.evolution(items, [c for c in claims if c["fact_id"] in facts],
+                                   [p for p in pairs if p["fact_id"] in facts])
+            result["graph"] = {"nodes": [compact_record(items[key]) for key in ordered],
+                               "edges": [{"a": edge["from"]["id"], "b": edge["to"]["id"], "relation": edge["type"]}
+                                         for edge in links if {edge["from"]["id"], edge["to"]["id"]} <= shown]}
+        return result
 
     def overview(self, space):
         items, names, aliases, mentions, relations, claims = self.read(space, active_only=True)
@@ -286,7 +447,7 @@ class Knowledge:
                 continue
             relation = "challenges" if pair["resolution"] == "open" else "replaces"
             head, tail = (older, newer) if pair["resolution"] == "older_current" else (newer, older)
-            edges[(head["id"], tail["id"], relation)] = {"from": head, "to": tail, "type": relation,
+            edges[(head["id"], tail["id"], relation, pair["fact_id"])] = {"from": head, "to": tail, "type": relation,
                 "entity": pair["entity"], "property": pair["property"], "scope": pair["scope"], "conflict": pair["id"]}
         groups = defaultdict(dict)
         for claim in claims:
@@ -294,9 +455,10 @@ class Knowledge:
             if not claim["quote"]:
                 continue
             scope = normalize(claim["scope"] or record["project"])
-            groups[(claim["entity_key"], scope)].setdefault(record["id"], {})[
+            groups[(claim["entity_key"], record["project"], normalize(claim["scope"]))].setdefault(record["id"], {})[
                 (normalize(claim["property"]), equal_value(claim["value"]))] = claim
-        for (_, scope), members in groups.items():
+        for (_, project_name, explicit_scope), members in groups.items():
+            scope = explicit_scope or normalize(project_name)
             previous = defaultdict(dict)
             recent = {}
             for identifier in sorted(members, key=lambda key: evidence_order(items[key])):
@@ -306,7 +468,7 @@ class Knowledge:
                 for key, claim in current.items():
                     prior = next((entry for other, entry in reversed(previous[key].items()) if other != origin), None)
                     previous[key][origin] = identifier
-                    if not prior:
+                    if not prior or members[prior][key]["run_id"] != claim["run_id"]:
                         continue
                     connected.add(prior)
                     related = members[prior][key]
@@ -333,8 +495,11 @@ class Knowledge:
 
     def search(self, space, collection, query, source):
         if not query or collection not in ("", "memories", "topics"):
-            return [], {}, {}
-        items, names, aliases, mentions, relations, claims = self.read(space, active_only=True)
+            return [], {}, {}, {}
+        with self.store.connect() as db:
+            db.execute("BEGIN")
+            items, names, aliases, mentions, relations, claims = self.read(space, active_only=True, connection=db)
+            conflicts = self.conflicts(space, items, claims, connection=db)
         query = normalize(query)
         direct = {aliases.get(name, name) for name in names.keys() | aliases.keys() if matches_name(query, name)}
         scores, adjacency = {}, defaultdict(list)
@@ -376,15 +541,24 @@ class Knowledge:
                         item.pop("memory")
                         ranks.append((1, {**item, "excerpt": item["body"][:850], "graph_match": scores[row["memory"]][1]}))
         relevant = defaultdict(list)
-        conflicts = self.conflicts(space, items, claims)
+        states = claim_states(claims, conflicts)
+        # Attach terminal evidence as well as the direct comparison. A query
+        # might match only the title of the first record in a long chain.
+        active = defaultdict(dict)
+        for identifier, facts in states.items():
+            item = items[identifier]
+            for fact in facts:
+                if fact["status"] != "historical":
+                    active[fact["fact_id"]][equal_value(fact["value"])] = {
+                        **compact_record(item), "value": fact["value"], "quote": fact["quote"],
+                        "space": space, "updated_at": item["updated_at"], "status": fact["status"]}
         for pair in conflicts:
-            for key in ("older", "newer"):
-                # An answer can cite an unmatched peer. Capture its version
-                # alongside the quote, never by rereading it after ranking.
-                side = pair[key]
-                entry = items[side["id"]]
-                side.update(space=entry["space"], updated_at=entry["updated_at"])
-                relevant[side["id"]].append(pair)
+            for side in ("older", "newer"):
+                relevant[pair[side]["id"]].append(pair)
+        for facts in states.values():
+            for fact in facts:
+                if fact["status"] == "historical":
+                    fact["successors"] = list(active[fact["fact_id"]].values())[:4]
         evolution = defaultdict(list)
         for edge in self.evolution(items, claims, conflicts):
             left, right = edge["from"]["id"], edge["to"]["id"]
@@ -400,7 +574,7 @@ class Knowledge:
         for _, item in sorted(ranks, key=lambda row: (-row[0], row[1]["updated_at"], row[1]["id"])):
             item.pop("body", None)
             out.setdefault(item["id"], item)
-        return list(out.values())[:200], relevant, evolution
+        return list(out.values())[:200], relevant, evolution, states
 
     def topic_review(self, item, sources=None):
         with self.store.connect() as db:

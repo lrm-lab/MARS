@@ -150,3 +150,46 @@ dialog::backdrop { background: #15283880; }
   .metric { padding: 10px; }
   .page-head { flex-wrap: wrap; }
 }
+
+/* Fact history is shared by the full graph and the narrow record drawer. */
+.timeline { container-type: inline-size; overflow-wrap: anywhere; }
+.time-filter { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; font-size: 14px; }
+.time-filter input { min-width: 0; flex: 1 1 160px; height: 40px; }
+.time-filter input[type=date] { flex: 0 1 170px; }
+.time-note, .time-stamps, .time-quote, .time-cap small, .time-pick small { font-size: 13px; color: var(--muted); line-height: 1.6; }
+p.time-note { margin: 8px 0 0; }
+.time-body { display: flex; gap: 18px; margin-top: 17px; }
+.time-body[aria-busy] { opacity: .55; }
+.time-picker { flex: 0 0 29%; max-height: 440px; overflow: auto; border-right: 1px solid var(--line); padding-right: 12px; }
+.time-pick { display: grid; text-align: left; width: 100%; gap: 3px; white-space: normal; padding: 12px; margin-bottom: 4px; }
+.time-pick:hover { background: var(--ground); }
+.time-pick[aria-pressed=true] { background: var(--accent-light); box-shadow: inset 3px 0 var(--accent); color: #095b51; }
+.time-focus { min-width: 0; flex: 1; }
+.time-cap { display: grid; gap: 5px; background: #f2faf7; border: 1px solid #cde9de; border-radius: 10px; padding: 14px 16px; }
+.time-cap.uncertain { background: #fffbf4; border-color: #efe0c2; }
+.time-cap strong { color: #095b51; font-size: 22px; line-height: 1.4; }
+.uncertain strong { color: #815017; }
+.timeline summary { cursor: pointer; }
+.time-trail > summary { font-weight: 600; font-size: 14px; padding: 15px 0; }
+.time-steps { margin: 0 0 8px; padding: 0 0 0 8px; list-style: none; max-height: 440px; overflow-y: auto; }
+.time-step { position: relative; border-left: 2px solid var(--line); padding: 0 4px 17px 20px; }
+.time-step:last-child { border-color: transparent; }
+.time-step::before { content: ""; position: absolute; top: 6px; left: -6px; width: 10px; height: 10px;
+  border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 3px white; }
+.time-step.historical::before { background: #92a4b7; }
+.time-step.disputed::before { background: #c18a38; }
+.time-point, .time-stamps, .time-links { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; }
+.time-stamps { margin: 4px 0; font-variant-numeric: tabular-nums; }
+.time-links { font-size: 14px; margin-bottom: 5px; }
+.time-quote p { background: var(--ground); padding: 8px; white-space: pre-wrap; }
+.timeline > .actions:not(:empty) { margin: 12px 0 0; }
+.timeline .knowledge-item { max-width: 100%; }
+.timeline select { max-width: 100%; }
+@container (max-width: 620px) {
+  .time-body { display: grid; grid-template-columns: minmax(0,1fr); gap: 10px; margin-top: 10px; }
+  .time-picker { display: flex; gap: 6px; max-height: none; border: 0; padding: 0; }
+  .time-pick { flex: 0 0 72%; padding: 10px; background: var(--ground); }
+  .time-filter input[type=date], .time-filter select { flex: 1 1 130px; }
+  .time-filter input[type=search] { flex-basis: 100%; }
+  .time-cap strong { font-size: 19px; }
+}

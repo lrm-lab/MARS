@@ -6,7 +6,8 @@ from contextlib import contextmanager, nullcontext
 from datetime import datetime, timezone
 from pathlib import Path
 
-from .knowledge import validate_profile
+from .evolution import active_body, claim_states
+from .knowledge import Knowledge, event_timestamp, validate_profile
 
 COLLECTIONS = {"threads", "memories", "library", "topics"}
 KINDS = {"decision", "preference", "procedure", "fact", "insight"}
@@ -139,6 +140,10 @@ CREATE TABLE IF NOT EXISTS knowledge_resolutions (
  older TEXT NOT NULL REFERENCES entries(id) ON DELETE CASCADE,
  newer TEXT NOT NULL REFERENCES entries(id) ON DELETE CASCADE, resolution TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS review_events (
+ conflict TEXT NOT NULL REFERENCES knowledge_resolutions(id) ON DELETE CASCADE,
+ changed_at TEXT NOT NULL, resolution TEXT NOT NULL, PRIMARY KEY(conflict, changed_at)
+);
 CREATE TABLE IF NOT EXISTS topic_sources (
  topic TEXT NOT NULL REFERENCES entries(id) ON DELETE CASCADE,
  memory TEXT NOT NULL, stamp TEXT NOT NULL, position INTEGER NOT NULL,
@@ -199,6 +204,10 @@ class Store:
             db.execute("PRAGMA journal_mode=WAL")
             db.executescript(SCHEMA)
             db.executescript("\n".join(scan_triggers()))
+        with self.connect(write=True) as db:
+            if "event_time" not in {row["name"] for row in db.execute("PRAGMA table_info(entries)")}:
+                db.execute("ALTER TABLE entries ADD COLUMN event_time TEXT NOT NULL DEFAULT ''")
+                db.execute("UPDATE background_scans SET generation=generation+1,due=unixepoch()")
 
     @contextmanager
     def connect(self, write=False):
@@ -538,6 +547,9 @@ class Store:
         self.need_space(db, space)
         title = string(val("title"), "title", 240, True)
         body = old["body"] if collection == "threads" else string(val("body"), "body", 400000, True)
+        event_time = event_timestamp(val("event_time"))
+        if event_time and collection != "memories":
+            raise ValueError("Event time requires a memory")
         profile = None
         if "knowledge" in data:
             if collection != "memories" or not isinstance(data["knowledge"], dict):
@@ -552,8 +564,8 @@ class Store:
             raise ValueError("Invalid source ID")
         if not old and collection == "memories" and data.get("deduplicate"):
             same = db.execute("""SELECT id FROM entries
-                WHERE space=? AND collection='memories' AND title=? AND body=? LIMIT 1""",
-                (space, title, body)).fetchone()
+                WHERE space=? AND collection='memories' AND title=? AND body=? AND event_time=? LIMIT 1""",
+                (space, title, body, event_time)).fetchone()
             if same:
                 if profile is not None:
                     matching = self.need_entry(db, same["id"])
@@ -581,7 +593,7 @@ class Store:
             if collection == "topics" and db.execute("SELECT 1 FROM topic_sources WHERE topic=?", (entry_id,)).fetchone():
                 raise ValueError("The topic and its evidence must stay in the same Space")
             db.execute("DELETE FROM links WHERE a=? OR b=?", (entry_id, entry_id))
-        fields = (space, title, body, kind, json.dumps(labels, ensure_ascii=False), origin, origin_message, int(pinned))
+        fields = (space, title, body, kind, json.dumps(labels, ensure_ascii=False), origin, origin_message, int(pinned), event_time)
         if old and collection in ("memories", "topics"):
             version = db.execute("SELECT coalesce(max(revision),0)+1 FROM versions WHERE entry=?", (entry_id,)).fetchone()[0]
             if collection == "topics":
@@ -589,15 +601,18 @@ class Store:
             db.execute("INSERT INTO versions VALUES (?,?,?,?)",
                 (entry_id, version, timestamp, json.dumps(old, ensure_ascii=False)))
         if old:
-            db.execute("""UPDATE entries SET space=?,title=?,body=?,kind=?,tags=?,origin=?,origin_message=?,pinned=?,updated_at=?,project=?
+            db.execute("""UPDATE entries SET space=?,title=?,body=?,kind=?,tags=?,origin=?,origin_message=?,pinned=?,event_time=?,updated_at=?,project=?
                 WHERE id=?""", (*fields, timestamp, old["project"] if collection == "threads" else project, entry_id))
+            if collection == "memories" and (old["space"], old["origin"], old["origin_message"],
+                    old["event_time"]) != (space, origin, origin_message, event_time):
+                db.execute("DELETE FROM knowledge_resolutions WHERE older=? OR newer=?", (entry_id, entry_id))
             if old["space"] != space or old["body"] != body:
                 db.execute("DELETE FROM consolidated_memories WHERE duplicate=? OR canonical=?", (entry_id, entry_id))
             if old["body"] != body or old["origin"] != origin or old["origin_message"] != origin_message:
                 db.execute("DELETE FROM distilled_evidence WHERE entry=?", (entry_id,))
         else:
-            db.execute("""INSERT INTO entries(id,collection,source,space,title,body,kind,tags,origin,origin_message,pinned,created_at,updated_at,project)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)""", (entry_id, collection, source, *fields, timestamp, timestamp, project))
+            db.execute("""INSERT INTO entries(id,collection,source,space,title,body,kind,tags,origin,origin_message,pinned,event_time,created_at,updated_at,project)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""", (entry_id, collection, source, *fields, timestamp, timestamp, project))
         indexed_body = "\n".join(m["text"] for m in self.messages(db, entry_id)) if collection == "threads" else body
         self.index(db, entry_id, title, indexed_body, labels, replace=bool(old))
         if profile is not None:
@@ -605,15 +620,17 @@ class Store:
         elif old and old["body"] == body:
             db.execute("UPDATE knowledge_profiles SET stamp=? WHERE entry=? AND stamp=?",
                        (timestamp, entry_id, old["updated_at"]))
+        elif old and collection == "memories":
+            Knowledge(self).prune_reviews(db, entry_id)
         if old and collection == "topics" and (old["title"] != title or old["body"] != body):
             db.execute("UPDATE topic_reviews SET state='confirmed' WHERE topic=?", (entry_id,))
         return entry_id
 
-    @staticmethod
-    def save_profile(db, entry_id, stamp, profile):
+    def save_profile(self, db, entry_id, stamp, profile):
         db.execute("""INSERT INTO knowledge_profiles VALUES (?,?,?) ON CONFLICT(entry)
             DO UPDATE SET stamp=excluded.stamp,metadata=excluded.metadata""",
-            (entry_id, stamp, json.dumps(profile, ensure_ascii=False)))
+            (entry_id, stamp, json.dumps({**profile, "recorded_at": now()}, ensure_ascii=False)))
+        Knowledge(self).prune_reviews(db, entry_id)
 
     def delete(self, entry_id):
         with self.connect(write=True) as db:
@@ -677,29 +694,60 @@ class Store:
         return {"nodes": nodes, "edges": list(links.values())}
 
     def context(self, space, project="", query=""):
+        from .background import project_summaries
+
+        knowledge = Knowledge(self)
         with self.connect() as db:
+            db.execute("BEGIN")
             self.need_space(db, space)
             brief = db.execute("SELECT briefing FROM spaces WHERE id=?", (space,)).fetchone()[0]
-            pinned = rows(db.execute("""SELECT id,title,body FROM entries WHERE space=?
-                AND collection='memories' AND pinned=1 AND NOT EXISTS
-                (SELECT 1 FROM consolidated_memories d WHERE d.duplicate=entries.id) ORDER BY updated_at DESC LIMIT 5""", (space,)))
             threads = rows(db.execute("""SELECT id,title,source FROM entries WHERE space=? AND collection='threads'
                 AND (?='' OR project=?) ORDER BY updated_at DESC LIMIT 4""", (space, project, project)))
-            recent = rows(db.execute("""SELECT m.id,m.title,m.body,m.kind,m.origin,m.origin_message FROM entries m
-                JOIN entries t ON t.id=m.origin WHERE m.space=? AND m.collection='memories' AND m.pinned=0
-                AND t.collection='threads' AND t.project=? AND m.kind IN ('decision','procedure','preference')
-                AND NOT EXISTS (SELECT 1 FROM consolidated_memories d WHERE d.duplicate=m.id)
-                ORDER BY m.updated_at DESC LIMIT 4""", (space, project))) if project else []
-            summary = db.execute("SELECT summary FROM project_briefs WHERE space=? AND project=?", (space, project)).fetchone()
-            projects = rows(db.execute("SELECT project,summary FROM project_briefs WHERE space=? ORDER BY project LIMIT 40", (space,)))
-        space_summary = []
-        for row in projects:
-            space_summary.extend({**item, "project": row["project"]} for item in json.loads(row["summary"]))
+            sources = {row[0] for row in db.execute(
+                "SELECT id FROM entries WHERE space=? AND collection='threads' AND project=?", (space, project))} if project else set()
+            items, *_, claims = knowledge.read(space, active_only=True, connection=db)
+            pairs = knowledge.conflicts(space, items, claims, connection=db)
+            pending = db.execute("SELECT 1 FROM background_scans WHERE space=? AND generation>completed", (space,)).fetchone()
+            if pending:
+                summaries = project_summaries(items, claims, pairs)
+            else:
+                summaries = {row["project"]: json.loads(row["summary"]) for row in db.execute(
+                    "SELECT project,summary FROM project_briefs WHERE space=?", (space,))}
+            matches = self.search(space, query=query, limit=5, connection=db)["items"] if query else []
+        states = claim_states(claims, pairs)
+        pinned, recent = [], []
+        for item in sorted(items.values(), key=lambda row: row["updated_at"], reverse=True):
+            if item["pinned"] and len(pinned) < 5:
+                target = pinned
+            elif (not item["pinned"] and item["origin"] in sources and item["project"] == project
+                  and item["kind"] in ("decision", "procedure", "preference") and len(recent) < 4):
+                target = recent
+            else:
+                continue
+            facts = states[item["id"]]
+            # Preserve original wording unless a reviewed or disputed claim
+            # requires a scoped excerpt in the startup context.
+            body = item["body"]
+            if any(f["status"] != "current" for f in facts):
+                body = active_body(facts, body)
+            if not body:
+                continue
+            record = {"id": item["id"], "title": item["title"], "body": body}
+            if target is recent:
+                record.update({k: item[k] for k in ("kind", "origin", "origin_message")})
+            flags = [p for p in pairs if p["resolution"] == "open" and
+                     item["id"] in (p["older"]["id"], p["newer"]["id"])][:3]
+            if flags:
+                record["conflicts"] = flags
+            target.append(record)
+        space_summary = [{**item, "project": key} for key, summary in summaries.items() for item in summary]
         space_summary.sort(key=lambda item: item.get("updated_at", ""), reverse=True)
-        matches = self.search(space, query=query, limit=5)["items"] if query else []
+        for hit in matches:
+            if hit["id"] in states:
+                hit["facts"] = states[hit["id"]]
         return {"space": space, "project": project, "briefing": brief, "pinned": pinned, "recent_threads": threads,
-                "recent_memories": recent, "project_summary": json.loads(summary[0]) if summary else [],
-                "space_summary": space_summary[:6], "projects": [row["project"] for row in projects if row["project"]],
+                "recent_memories": recent, "project_summary": summaries.get(project, []),
+                "space_summary": space_summary[:6], "projects": sorted(key for key in summaries if key)[:40],
                 "matches": matches}
 
     def export(self):
@@ -714,6 +762,7 @@ class Store:
                 "ignored_threads": rows(db.execute("SELECT * FROM ignored_threads")),
                 "knowledge_profiles": rows(db.execute("SELECT * FROM knowledge_profiles")),
                 "knowledge_resolutions": rows(db.execute("SELECT * FROM knowledge_resolutions")),
+                "review_events": rows(db.execute("SELECT * FROM review_events")),
                 "topic_sources": rows(db.execute("SELECT * FROM topic_sources")),
                 "topic_reviews": rows(db.execute("SELECT * FROM topic_reviews")),
                 "trace_summaries": rows(db.execute("SELECT * FROM trace_summaries")),
@@ -731,13 +780,14 @@ class Store:
         columns = {
             "spaces": ("id","name","briefing"),
             "entries": ("id","collection","space","title","body","source","native_id","project","kind","tags",
-                        "origin","origin_message","pinned","created_at","updated_at","revision"),
+                        "origin","origin_message","pinned","created_at","updated_at","revision","event_time"),
             "messages": ("thread","id","ordinal","role","text","time"),
             "versions": ("entry","revision","change_time","snapshot"),
             "links": ("a","b","relation"),
             "ignored_threads": ("source","native_id"),
             "knowledge_profiles": ("entry", "stamp", "metadata"),
             "knowledge_resolutions": ("id", "space", "older", "newer", "resolution"),
+            "review_events": ("conflict", "changed_at", "resolution"),
             "topic_sources": ("topic", "memory", "stamp", "position"),
             "topic_reviews": ("topic", "space", "cluster", "state", "proposed"),
             "trace_summaries": ("thread", "cursor", "evidence"),
@@ -748,12 +798,15 @@ class Store:
             "suppressed_crystals": ("space", "cluster"),
         }
         payload = {**payload}
-        for optional in ("knowledge_profiles", "knowledge_resolutions", "topic_sources", "topic_reviews",
+        for optional in ("review_events", "knowledge_profiles", "knowledge_resolutions", "topic_sources", "topic_reviews",
                          "trace_summaries", "distilled_evidence", "distillation_progress", "knowledge_drafts", "consolidated_memories",
                          "suppressed_crystals"):
             payload.setdefault(optional, [])
         if any(not isinstance(payload.get(table), list) for table in columns):
             raise ValueError("Backup is missing a collection")
+        # v1 backups made before event dates have no event_time column.
+        payload["entries"] = [{**item, "event_time": event_timestamp(item.get("event_time", ""))}
+                              if isinstance(item, dict) else item for item in payload["entries"]]
         for table, names in columns.items():
             if any(not isinstance(item, dict) or set(item) != set(names) for item in payload[table]):
                 raise ValueError(f"Invalid {table} in backup")
@@ -762,6 +815,7 @@ class Store:
         skipped = set()
         with self.connect(write=True) as db:
             restored = {}
+            imported_reviews = set()
             db.execute("PRAGMA defer_foreign_keys=ON")
             for table, names in columns.items():
                 if table == "entries":
@@ -806,6 +860,8 @@ class Store:
                             item["thread"] = remapped.get(item["thread"], item["thread"])
                     if table == "knowledge_resolutions" and (item["older"] in remapped or item["newer"] in remapped):
                         continue
+                    if table == "review_events" and item["conflict"] not in imported_reviews:
+                        continue
                     if table == "consolidated_memories":
                         item = {key: remapped.get(value, value) for key, value in item.items()}
                         if item["duplicate"] == item["canonical"]:
@@ -828,6 +884,8 @@ class Store:
                     op = "INSERT OR IGNORE" if table == "spaces" or mode == "merge" else "INSERT"
                     cursor = db.execute(f"{op} INTO {table} ({','.join(names)}) VALUES ({params})",
                                         [item[key] for key in names])
+                    if table == "knowledge_resolutions" and cursor.rowcount:
+                        imported_reviews.add(item["id"])
                     count += cursor.rowcount
                 restored[table] = count
             for entry in payload["entries"]:

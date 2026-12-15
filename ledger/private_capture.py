@@ -28,30 +28,38 @@ BACKUPS = """CREATE TABLE IF NOT EXISTS private_backups(
 # Only select short, self-contained user statements. Never use an assistant's
 # speculation or an entire turn as a fallback when extraction is uncertain.
 SIGNALS = (
-    ("correction", "experience", r"纠正|更正|说过了|说错|弄错|不对[，,：:]|改成|改为|别再|不要再|别放|不得|禁止|不允许|\b(?:correction|instead of|stop doing)\b"),
-    ("decision", "decision", r"决定|敲定|拍板|最终确定|确认采用|定于|定在|已确认|正式发布|上线成功|里程碑|\b(?:decision|decided|agreed|milestone)\b"),
+    ("correction", "experience", r"纠正|更正|说过了|说错|弄错|不对[，,：:]|改成|改为|改在|不要把|我说过好几次|别再|不要再|别放|不得|禁止|不允许|\b(?:correction|instead of|stop doing)\b"),
+    ("decision", "decision", r"决定|敲定|拍板|最终确定|确认采用|定了[，,：:]|定于|定在|已确认|正式发布|上线成功|里程碑|\b(?:decision|decided|agreed|milestone)\b"),
     ("preference", "preference", r"以后|今后|默认|偏好|每次都|始终|\b(?:always|prefer|from now on|by default)\b"),
     ("important", "fact", r"重要|关键|牢记|记住|务必|\b(?:important|critical|remember)\b"),
 )
 RULES = [(signal, kind, re.compile(pattern, re.I)) for signal, kind, pattern in SIGNALS]
-EMPHASIS = re.compile(r"^(?:(?:这(?:件事情|件事|个事情|个|一点|条)?)?(?:非常|很|特别)?重要|请记住|important)$", re.I)
+EMPHASIS = re.compile(r"^(?:(?:这(?:件事情|件事|事|个事情|个|一点|条)?)?(?:非常|很|特别)?重要|请记住|important)$", re.I)
 FRICTION = re.compile(r"^(?:不对|错了|又错了|不是这个意思|没听懂|wrong|that's wrong)$", re.I)
-IGNORE = re.compile(r"不(?:要|用|必)记|别记|不重要|临时|一次性|仅本次|只限这次|\b(?:ignore|temporary|one[- ]off|do not (?:save|remember))\b", re.I)
+IGNORE = re.compile(r"不(?:要|用|必)记|别记|不重要|临时|一次性|仅本次|只限这次|这次先|仅今天|只限今天|\b(?:ignore|temporary|one[- ]off|do not (?:save|remember))\b", re.I)
+
+
+UNCERTAIN = re.compile(
+    r"(?:还没|尚未|并未|没有|没|无法|未能|再|待|尚待|暂不)决定|没定|待定|暂定|尚未确认|不确定|"
+    r"(?:以后|今后)(?:就|都)?(?:按|照|像)(?:这个|这样|之前|那个)(?:来|做|办|吧)?$|"
+    r"\b(?:not yet decided|undecided|no decision|haven't decided|tentative)\b", re.I)
 
 
 def eligible(part):
     return (0 < len(part) <= 240 and not part.endswith(("?", "？")) and "\0" not in part
-            and not IGNORE.search(part) and not re.search(r"比如说|假设|举个例子|for example", part, re.I))
+            and not IGNORE.search(part) and not UNCERTAIN.search(part)
+            and not re.search(r"比如说|假设|举个例子|for example", part, re.I))
 
 
 def statements(text):
-    pieces = re.split(r"[。！!；;\n]+|(?<=[.?？])\s+|(?<=[？?])", text)
+    pieces = re.split(r"[。！!；;\n]+|(?<=[.?？])\s+|(?<=[？?])|"
+                      r"[，,]\s*(?=临时|一次性|仅本次|只限这次|temporary\b|one-off\b)", text, flags=re.I)
     return [s.strip(" ，,") for s in pieces if s.strip(" ，,")]
 
 
 def skip(text):
     return (text.startswith(("[CoForge ", "<memory-index>", "<standing-prompt-update>"))
-            or re.search(r"不要记住|不要保存|不要记录|别记下来|do not (save|remember|record)", text, re.I))
+            or re.search(r"(?:不要|别|不用)(?:把.{0,20})?(?:记住|保存|记录|记下来|存进)|do not (save|remember|record)", text, re.I))
 
 
 def highlights(text):
@@ -78,7 +86,10 @@ def highlights(text):
                 if len(content) >= 3:
                     selected[i] = (signal, kind, content)
                 break
-    return list(dict.fromkeys(selected.values()))[:6]
+    # Keep explicit corrections and emphasis even when the turn has many
+    # ordinary items. A single response must not flood the startup briefing.
+    priority = {"correction": 0, "important": 1, "decision": 2, "preference": 3, "unresolved": 4}
+    return sorted(dict.fromkeys(selected.values()), key=lambda row: priority[row[0]])[:6]
 
 
 def digest(value):

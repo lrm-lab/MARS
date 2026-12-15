@@ -208,6 +208,23 @@ class Retention(OwnerFixture):
         with self.assertRaises(PermissionError):
             self.backup(self.a)
 
+    def test_informal_phrases(self):
+        for phrase in ["两个方案都还没决定", "还没决定什么时候上线", "这次先发中文，下次再决定",
+                       "以后都按这个来。", "以后就照这样吧。", "No decision yet.",
+                       "别记录，重要事情不能外传。", "不要把这件事记下来。重要：周报"]:
+            self.assertFalse(capture.highlights(phrase), phrase)
+        for phrase, signal in [
+            ("不要把客户电话写在周报里。", "correction"),
+            ("周二定了，客户周报去掉报价。周五才补录。", "decision"),
+            ("客户邮件用英文，内部邮件用中文。这个很重要。", "important"),
+            ("以后周报都用中文，临时编号 ABC 明天过期。", "preference"),
+        ]:
+            value = capture.highlights(phrase)
+            self.assertEqual(value[0][0], signal, phrase)
+            self.assertNotIn("ABC", str(value))
+        self.assertEqual(capture.highlights("决定：A方案。" * 2 + "以后周报用中文。"),
+                         [("decision", "decision", "A方案"), ("preference", "preference", "以后周报用中文")])
+
     def test_signals(self):
         for value in ["重要吗？", "以后要重启吗？", "临时决定只限这次", "随便聊聊",
                       "假设我决定用英文", "不要保存。以后周报用中文", "这很重要"]:

@@ -250,10 +250,12 @@ function memberKey({ kind = "user", member }) {
   return kind + ":" + member;
 }
 
+const memberLabels = { user: "用户", agent: "Agent · 任务召回", app_agent: "Agent · App 只读" };
+
 function identity({ member, name, kind = "user" }) {
   const label = element("span", "");
   label.className = "member-identity";
-  const heading = element("span", kind === "agent" ? "Agent" : "用户");
+  const heading = element("span", memberLabels[kind]);
   if (name) heading.append(" · ", element("bdi", name));
   const identifier = element("bdi", member);
   identifier.className = "caption";
@@ -308,9 +310,14 @@ inviteGrant.addEventListener("click", () => {
 });
 
 function showMemberHelp() {
-  const agent = shareForm.elements.kind.value === "agent";
+  const kind = shareForm.elements.kind.value;
+  const agent = kind !== "user";
+  shareForm.elements.role.disabled = kind === "app_agent";
+  if (kind === "app_agent") shareForm.elements.role.value = "read";
   id("member-label").textContent = agent ? "CoForge Agent ID" : "成员的 CoForge 用户 ID";
-  id("member-help").textContent = agent ? "请核对同一工作区内的 Agent ID，授权后它可读取小组的全部记忆。"
+  id("member-help").textContent = kind === "app_agent"
+    ? "请核对同一工作区的 Agent ID。该 Agent 可主动查询本组已发布的所有结论，不含私人原文。"
+    : agent ? "请核对同一工作区内的 Agent ID，授权后它可读取小组的全部记忆。"
     : "请向同一工作区的成员索取他们在 MARS「账号信息」中看到的用户 ID。";
 }
 
@@ -323,7 +330,8 @@ function renderMembers(focusMember) {
   let focusTarget;
   const items = [...memberRoles].sort(([first], [second]) => first.localeCompare(second)).map(([key, entry]) => {
     const { role } = entry;
-    const member = (entry.kind === "agent" ? "Agent " : "") + entry.member;
+    const appReader = entry.kind === "app_agent";
+    const member = (entry.kind ? memberLabels[entry.kind] + " " : "") + entry.member;
     const item = element("li", "");
     const form = element("form", "");
     form.className = "actions member-actions";
@@ -346,8 +354,9 @@ function renderMembers(focusMember) {
     revoke.className = "button secondary";
     revoke.setAttribute("aria-label", `移除 ${member} 的空间授权`);
     revoke.addEventListener("click", () => void saveMember(entry, null, "已移除该成员的空间授权。"));
-    if (key === focusMember) focusTarget = permission;
-    form.append(permission, save, revoke);
+    if (key === focusMember) focusTarget = appReader ? revoke : permission;
+    if (!appReader) form.append(permission, save);
+    form.append(revoke);
     item.append(identity(entry), form);
     return item;
   });
@@ -387,7 +396,7 @@ async function saveMember(entry, role, success, action) {
   updateInvite();
   try {
     const data = { member: entry.member, role };
-    if (entry.kind === "agent") data.kind = "agent";
+    if (entry.kind && entry.kind !== "user") data.kind = entry.kind;
     const grant = await request(spaceRoute(space) + "/members", "POST", data);
     if (version !== scopeVersion) return;
     const key = memberKey(grant);

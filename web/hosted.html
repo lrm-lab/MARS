@@ -73,7 +73,11 @@
           <fieldset id="member-controls" aria-labelledby="sharing-heading">
             <form id="share-space" class="row">
               <label>成员类型
-                <select name="kind"><option value="user">用户</option><option value="agent">Agent</option></select>
+                <select name="kind">
+                  <option value="user">用户</option>
+                  <option value="app_agent">Agent · App 只读</option>
+                  <option value="agent">Agent · 任务召回</option>
+                </select>
               </label>
               <div class="member-field">
                 <label for="member-input" id="member-label">成员的 CoForge 用户 ID</label>

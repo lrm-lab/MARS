@@ -28,7 +28,8 @@ def recipients(db, target):
         FROM browser_personal_spaces WHERE space=?
         UNION ALL SELECT member, 'user', role FROM browser_space_members WHERE space=?
         UNION ALL SELECT member, 'agent', role FROM browser_space_agents WHERE space=?
-        ORDER BY kind, member""", (target,) * 3)
+        UNION ALL SELECT member, 'app_agent', 'read' FROM browser_app_readers WHERE space=?
+        ORDER BY kind, member""", (target,) * 4)
     return [dict(row) for row in rows]
 
 

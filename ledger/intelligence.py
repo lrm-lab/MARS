@@ -1,4 +1,5 @@
 import hashlib
+from http.client import HTTPException
 import json
 import logging
 import math
@@ -70,7 +71,7 @@ class ModelClient:
                 open_request = urllib.request.build_opener(NoRedirect()).open
             with open_request(req, timeout=timeout) as response:
                 return json.load(response)
-        except (OSError, ValueError) as error:
+        except (HTTPException, OSError, ValueError, RecursionError) as error:
             raise ModelError("Configured model service did not respond successfully") from error
 
     def embed(self, texts):

@@ -1,5 +1,7 @@
 """Real signed App reads and background jobs using synthetic model responses."""
+from http.client import IncompleteRead
 import json
+from threading import Event
 from unittest import TestCase, main, skipUnless
 from unittest.mock import patch
 from uuid import uuid4
@@ -113,6 +115,37 @@ class HostedSearch(TestCase):
             self.assertEqual(self.search(self.a)[0], 403)
         self.assertEqual(self.search(self.a)[0], 403)
         self.assertEqual(self.search(self.b)[1]["items"][0]["excerpt"], "北京项目 B")
+
+    def test_partial_http_200_falls_back_and_scheduler_continues(self):
+        self.publish(self.a, self.note, "北京项目 长城 审批")
+        self.publish(self.b, self.note, "北京项目 B")
+        self.group.tick()
+        second = self.catalog.group_search[self.b]
+        stop = Event()
+
+        advance = second.tick
+
+        def finish_round():
+            advance()
+            stop.set()
+
+        with patch.object(self.model, "post", ModelClient.post.__get__(self.model)), \
+                patch("urllib.request.build_opener") as opener:
+            response = opener.return_value.open.return_value.__enter__.return_value
+            response.status = 200
+            response.read.side_effect = IncompleteRead(b"{", 9)
+            status, page = self.search(self.a)
+            self.assertEqual((status, page["mode"], page["fallback"]), (200, "keyword", "model_error"))
+            self.assertEqual(len(page["items"]), 1)
+            self.publish(self.a, self.note, "北京项目 更新")
+            with patch.object(second, "tick", side_effect=finish_round) as tick:
+                with self.assertLogs(level="WARNING"):
+                    hosted_search.serve(self.catalog.group_search, stop)
+                tick.assert_called_once()
+                self.assertEqual(second.progress()["indexed"], 1)
+            self.assertEqual(self.group.progress()["indexed"], 0)
+        self.group.tick()
+        self.assertEqual(self.group.progress()["indexed"], 1)
 
     def test_model_outage_and_bad_config(self):
         self.publish(self.a, self.note, "北京项目 长城 审批")

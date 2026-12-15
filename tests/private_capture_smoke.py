@@ -304,6 +304,23 @@ class Retention(OwnerFixture):
         self.assertEqual(self.tool("read", id=hit["id"])["body"], old)
         self.assertFalse(self.tool("search", query="NEW735")["items"])
 
+    def test_continuations_need_shared_scope(self):
+        for text in [
+            "以后周报用中文，孩子的手工作业需要胶水",
+            "以后周报用中文，但海外客户仍用英文，孩子的手工作业需要胶水",
+            "Always use English, use gate 3 for the courier",
+            "Always use English, but keep French for Paris, use gate 3 for the courier",
+            "以后周报用中文，但孩子仍需要胶水", "以后照前面那个做",
+            "以后周报改为英文，撤回这个决定", "取消刚才的决定", "决定周三上线。刚才那句作废。",
+        ]:
+            self.assertEqual(capture.highlights(text), [], text)
+        for text in [
+            "以后周报用中文，内部合规周报需附决策列表",
+            "Always use meters, except for existing charts in feet",
+            "以后周报用中文，但海外客户仍用英文",
+        ]:
+            self.assertEqual([r[2] for r in capture.highlights(text)], [text])
+
     def test_signals(self):
         for value in ["重要吗？", "以后要重启吗？", "临时决定只限这次", "随便聊聊",
                       "假设我决定用英文", "不要保存。以后周报用中文", "这很重要"]:

@@ -79,14 +79,45 @@ TRANSIENT = re.compile(
 QUALIFIER = re.compile(
     r"^(?:但|不过|然而|除非|除了|仅当|仅限|如果|若|只要|只有|否则|前提|而|仅对|"
     r"(?:but|except|unless|if|only|provided|otherwise|however)\b)", re.I)
-# An explicitly paired instruction can carry the same rule's scope (e.g.
-# external vs internal). A bare unrelated second clause is insufficient.
+# An imperative verb alone is not evidence that two clauses are related.
+# Match the main instruction, never a new subject introduced by an exception.
+TOPIC = re.compile(r"周报|日报|月报|报告|汇报|邮件|简报|发票|账单|合同|图表|图纸|会议|稿件|"
+                   r"\b(?:reports?|emails?|charts?|invoices?|meetings?)\b", re.I)
+DIMENSIONS = tuple(re.compile(pattern, re.I) for pattern in (
+    r"中文|英文|英语|德语|法语|日语|韩语|汉语|西班牙语|繁体|简体|"
+    r"\b(?:English|Chinese|French|Spanish|Japanese|German|Korean)\b",
+    r"公制|英制|公里|英里|\b(?:metric|imperial|met(?:er|re)s?|miles?|feet|km)\b",
+    r"\b(?:pdf|docx?|xlsx?|csv|tsv|markdown|png|jpg|jpeg|svg|webp)\b",
+))
 DIRECTIVE = re.compile(
-    r"(?:仍然?|依然|继续|需要|必须|应当|改为|改用|要保留|要删除|不写|去掉|不用|除外|例外|除.+外$|要求|"
-    r"(?:使用|采用|保留|输出|写成).{1,32}$|用.{1,12}(?:语|文|版|格式)$|\b(?:still|must|use|keep|remain|only|instead)\b)", re.I)
+    r"仍然?|依然|继续|需|必须|应当|改为|改用|要保留|要删除|不写|去掉|不用|要求|"
+    r"使用|采用|保留|输出|写成|附上|用.{1,12}(?:语|文|版|格式)$|\b(?:still|must|use|keep|remain|only|instead)\b", re.I)
+EXCEPTION = re.compile(r"^(?:除.{1,20}外|.{1,20}(?:除外|例外)|except (?:for )?[\w -]{2,40})$", re.I)
+RETRACTED = re.compile(
+    r"撤回|收回刚才|作废|当我没说|取消(?:刚才|之前|前面|上次|这[个条])的?(?:决定|要求|偏好)|"
+    r"\b(?:forget (?:that|this)|scratch that|disregard (?:that|this)|take that back)\b", re.I)
+
+
+def related(head, clause):
+    if EXCEPTION.fullmatch(clause):
+        return True
+    if not DIRECTIVE.search(clause) and not QUALIFIER.match(clause):
+        return False
+    if any(dim.search(head) and dim.search(clause) for dim in DIMENSIONS):
+        return True
+    if set(TOPIC.findall(head.lower())).intersection(TOPIC.findall(clause.lower())):
+        return True
+    # Explicitly announced corrections/decisions and complementary redaction
+    # instructions can span two clauses even without a repeated noun.
+    if re.fullmatch(r"(?:纠正一下|不对|定了|周[一二三四五六日天]定了)", head):
+        return bool(DIRECTIVE.search(clause))
+    return bool(re.search(r"别放|不写|去掉|不要把", head)
+                and re.match(r"(?:但)?(?:内部|对内|原始|原版).{1,24}保留$", clause))
+
+
 AMBIGUOUS = re.compile(
     r"顺便|另外|对了|话说|说不准|不一定|再说|看情况|可能|也许|待确认|还没定|不知道|"
-    r"这个先|那个先|还没想好|这次|是否|或许|暂时|顺带|回头再|待商量|先别|(?:这样|那样|那个|这个)(?:吧|办|来)?$|[（()）]|"
+    r"(?:以后|今后).{0,6}(?:前面|上面|之前|刚才).{0,4}(?:这个|那个|那样|这样)|这个先|那个先|还没想好|这次|是否|或许|暂时|顺带|回头再|待商量|先别|(?:这样|那样|那个|这个)(?:吧|办|来)?$|[（()）]|"
     r"\b(?:maybe|perhaps|by the way|not sure|tbd)\b|"
     r"\d{5,}|(?<![a-z0-9_])(?=[a-z0-9_-]*[a-z])(?=[a-z0-9_-]*\d)[a-z0-9_-]{5,}\b", re.I | re.ASCII)
 # Only truncate an unpunctuated suffix after a completed instruction.
@@ -135,12 +166,13 @@ def candidates(sentence, emphasized=False):
         if TRANSIENT.search(text) and (not signal or signal[0] != "decision"):
             return []
         if QUALIFIER.match(text) or (not signal and groups):
-            if (not groups or not DIRECTIVE.search(text)
+            if (not groups or not related(head, text)
                     or not re.fullmatch(r"\s*[，,]\s*", sentence[groups[-1][1]:left])):
                 return []
             left, _, parent = groups[-1]
             groups[-1] = (left, right, parent)
         elif signal or emphasized:
+            head = text
             groups.append((left, right, signal or ("important", "fact")))
         else:
             return []
@@ -156,7 +188,7 @@ def candidates(sentence, emphasized=False):
 
 
 def highlights(text, *, followup=False):
-    if skip(text):
+    if skip(text) or RETRACTED.search(text):
         return []
     parts = statements(text)
     if followup and len(parts) != 1:

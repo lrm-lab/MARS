@@ -25,6 +25,11 @@ CREATE TABLE IF NOT EXISTS browser_space_members (
     role TEXT NOT NULL CHECK(role IN ('read', 'write')),
     PRIMARY KEY (space, member)
 );
+CREATE TABLE IF NOT EXISTS browser_app_readers (
+    space TEXT NOT NULL REFERENCES browser_personal_spaces(space),
+    member TEXT NOT NULL,
+    PRIMARY KEY (space, member)
+);
 CREATE TABLE IF NOT EXISTS browser_space_agents (
     space TEXT NOT NULL REFERENCES browser_personal_spaces(space),
     member TEXT NOT NULL,
@@ -143,6 +148,8 @@ class BrowserSpaces:
             users = [dict(row) for row in db.execute("""SELECT member, role FROM browser_space_members
                 WHERE space=? ORDER BY member""", (space,))]
 
+            users.extend(dict(row) for row in db.execute("""SELECT member, 'read' AS role, 'app_agent' AS kind
+                FROM browser_app_readers WHERE space=? ORDER BY member""", (space,)))
             return users + [dict(row) for row in db.execute("""SELECT member, role, 'agent' AS kind
                 FROM browser_space_agents WHERE space=? ORDER BY member""", (space,))]
 
@@ -152,12 +159,20 @@ class BrowserSpaces:
         member = string(data["member"], "user ID", 200, True)
         role = data["role"]
         kind = data.get("kind", "user")
-        if (kind not in ("user", "agent") or (kind == "user" and member == self.owner[2])
+        if (kind not in ("user", "agent", "app_agent") or (kind == "user" and member == self.owner[2])
+                or (kind == "app_agent" and role == "write")
                 or role not in ("read", "write", None)):
             raise ValueError("Invalid member or role")
         with closing(self.catalog.connect()) as db, db:
             db.execute("BEGIN IMMEDIATE")
             self.require_shared_owner(db, space)
+            # Existing task grants must never become direct App access on upgrade.
+            if kind == "app_agent":
+                if role:
+                    db.execute("INSERT OR IGNORE INTO browser_app_readers VALUES (?, ?)", (space, member))
+                else:
+                    db.execute("DELETE FROM browser_app_readers WHERE space=? AND member=?", (space, member))
+                return {"member": member, "role": role, "kind": kind}
             if kind == "agent":
                 if role:
                     db.execute("""INSERT INTO browser_space_agents VALUES (?, ?, ?)

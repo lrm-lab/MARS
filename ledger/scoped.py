@@ -195,7 +195,7 @@ class SpaceCatalog:
             removed = db.execute("DELETE FROM credentials WHERE id=?", (credential,)).rowcount
         return {"revoked": bool(removed)}
 
-    def coforge_spaces(self, authorization, space=None, *, team_only=False):
+    def coforge_spaces(self, authorization, space=None, *, app_only=False):
         if self.coforge is None:
             raise RequestError(401, "A Space credential is required")
         try:
@@ -203,7 +203,7 @@ class SpaceCatalog:
         except InvalidAgentToken:
             raise RequestError(401, "Invalid CoForge Agent credential") from None
         with closing(self.connect()) as db:
-            candidates = accessible_spaces(db, identity, space, team_only=team_only)
+            candidates = accessible_spaces(db, identity, space, app_only=app_only)
             if not candidates:
                 return []
             bindings = {row["space"]: row for row in db.execute("""SELECT c.space, c.channel, l.target
@@ -228,10 +228,13 @@ class SpaceCatalog:
     def authorize(self, authorization, space, roles, *, app_only=False):
         bearer = None if app_only else TOKEN.fullmatch(authorization)
         if bearer is None:
-            spaces = self.coforge_spaces(authorization, space)
+            spaces = self.coforge_spaces(authorization, space, app_only=app_only)
             if spaces:
                 kind = spaces[0]["kind"]
-                if roles & COFORGE_ROLES[kind] and (not app_only or kind == "team"):
+                if app_only:
+                    if kind in ("team", "shared") and "read" in roles:
+                        return kind
+                elif roles & COFORGE_ROLES[kind]:
                     return kind
             raise RequestError(403, "Space permission denied")
         with closing(self.connect()) as db:
@@ -405,7 +408,7 @@ class ScopedHandler(JsonHandler):
                 raise RequestError(404, "Endpoint not found")
             path = path[len(APP_PREFIX):]
             if path == "/spaces" and not url.query:
-                self.result(200, {"items": catalog.coforge_spaces(authorization, team_only=True)})
+                self.result(200, {"items": catalog.coforge_spaces(authorization, app_only=True)})
                 return
             path = "/v1" + path
         private = PRIVATE_ROUTE.fullmatch(path) if self.command == "POST" else None
@@ -510,7 +513,13 @@ class ScopedHandler(JsonHandler):
             self.result(200, reply)
 
     def read_entries(self, store, space, kind, entry, raw_query, *, app_only=False):
+        if app_only and kind == "shared":
+            # Only published conclusions, never the private record or its identifiers.
+            kind = "publication"
         result = self.read_snapshot(store, space, kind, entry, raw_query)
+        if kind == "publication":
+            # Recheck the portal grant after all reads, including search pagination.
+            self.server.catalog.authorize(self.headers.get("Authorization", ""), space, {"read"}, app_only=True)
         if kind == "team":
             self.server.catalog.authorize(self.headers.get("Authorization", ""), space, {"read"},
                                           app_only=app_only)
@@ -541,12 +550,22 @@ class ScopedHandler(JsonHandler):
                         "source": "coforge-team" if kind == "team" else "",
                         "team_visible_at": now if kind == "team" else None, "require_lease": leased}
             limit = query.get("limit", [20])[0]
+            if kind == "publication":
+                criteria["published_only"] = True
             result = store.search(**criteria, limit=limit, offset=offset, fill=True)
             result["items"] = [self.entry_view(db, item, space, kind, now, leased) for item in result["items"]]
             return result
 
     @staticmethod
     def entry_view(db, item, space, kind, now, leased):
+        if kind == "publication":
+            row = db.execute("SELECT revision FROM publications WHERE entry=?", (item["id"],)).fetchone()
+            if row is None:
+                raise KeyError(item["id"])
+            shared = {key: item[key] for key in ("id", "title", "body", "excerpt") if key in item}
+            shared["space"] = space
+            shared["provenance"] = {"space": space, "entry": item["id"], "revision": row["revision"]}
+            return shared
         if kind == "team":
             item["provenance"] = provenance(db, item["id"], now, require_lease=leased)
             if not item["provenance"]:
@@ -598,6 +617,17 @@ class ScopedHandler(JsonHandler):
             data = {"items": viewer.list()}
         elif space is None and self.command == "POST":
             data = viewer.create(self.read_memory())
+        elif resource == "entries" and child is None and self.command == "POST":
+            # Only the signed-in owner can draft a private note. Group writes
+            # still go through the separate audience-bound publication preview.
+            with closing(catalog.connect()) as db:
+                personal = viewer.require_space(db, space)
+                if personal["kind"] != "user" or not personal["owns"]:
+                    raise KeyError(space)
+            payload = self.read_memory()
+            if not isinstance(payload, dict) or payload.keys() != {"request_id", "title", "body"}:
+                raise ValueError("Expected private note title and body")
+            data = {"id": save_memory(catalog.store(space), payload)["id"]}
         elif resource == "publications" and child and self.command == "POST":
             data = publish(viewer, space, child, self.read_memory())
         elif resource == "clients" and child is None and self.command == "GET":

@@ -1,6 +1,6 @@
 # MARS hosted application
 
-This container serves the CoForge portal, its collaboration spaces and signed group recall.
+This container serves the MARS portal, its collaboration spaces and the CoForge App read actions.
 It does not publish the local Ledger interface, administrative operations, raw Space API,
 personal Agent transfers or MCP. The local command keeps its loopback listener.
 
@@ -45,8 +45,52 @@ file is readable by container UID 10001 under the host's user namespace mapping.
 Add `-f deploy/hosted.compose.yaml` after the base file. Validate both files together
 before switching modes. The service refuses to start in hosted mode without the file.
 Verify the manifest, portal, login redirect and a real login in the intended Workspace.
-CoForge Web also needs `COFORGE_MARS_HOSTED_ORIGIN` and `COFORGE_MARS_HOSTED_APP_KEY`
-matching the homepage and client ID. Installation leaves memory selections unchanged.
+The standard App needs no MARS-specific settings in CoForge Web or Daemon.
+Installation leaves native memory unchanged. The Agent must choose one permitted Space for each read.
+
+## Register and verify the read-only App
+
+Run this from an Agent connected to the **intended pilot Workspace**. Approval installs
+the App there. Use the matching issuer, client ID and public HTTPS origin from above.
+The target is a conversation in that same Workspace. Skip registration if already installed.
+
+```sh
+coforge app prepare register --target "$PILOT_CONVERSATION" --name "MARS Memory" \
+  --client-key "$COFORGE_CLIENT_ID" --homepage-url "$APP_ORIGIN/" \
+  --redirect-url "$APP_ORIGIN/coforge/login/callback" \
+  --agent-manifest-url "$APP_ORIGIN/.well-known/coforge-agent-manifest.json" \
+  --when-to-use "Find a published group conclusion in one explicitly selected Space."
+```
+
+Use the approved secret storage process for the one-time delivery. Never copy the value
+to chat or build logs. After sign-in is enabled, use only synthetic test notes.
+
+1. Sign in to MARS. Create a personal Space and two collaboration groups A and B.
+   Create two personal notes on the same topic. Leave one unpublished. From the other,
+   preview and explicitly publish different conclusions to A and B. Verify the recipients.
+2. As the group owner, grant the same Agent **Agent · App 只读** in each group.
+   A prior task-recall grant does not enable the App. A separate control Agent has no grant.
+3. Check the following calls in the pilot Workspace. Use the IDs returned by the previous
+   calls and repeat for B. A conclusion refers to its group, published entry and revision.
+   It must not contain a private source ID, the private original, or the other group's result.
+
+```sh
+coforge app invoke "$COFORGE_CLIENT_ID" --list-actions
+coforge app invoke "$COFORGE_CLIENT_ID" spaces.list --json
+coforge app invoke "$COFORGE_CLIENT_ID" memory.search --param space="$SPACE_ID" --param q="$TOPIC" --json
+coforge app invoke "$COFORGE_CLIENT_ID" memory.read --param space="$SPACE_ID" --param id="$ENTRY_ID" --json
+```
+
+4. Omitting `space` must fail input validation for both content actions. The control Agent
+   must see neither group nor its contents. Remove the first Agent's App grant in A.
+   Its next list must omit A, and its A reads and searches must fail while B still works.
+   Revocation cannot retract content already delivered to the Agent.
+
+The local tests use an OIDC fixture and simulated browser responses. Run
+`python3 tests/coforge_login_smoke.py` and `node tests/hosted_app.mjs` with Playwright.
+They do not replace installation and testing in a real pilot Workspace.
+
+## Backup and rollback
 
 Use a synthetic group to test member access and revocation. Back up the volume while
 the app is stopped before an upgrade. To roll back, return selected Agents to native

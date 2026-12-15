@@ -14,6 +14,7 @@ import unittest
 from coforge_identity_smoke import APP, ISSUER, FixtureKeys, jwt, ec
 from scoped_smoke import exchange, scoped_server, url
 
+from ledger.coforge_app import APP_PREFIX, manifest
 from ledger.coforge_identity import CoForgeVerifier
 from ledger.coforge_login import BrowserLogin, CALLBACK, LOGIN, LOGOUT, SESSION, NoRedirect, base64url
 from ledger.scoped import SpaceCatalog
@@ -73,8 +74,8 @@ class BrowserLoginSmoke(unittest.TestCase):
         self.provider = ProviderFixture(signing)
         verifier = CoForgeVerifier(ISSUER, APP, keys=FixtureKeys(signing.public_key()))
         login = BrowserLogin(ORIGIN, verifier, "fixture-app-secret", opener=self.provider)
-        self.catalog = SpaceCatalog(root)
-        self.endpoint = resources.enter_context(scoped_server(self.catalog, browser_login=login))
+        self.catalog = SpaceCatalog(root, coforge=verifier)
+        self.endpoint = resources.enter_context(scoped_server(self.catalog, manifest(ORIGIN), browser_login=login))
         self.opener = build_opener(NoRedirect())
 
     def fetch(self, path, *, cookie="", method="GET", origin=None, data=None, workspace=None, member=None):
@@ -271,6 +272,134 @@ class BrowserLoginSmoke(unittest.TestCase):
                                 {"request_id": str(uuid4()), "title": "Private title", "body": "Private original"})
         self.assertEqual(status, 200)
         return source, note["id"]
+
+    def app_token(self, member, workspace="workspace-a"):
+        now = int(time())
+        claims = {"iss": ISSUER, "aud": APP, "sub": member, "client_id": APP, "type": "agent",
+                  "workspace_id": workspace, "iat": now - 1, "exp": now + 299}
+        return jwt.encode(claims, self.provider.signing, algorithm="ES256",
+                          headers={"typ": "at+jwt", "kid": "fixture"})
+
+    def test_app_reads_only_published_group_conclusions_and_their_shared_provenance(self):
+        owner = self.browser("human-a")
+        source, note = self.private_note(owner)
+        group = owner("", {"name": "Release", "kind": "shared"})["space"]
+        agent = str(uuid4())
+        token = self.app_token(agent)
+        listing = APP_PREFIX + "/spaces"
+        search = f"{listing}/{group}/entries"
+        grant = {"kind": "app_agent", "member": agent, "role": "read"}
+        members = f"/{group}/members"
+        publish = f"/{source}/publications/{note}"
+        draft = {"target": group, "title": "Checklist", "body": "Confirm delivery"}
+        preview = owner(publish, draft)
+        self.assertEqual(owner(members, grant), grant)
+        self.assertIn(grant, owner(members)["items"])
+        owner(publish, {**draft, "confirmation": preview["confirmation"]}, expected=409)
+        preview = owner(publish, draft)
+        self.assertIn(grant, preview["recipients"])
+        saved = owner(publish, {**draft, "confirmation": preview["confirmation"]})
+        read = search + "/" + saved["entry"]
+        self.assertEqual(exchange(self.endpoint, listing, token),
+                         (200, {"items": [{"id": group, "name": "Release", "kind": "shared"}]}))
+        unpublished = self.catalog.store(group).save({"title": "Checklist", "body": "Unsynced draft"})
+        status, found = exchange(self.endpoint, search + "?q=Checklist&limit=1", token)
+        self.assertEqual(status, 200)
+        self.assertEqual([row["id"] for row in found["items"]], [saved["entry"]])
+        self.assertIsNone(found["next_offset"])
+        status, item = exchange(self.endpoint, read, token)
+        self.assertEqual(status, 200)
+        self.assertEqual(item["body"], draft["body"])
+        self.assertEqual(item["provenance"], {"space": group, "entry": saved["entry"], "revision": 1})
+        for value in (source, note, "Private original", "Private title", "Unsynced draft"):
+            self.assertNotIn(value, json.dumps([item, found]))
+        self.assertEqual(exchange(self.endpoint, search + "/" + unpublished["id"], token)[0], 404)
+        self.assertEqual(exchange(self.endpoint, f"{listing}/{source}/entries", token)[0], 403)
+        for other in (self.app_token(str(uuid4())), self.app_token(agent, "workspace-b")):
+            self.assertEqual(exchange(self.endpoint, listing, other), (200, {"items": []}))
+            for action in (search, read):
+                self.assertEqual(exchange(self.endpoint, action, other)[0], 403)
+
+    def test_app_grants_are_independent_read_only_and_revocable_during_search(self):
+        from unittest.mock import patch
+        owner = self.browser("human-a")
+        first, second = [owner("", {"name": name, "kind": "shared"})["space"] for name in ("A", "B")]
+        agent = str(uuid4())
+        token = self.app_token(agent)
+        grant = {"kind": "app_agent", "member": agent, "role": "read"}
+        members = f"/{first}/members"
+        listing = APP_PREFIX + "/spaces"
+        search = f"{listing}/{first}/entries"
+        owner(members, {**grant, "kind": "agent"})
+        self.assertEqual(exchange(self.endpoint, listing, token), (200, {"items": []}))
+        owner(members, {**grant, "role": "write"}, expected=400)
+        owner(members, grant)
+        self.assertEqual(exchange(self.endpoint, f"{listing}/{second}/entries", token)[0], 403)
+        self.assertEqual(exchange(self.endpoint, url(first), token)[0], 403)
+        owner(f"/{second}/members", grant)
+        store = self.catalog.store(first)
+        original = store.search
+
+        def revoke(**kwargs):
+            result = original(**kwargs)
+            owner(members, {**grant, "role": None})
+            return result
+
+        with patch.object(store, "search", side_effect=revoke):
+            self.assertEqual(exchange(self.endpoint, search, token)[0], 403)
+        self.assertEqual(exchange(self.endpoint, search, token)[0], 403)
+        self.assertEqual([s["id"] for s in exchange(self.endpoint, listing, token)[1]["items"]], [second])
+        self.assertEqual(owner(members)["items"], [{**grant, "kind": "agent"}])
+
+    def test_portal_publications_isolate_two_groups_with_the_same_topic(self):
+        owner = self.browser("human-a")
+        source = owner("", {"name": "Private"})["space"]
+        notes = f"/{source}/entries"
+        draft = {"request_id": str(uuid4()), "title": "Schedule", "body": "Private Sunday"}
+        note = owner(notes, draft)["id"]
+        self.assertEqual(owner(notes, draft)["id"], note)
+        private = owner(notes, {**draft, "request_id": str(uuid4()), "body": "Private Tuesday"})["id"]
+        agent = str(uuid4())
+        token = self.app_token(agent)
+        stranger = self.app_token(str(uuid4()))
+        grant = {"kind": "app_agent", "member": agent, "role": "read"}
+        listing = APP_PREFIX + "/spaces"
+        spaces = {}
+        for name, day in (("A", "Monday"), ("B", "Friday")):
+            group = owner("", {"name": name, "kind": "shared"})["space"]
+            owner(f"/{group}/entries", draft, expected=404)
+            owner(f"/{group}/members", grant)
+            route = f"/{source}/publications/{note}"
+            conclusion = {"target": group, "title": "Schedule", "body": day}
+            preview = owner(route, conclusion)
+            saved = owner(route, {**conclusion, "confirmation": preview["confirmation"]})
+            spaces[group] = (day, saved["entry"])
+        first, second = spaces
+        self.assertEqual([r["id"] for r in exchange(self.endpoint, listing, token)[1]["items"]], [first, second])
+
+        def check(space, other):
+            day, entry = spaces[space]
+            path = f"{listing}/{space}/entries"
+            status, results = exchange(self.endpoint, path + "?q=Schedule", token)
+            self.assertEqual(status, 200)
+            self.assertEqual([r["id"] for r in results["items"]], [entry])
+            status, item = exchange(self.endpoint, path + "/" + entry, token)
+            self.assertEqual(status, 200)
+            self.assertEqual(item["body"], day)
+            self.assertEqual(item["provenance"], {"space": space, "entry": entry, "revision": 1})
+            for hidden in (private, note, source, "Sunday", "Tuesday", *spaces[other]):
+                self.assertNotIn(hidden, json.dumps([results, item]))
+            self.assertEqual(exchange(self.endpoint, path + "/" + spaces[other][1], token)[0], 404)
+            for action in (path + "?q=Schedule", path + "/" + entry):
+                self.assertEqual(exchange(self.endpoint, action, stranger)[0], 403)
+
+        check(first, second)
+        check(second, first)
+        owner(f"/{first}/members", {**grant, "role": None})
+        self.assertEqual([r["id"] for r in exchange(self.endpoint, listing, token)[1]["items"]], [second])
+        for suffix in ("?q=Schedule", "/" + spaces[first][1]):
+            self.assertEqual(exchange(self.endpoint, f"{listing}/{first}/entries" + suffix, token)[0], 403)
+        check(second, first)
 
     def test_publication_preview_is_bound_to_the_member_content_and_audience(self):
         owner = self.browser("human-a")

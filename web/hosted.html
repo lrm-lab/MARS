@@ -73,7 +73,11 @@
           <fieldset id="member-controls" aria-labelledby="sharing-heading">
             <form id="share-space" class="row">
               <label>成员类型
-                <select name="kind"><option value="user">用户</option><option value="agent">Agent</option></select>
+                <select name="kind">
+                  <option value="user">用户</option>
+                  <option value="app_agent">Agent · App 只读</option>
+                  <option value="agent">Agent · 任务召回</option>
+                </select>
               </label>
               <div class="member-field">
                 <label for="member-input" id="member-label">成员的 CoForge 用户 ID</label>
@@ -90,6 +94,18 @@
           <p id="member-status" class="feedback" role="status"></p>
           <button id="retry-members" class="button secondary" type="button" hidden>重试加载成员</button>
         </section>
+        <details id="private-editor" hidden>
+          <summary>新建私人笔记</summary>
+          <form id="private-note" class="space-form" autocomplete="off">
+            <fieldset>
+              <label>标题<input name="headline" maxlength="240" required></label>
+              <label>正文<textarea name="body" rows="5" maxlength="16000" required></textarea></label>
+              <p class="caption">仅保存到这个个人空间。分享前，请在笔记详情中另写一份小组结论。</p>
+              <button type="submit" class="button">保存私人笔记</button>
+            </fieldset>
+          </form>
+          <p id="note-status" class="feedback" role="status"></p>
+        </details>
         <details id="client-connections">
           <summary>客户端连接</summary>
           <dl class="connection">

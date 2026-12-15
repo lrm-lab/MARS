@@ -427,7 +427,8 @@ class Store:
             return item
 
     def search(self, space="default", collection="", query="", source="", limit=50, offset=0, relaxed=False,
-               *, connection=None, team_visible_at=None, require_lease=False, fill=False, exclude_ids=()):
+               *, connection=None, team_visible_at=None, require_lease=False, fill=False, exclude_ids=(),
+               published_only=False):
         if collection and collection not in COLLECTIONS:
             raise ValueError("Unknown collection")
         query = string(query, "search", 400)
@@ -445,6 +446,8 @@ class Store:
             # Filter the already fused prefix before either branch computes offsets.
             where.append("e.id NOT IN (SELECT value FROM json_each(?))")
             args.append(json.dumps(list(exclude_ids)))
+        if published_only:
+            where.append("EXISTS (SELECT 1 FROM publications p WHERE p.entry=e.id)")
         if team_visible_at is not None:
             where.append("""EXISTS (SELECT 1 FROM team_mirror m
                 LEFT JOIN team_mirror_receipts r ON r.source_id=m.source_id

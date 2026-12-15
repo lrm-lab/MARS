@@ -167,7 +167,7 @@ def replace_channel_grants(db, issuer, workspace, space, generation, members, se
     return {"renewed": len(members), "revoked": len(removed)}
 
 
-def accessible_spaces(db, identity, space=None, *, team_only=False):
+def accessible_spaces(db, identity, space=None, *, app_only=False):
     issuer, workspace, agent = identity
     rows = db.execute("""SELECT s.id, s.kind
         FROM spaces s JOIN coforge_spaces c ON c.space=s.id
@@ -178,5 +178,15 @@ def accessible_spaces(db, identity, space=None, *, team_only=False):
             AND (NOT ? OR s.kind='team')
             AND ((s.kind='agent' AND s.owner=a.agent AND a.personal=1)
               OR (s.kind='team' AND a.team=1 AND acl.expires_at>?))
-        ORDER BY s.id LIMIT ?""", (issuer, agent, workspace, space, space, team_only, time(), 1 if space else 200))
-    return [dict(row) for row in rows]
+        ORDER BY s.id LIMIT ?""", (issuer, agent, workspace, space, space, app_only, time(), 1 if space else 200))
+    items = [dict(row) for row in rows]
+    if app_only:
+        # Only the three manifest actions see these opt-in, portal-managed grants.
+        groups = db.execute("""SELECT s.id, s.kind, p.name
+            FROM browser_app_readers a JOIN browser_personal_spaces p ON p.space=a.space
+            JOIN spaces s ON s.id=p.space AND s.workspace=p.workspace
+            WHERE a.member=? AND p.issuer=? AND p.workspace=? AND s.kind='shared'
+              AND (? IS NULL OR s.id=?) ORDER BY p.name, s.id LIMIT 200""",
+                            (agent, issuer, workspace, space, space))
+        items.extend(dict(row) for row in groups)
+    return items

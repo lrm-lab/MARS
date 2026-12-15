@@ -1,0 +1,9 @@
+services:
+  mars:
+    environment:
+      MARS_SEARCH: enabled
+    secrets:
+      - mars_search
+secrets:
+  mars_search:
+    file: ./secrets/mars_search

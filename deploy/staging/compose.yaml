@@ -1,0 +1,34 @@
+name: mars-staging
+services:
+  mars:
+    image: ${MARS_IMAGE:?Set the locally tested image tag}
+    pull_policy: never
+    restart: unless-stopped
+    user: "10001:10001"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    pids_limit: 128
+    cpus: 2.0
+    mem_limit: 2g
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=128m,mode=1777
+    environment:
+      APP_ORIGIN: https://mars-staging.coforge.cn
+      COFORGE_ISSUER: https://staging.coforge.cn/oidc
+      COFORGE_CLIENT_ID: mars-staging
+      MARS_MODE: registration
+      MARS_SEARCH: disabled
+    volumes:
+      - data:/data
+    networks:
+      apps:
+        aliases: [mars]
+volumes:
+  data:
+    external: true
+    name: coforge-staging_mars_staging_data
+networks:
+  apps:
+    external: true
+    name: coforge-staging-apps

@@ -116,6 +116,8 @@ async function check(width, colorScheme) {
   if (process.env.MARS_SHOTS) await page.screenshot({path:resolve(process.env.MARS_SHOTS,'owner-'+width+'-'+colorScheme+'.png'),fullPage:true})
   await page.getByRole('button',{name:'Switch to Chinese'}).click()
   await show('尚未验证所有权')
+  await show('私有记忆来源')
+  await show('团队记忆来源')
   await fits()
   await page.getByRole('button',{name:'切换为英文'}).click()
   assert.equal(reads.length,previousReads)

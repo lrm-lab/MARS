@@ -16,6 +16,18 @@ export function PrivateSource({user,t}:{user:User;t:Translate}) {
         <p>{t('此处无法核实你可管理的 Agent，也无法确认宿主已停写。当前来源未知。网页不会读取私库或执行切换。',
           'This page cannot verify ownership or confirm that host writes have stopped. The current source is unknown. Private records and switching are unavailable here.')}</p></div>
     </section>
+    <div className="source-choices">
+      <section>
+        <h2>{t('私有记忆来源','Private source')}</h2>
+        <p>{t('CoForge 原生私库 ↔ MARS 私库','CoForge native ↔ MARS private')}</p>
+        <p className="meta">{t('只影响该 Agent 的个人记录。迁入或迁回需要所有者核对和停写。','Moving private records requires verified ownership and paused writers.')}</p>
+      </section>
+      <section>
+        <h2>{t('团队记忆来源','Team source')}</h2>
+        <p>{t('CoForge 原生团队记忆 ↔ MARS 小组','CoForge native ↔ MARS group')}</p>
+        <p className="meta">{t('独立于私库。MARS 仅读取获准小组的已发布结论。还需核对 Agent 及小组授权。','Independent of private storage. MARS reads only published conclusions in an authorized group. Agent and group grants must be verified.')}</p>
+      </section>
+    </div>
     <section>
       <h2><HardDrive size={20} aria-hidden/>{t('在 Agent 所在电脑核对','Check on the Agent’s computer')}</h2>
       <p>{t('仅限独占 Linux 账户的本机所有者。在安装了所有者工具的 MARS 目录执行，先查看配置说明。',

@@ -14,3 +14,5 @@
 }
 .private-source ol {list-style:decimal}
 .private-source code {font-size:.875rem;white-space:pre-wrap;word-break:normal}
+.source-choices {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,18rem),1fr));gap:1rem;margin-bottom:1.5rem}
+.source-choices section {padding:1rem;border:1px solid var(--line);border-radius:.8rem}

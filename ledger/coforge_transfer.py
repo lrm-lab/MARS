@@ -7,11 +7,15 @@ import stat
 import subprocess
 from tempfile import TemporaryDirectory
 
+from . import workspace_transfer as local
 from .coforge_identity import trusted_issuer
 from .private_records import PrivateRecords, RevisionConflict, transfer_manifest
 
 
 def _computer(binary, operation, root, binding, path):
+    if binary is None:
+        method = local.export if operation == "export" else local.stage
+        return method(_agent_dir(root, binding), binding, path)
     command = [str(binary), "memory-transfer", operation, "--workspace-root", str(root),
                "--workspace-id", binding["workspace"], "--agent-id", binding["agent"],
                "--issuer", binding["issuer"], "--file", str(path)]
@@ -73,7 +77,9 @@ def _stage(records, binding, computer, root, path, receipt, freeze_id):
             destination = target / name
             if destination.exists() or destination.is_symlink():
                 raise RevisionConflict("Restore stage already exists")
-            source.rename(destination)
+            before = local.live(target, binding)[1]
+            local.write(source / "mars-restore.json", json.dumps({"freezeId": freeze_id, "before": before}).encode())
+            local.move(source, destination)
         return name
 
 
@@ -82,7 +88,7 @@ def prepare(catalog, binding, computer: Path, root: Path, *, restore=False, free
 
     if restore and activate:
         raise ValueError("Restore staging cannot activate personal access")
-    if not computer.is_absolute() or not root.is_absolute() or not root.is_dir():
+    if (computer is not None and not computer.is_absolute()) or not root.is_absolute() or not root.is_dir():
         raise ValueError("Use absolute Computer executable and workspace root paths")
     issuer = trusted_issuer(binding["issuer"])
     workspace = uuid_argument(binding["workspace"], "workspace")
@@ -98,7 +104,8 @@ def prepare(catalog, binding, computer: Path, root: Path, *, restore=False, free
     if (restore and not freeze_id) or (freeze_id and not space):
         raise ValueError("A frozen Agent Space is required")
 
-    with TemporaryDirectory(prefix=".coforge-transfer-", dir=catalog.root.absolute()) as directory:
+    agent_dir = _agent_dir(root, binding)
+    with local.locked(agent_dir), TemporaryDirectory(prefix=".coforge-transfer-", dir=catalog.root.absolute()) as directory:
         path = Path(directory) / "snapshot.json"
         if restore:
             records = catalog.private_records(space)
@@ -118,6 +125,26 @@ def prepare(catalog, binding, computer: Path, root: Path, *, restore=False, free
             space = catalog.create_space(workspace, "agent", agent, issuer=issuer)["space"]
         records = catalog.private_records(space)
         records.import_bundle(bundle, binding=binding, freeze_id=freeze_id, exact=True)
+        if computer is None and local.live(agent_dir, binding)[1] != expected:
+            raise RevisionConflict("Source changed during import")
         if not activate:
             return {"space": space, "manifest": expected}
         return {"space": space, **catalog.activate_snapshot(space, expected, freeze_id=freeze_id)}
+
+
+def workspace_operation(catalog, binding, root, *, path=None, space=None, stage=None, freeze_id=None, digest=None):
+    from .scoped import uuid_argument
+    trusted_issuer(binding["issuer"])
+    for key in ("workspace", "agent"):
+        uuid_argument(binding[key], key)
+    if not root.is_absolute():
+        raise ValueError("Use an absolute workspace root")
+    agent = _agent_dir(root, binding)
+    if path is not None:
+        with local.locked(agent):
+            return local.export(agent, binding, path)
+    uuid_argument(space, "space")
+    uuid_argument(freeze_id, "freeze")
+    if catalog.agent_binding(space) != binding:
+        raise ValueError("Agent binding changed")
+    return local.commit(agent, catalog.private_records(space), binding, stage, freeze_id, digest)

@@ -1,0 +1,115 @@
+{
+  "computer": "0.1.48",
+  "baseline": "02a9cea7657e8768f7b903bff450a56892e338f2",
+  "empty": {
+    "count": 0,
+    "revisions": 0,
+    "sha256": "a4dccfac3d13f36d565f6a3f2f3f1e0a4f5eca1bad0dc25409a6d48eb95ab908"
+  },
+  "transfer": {
+    "version": 1,
+    "binding": {
+      "issuer": "https://coforge.test/oidc",
+      "workspace": "11111111-1111-4111-8111-111111111111",
+      "agent": "22222222-2222-4222-8222-222222222222"
+    },
+    "records": [
+      {
+        "key": "done",
+        "current": {
+          "revision": "8591b41d5929729eb0894a52d0db4c9ec30f027edb07fd1f9e69c7cf91a63c18",
+          "document": "---\n{\"title\": \"例行发布 🛰️\", \"kind\": \"decision\", \"applicability\": \"测试项目\", \"source\": \"Decision log and signed review\", \"key\": \"done\", \"status\": \"archived\", \"updatedAt\": \"2026-12-01T08:00:00.000Z\", \"format\": \"coforge-memory-v1\"}\n---\n已归档\n"
+        },
+        "history": [
+          {
+            "revision": "0934cae893b0fe7ccb72464a70e9609d6a35b50d15a7016c1844d1281458cbc2",
+            "document": "---\n{\"title\": \"例行发布 🛰️\", \"kind\": \"decision\", \"applicability\": \"测试项目\", \"source\": \"Decision log and signed review\", \"key\": \"done\", \"status\": \"active\", \"updatedAt\": \"2026-11-01T08:00:00.000Z\", \"format\": \"coforge-memory-v1\"}\n---\n初始安排 0\n"
+          }
+        ]
+      },
+      {
+        "key": "trip",
+        "current": {
+          "revision": "c3d9e452971d22de21d8a9f33763a8b3004de4c065b39c458b7d8bda2876c844",
+          "document": "---\n{\"title\": \"例行发布 🛰️\", \"kind\": \"decision\", \"applicability\": \"测试项目\", \"source\": \"Decision log and signed review\", \"key\": \"trip\", \"status\": \"active\", \"updatedAt\": \"2026-12-01T08:00:00.000Z\", \"format\": \"coforge-memory-v2\", \"conversationId\": \"33333333-3333-4333-8333-333333333333\"}\n---\n周五出发 🚄\n第二行  \n"
+        },
+        "history": [
+          {
+            "revision": "5ef8ddc9897957e39eeac0d747dd137c4fbf2b1b98f5f2defbf965d670365000",
+            "document": "---\n{\"title\": \"例行发布 🛰️\", \"kind\": \"decision\", \"applicability\": \"测试项目\", \"source\": \"Decision log and signed review\", \"key\": \"trip\", \"status\": \"active\", \"updatedAt\": \"2026-11-01T08:00:00.000Z\", \"format\": \"coforge-memory-v2\", \"conversationId\": \"33333333-3333-4333-8333-333333333333\"}\n---\n初始安排 0\n"
+          },
+          {
+            "revision": "aa2c0da485e4618afdcb1f638731f0c9c1ad631e29ec6814fa487540553ed6bb",
+            "document": "---\n{\"title\": \"例行发布 🛰️\", \"kind\": \"decision\", \"applicability\": \"测试项目\", \"source\": \"Decision log and signed review\", \"key\": \"trip\", \"status\": \"active\", \"updatedAt\": \"2026-11-02T08:00:00.000Z\", \"format\": \"coforge-memory-v2\", \"conversationId\": \"33333333-3333-4333-8333-333333333333\"}\n---\n初始安排 1\n"
+          }
+        ]
+      }
+    ]
+  },
+  "receipt": {
+    "count": 2,
+    "revisions": 5,
+    "sha256": "98901c58ef528270aea861dc09c4167f420a420ed5912c49966b5a501cc09d29"
+  },
+  "settings": [
+    {
+      "revision": 0,
+      "config": {
+        "version": 1,
+        "teamRecall": false,
+        "personal": {
+          "state": "native"
+        }
+      }
+    },
+    {
+      "revision": 1,
+      "config": {
+        "version": 1,
+        "teamRecall": false,
+        "personal": {
+          "state": "switching",
+          "target": {
+            "installationId": "44444444-4444-4444-8444-444444444444",
+            "spaceId": "55555555-5555-4555-8555-555555555555",
+            "origin": "https://mars.test"
+          }
+        }
+      }
+    },
+    {
+      "revision": 2,
+      "config": {
+        "version": 1,
+        "teamRecall": false,
+        "personal": {
+          "state": "mars",
+          "installationId": "44444444-4444-4444-8444-444444444444",
+          "spaceId": "55555555-5555-4555-8555-555555555555",
+          "origin": "https://mars.test",
+          "verifiedManifest": "98901c58ef528270aea861dc09c4167f420a420ed5912c49966b5a501cc09d29"
+        }
+      }
+    },
+    {
+      "revision": 3,
+      "config": {
+        "version": 1,
+        "teamRecall": false,
+        "personal": {
+          "state": "rollback",
+          "source": {
+            "state": "mars",
+            "installationId": "44444444-4444-4444-8444-444444444444",
+            "spaceId": "55555555-5555-4555-8555-555555555555",
+            "origin": "https://mars.test",
+            "verifiedManifest": "98901c58ef528270aea861dc09c4167f420a420ed5912c49966b5a501cc09d29"
+          },
+          "stage": ".private-memory-restore-abc123",
+          "freezeId": "66666666-6666-4666-8666-666666666666",
+          "sha256": "98901c58ef528270aea861dc09c4167f420a420ed5912c49966b5a501cc09d29"
+        }
+      }
+    }
+  ]
+}

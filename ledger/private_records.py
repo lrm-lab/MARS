@@ -419,10 +419,19 @@ class PrivateRecords:
         if len(raw) > MAX_TRANSFER_BYTES:
             raise ValueError("Private memory transfer is too large")
         bundle = json.loads(raw)
-        if (not isinstance(bundle, dict) or bundle.get("binding") != binding
+        if (not isinstance(bundle, dict) or bundle.keys() != {"binding", "version", "records"}
+                or bundle.get("binding") != binding
                 or type(bundle.get("version")) is not int or bundle["version"] != 1
                 or not isinstance(bundle.get("records"), list)):
             raise ValueError("Private memory transfer belongs to another Agent or workspace")
+        for item in bundle["records"]:
+            if (not isinstance(item, dict) or item.keys() != {"key", "current", "history"}
+                    or not isinstance(item["history"], list)):
+                raise ValueError("Invalid v1 memory record")
+            for value in [item["current"], *item["history"]]:
+                if not isinstance(value, dict) or value.keys() != {"revision", "document"}:
+                    raise ValueError("Invalid v1 memory revision")
+        transfer_manifest(bundle["records"], binding)
         return bundle["records"]
 
     def import_file(self, path, binding, *, freeze_id=None):

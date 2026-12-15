@@ -617,7 +617,7 @@ async function showMemories(space, version, offset = 0) {
     }
     memoryStatus.textContent = !offset && !items.length ? "没有匹配的记忆。" : "";
     if (published && query) {
-      const status = mode === "ces"
+      const status = mode === "ces" || mode === "deep6"
         ? (selection === "insufficient" ? "六路检索 · 候选不足，未执行 CES" : "六路检索 · CES 已执行")
         : (fallback === "index_incomplete" ? "索引准备中，已使用关键词检索" : "深搜暂不可用，已使用关键词检索");
       memoryStatus.textContent = [status, memoryStatus.textContent].filter(Boolean).join("。");

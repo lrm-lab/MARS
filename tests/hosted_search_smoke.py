@@ -53,7 +53,7 @@ class HostedSearch(TestCase):
         self.group = self.catalog.group_search[self.a]
         self.model = self.models[self.a]
         self.path = lambda space: f"/{space}/entries?" + urlencode({"q": "北京项目 长城 审批"})
-        self.search = lambda space: exchange(ctx.endpoint, APP_PREFIX + "/spaces" + self.path(space),
+        self.search = lambda space, suffix="": exchange(ctx.endpoint, APP_PREFIX + "/spaces" + self.path(space) + suffix,
                                              ctx.app_token(self.agent))
 
     def publish(self, group, note, body):
@@ -116,6 +116,37 @@ class HostedSearch(TestCase):
         self.assertEqual(self.search(self.a)[0], 403)
         self.assertEqual(self.search(self.b)[1]["items"][0]["excerpt"], "北京项目 B")
 
+    def test_paging_freezes_order_and_keyword_fallback_until_restart(self):
+        for n in range(12):
+            note = self.catalog.store(self.source).save({"title": "Private", "body": str(n)})["id"]
+            self.publish(self.a, note, f"北京项目 长城 审批 {n}")
+        first = self.search(self.a, "&limit=10")[1]
+        self.assertEqual(first["next_offset"], 10)
+        for _ in range(2):
+            self.group.tick()
+        second = self.search(self.a, "&limit=10&offset=10")[1]
+        self.assertEqual((second["mode"], len(second["items"])), ("keyword", 2))
+        ranks = [json.dumps(list(range(10))), json.dumps(list(reversed(range(10))))]
+        with patch.object(self.model, "chat", side_effect=ranks) as chat:
+            first = self.search(self.a, "&limit=5")[1]
+            second = self.search(self.a, "&limit=5&offset=5")[1]
+            self.assertEqual(len({i["id"] for i in first["items"] + second["items"]}), 10)
+            self.assertIsNone(second["next_offset"])
+            chat.assert_called_once()
+        self.publish(self.a, self.note, "Changed")
+        self.assertEqual(self.search(self.a, "&limit=5&offset=5")[0], 409)
+
+    def test_dimension_mismatch_is_not_a_zero_score(self):
+        self.publish(self.a, self.note, "北京项目 长城 审批")
+        self.group.tick()
+        with patch.object(self.model, "embed", return_value=[[1, 0, 0]]):
+            page = self.search(self.a)[1]
+            self.assertEqual((page["mode"], page.get("fallback")), ("keyword", "dimension_mismatch"))
+        with patch.object(self.model, "embed", return_value=[[0, 1]]):
+            page = self.search(self.a)[1]
+            self.assertEqual(page["signal_counts"]["vector"], 0)
+            self.assertEqual((page["mode"], page["selection"]), ("deep6", "insufficient"))
+
     def test_generated_topic_is_internal_and_does_not_block_later_publications(self):
         ids = []
         for n in range(3):
@@ -136,7 +167,7 @@ class HostedSearch(TestCase):
             self.group.tick()
         self.assertEqual(self.group.progress()["indexed"], 4)
         status, result = self.search(self.a)
-        self.assertEqual((status, result["mode"]), (200, "ces"))
+        self.assertEqual((status, result["mode"]), (200, "deep6"))
         self.assertEqual(len(result["items"]), 4)
         self.assertNotIn("INTERNAL TOPIC", json.dumps([self.model.calls, result]))
 

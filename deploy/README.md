@@ -148,7 +148,12 @@ and `briefs`. Confirm real provider usage separately. The model selects ten rows
 Published documents have no trusted conversation order. Document CES uses query-term
 coverage only and allows a single substitution that adds coverage without losing a
 matched term. Check `selection=replaced` or `retained`. With at most ten candidates
-`insufficient` means there was no reranking or substitution. Results are restricted to
+`mode=deep6` and `selection=insufficient` mean there was no reranking or substitution.
+Continue a query using its returned offset. The latest first page per reader and query
+pins the ranking or keyword fallback for five minutes (128 sessions per group).
+Restart from zero after a changed publication, expired page or eviction (HTTP 409).
+A query vector with a different dimension yields `keyword` / `dimension_mismatch`.
+Check the model version and rebuild its index before retrying. Results are restricted to
 the top ten published conclusions. An incomplete index, unavailable model or invalid
 ranking yields `mode=keyword` with a `fallback` reason. Regular browsing and direct
 reads do not call the models. Recheck both groups, revision changes and revocation.

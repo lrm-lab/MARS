@@ -534,7 +534,7 @@ class ScopedHandler(JsonHandler):
                 raise RequestError(409, "Team memory changed during read")
         return result
 
-    def search_publications(self, store, space, raw_query):
+    def search_publications(self, store, space, raw_query, *, reader=None):
         query = parse_qs(raw_query, max_num_fields=3)
         if query.keys() - {"q", "limit", "offset"} or any(len(v) != 1 for v in query.values()):
             raise ValueError("Unknown or repeated search parameter")
@@ -545,7 +545,11 @@ class ScopedHandler(JsonHandler):
         info = {}
         if text and group:
             try:
-                rows, info = group.search(text, limit, offset)
+                if reader is None:
+                    reader = ("agent", *self.server.catalog.coforge.verify(self.headers.get("Authorization", "")))
+                rows, info = group.page(text, limit, offset, reader)
+            except InvalidAgentToken:
+                raise RequestError(401, "Invalid CoForge Agent credential") from None
             except hosted_search.Changed:
                 raise RequestError(409, "Published evidence changed. Search again.") from None
             if rows is not None:
@@ -647,7 +651,8 @@ class ScopedHandler(JsonHandler):
             with closing(catalog.connect()) as db:
                 kind = viewer.require_space(db, space)["kind"]
             if kind == "shared" and not child and raw_query.startswith("published=1&"):
-                data = self.search_publications(catalog.store(space), space, raw_query.split("&", 1)[1])
+                data = self.search_publications(catalog.store(space), space, raw_query.split("&", 1)[1],
+                                                reader=("user", *viewer.owner))
                 with closing(catalog.connect()) as db:
                     viewer.require_space(db, space)
             else:

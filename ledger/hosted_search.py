@@ -4,6 +4,8 @@ Only the publication join may feed the model. Nothing from the derived ledger
 can be read as a publication. Return original IDs for a fresh authorized read.
 """
 from contextlib import closing
+from hashlib import sha256
+from time import monotonic
 import json
 import logging
 import sqlite3
@@ -42,6 +44,8 @@ class GroupSearch:
         self.index = Store(self.source.path.with_name("published-search.sqlite3"))
         self.engine = Intelligence(self.index, model, auto_distill=False, start_workers=False)
         self.lock = threading.Lock()
+        self.pages = {}
+        self.page_lock = threading.Lock()
 
     def sync(self):
         # A single scheduler writes the projection. Never copy private origins,
@@ -86,6 +90,33 @@ class GroupSearch:
                 WHERE e.collection='memories'""", (self.engine.model.index_key,)).fetchone()
             return dict(row)
 
+    def page(self, text, limit, offset, reader):
+        # The public API uses integer offsets. Retain only ordered IDs and
+        # status for the latest first page per reader/query, never bearer tokens.
+        key = sha256(json.dumps([reader, text]).encode()).digest()
+        current = publications(self.source)
+        stamp = sha256(json.dumps(current).encode()).digest()
+        if offset:
+            with self.page_lock:
+                saved = self.pages.get(key)
+            if not saved or saved[0] < monotonic() or saved[1] != stamp:
+                raise Changed()
+            _, _, ids, info = saved
+        else:
+            rows, info = self.search(text, 10, 0)
+            if current != publications(self.source):
+                raise Changed()
+            ids = None if rows is None else [r["id"] for r in rows]
+            with self.page_lock:
+                self.pages.pop(key, None)
+                if len(self.pages) >= 128:
+                    del self.pages[next(iter(self.pages))]
+                self.pages[key] = (monotonic() + 300, stamp, ids, info)
+        if ids is None:
+            return None, info
+        end = offset + limit
+        return [current[key] for key in ids[offset:end]], {**info, "next_offset": end if len(ids) > end else None}
+
     def search(self, text, limit, offset):
         if not ranking.acquire(blocking=False):
             return None, {"fallback": "busy"}
@@ -105,6 +136,8 @@ class GroupSearch:
                 if result["mode"] != "ces":
                     return None, {"fallback": result.get("fallback", "six_unavailable")}
                 info = {k: result[k] for k in ("mode", "selection", "signal_counts", "next_offset")}
+                if info["selection"] == "insufficient":
+                    info["mode"] = "deep6"
                 info.update(background=progress, selection_basis="query_terms")
                 return [snapshot[item["id"]] for item in result["items"]], info
         except (ValueError, KeyError, TypeError, OSError, sqlite3.Error):

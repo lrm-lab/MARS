@@ -25,6 +25,10 @@ class ModelError(ValueError):
     pass
 
 
+class DimensionMismatch(ModelError):
+    pass
+
+
 RECALL_REQUEST = re.compile(
     r"(?i)不含新事实|只读.{0,20}回查|(?:只|仅).{0,20}(?:依据|根据|使用).{0,20}(?:项目简报|启动简报|共享记忆|已有记忆)"
     r"|(?:查询|检索|回顾|复述|找出).{0,30}(?:共享记忆|项目简报|启动简报)"
@@ -588,7 +592,7 @@ class Intelligence:
         parts.append("### 来源摘录\n" + "\n".join(f"[{row['number']}] {row['title']}\n{row['body'][:460]}" for row in evidence))
         return "\n\n".join(parts)
 
-    def semantic_matches(self, db, vector, space, collection, source):
+    def semantic_matches(self, db, vector, space, collection, source, *, strict=False):
         ranked = []
         for row in db.execute("""SELECT e.*, c.vectors, r.state AS topic_state FROM embedding_cache c
             JOIN entries e ON c.entry=e.id AND c.stamp=e.updated_at
@@ -601,6 +605,8 @@ class Intelligence:
             for passage in json.loads(row["vectors"])["passages"]:
                 candidate = passage.pop("vector")
                 if len(candidate) != len(vector):
+                    if strict:
+                        raise DimensionMismatch("Embedding dimensions changed")
                     continue
                 similarity = sum(a * b for a, b in zip(vector, candidate))
                 if similarity > score:
@@ -640,7 +646,7 @@ class Intelligence:
             if self.model.configured()["semantic"]:
                 vector, = self.model.embed([getattr(self.model, "query_prefix", "") + query])
                 with self.store.connect() as db:
-                    ranked = self.semantic_matches(db, vector, space, collection, source)
+                    ranked = self.semantic_matches(db, vector, space, collection, source, strict=documents)
                 semantic = [item for _, item in ranked[:30]]
             if not semantic and not lexical:
                 return fallback("no_candidates")
@@ -663,6 +669,8 @@ class Intelligence:
                 return fallback("invalid_ranking")
             if complement:
                 info["selection"] = complement.status
+        except DimensionMismatch:
+            return fallback("dimension_mismatch")
         except (ModelError, TimeoutError, ConnectionError):
             return fallback("model_error")
         if items is None:

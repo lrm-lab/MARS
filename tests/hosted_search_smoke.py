@@ -62,6 +62,20 @@ class HostedSearch(TestCase):
         preview = self.owner(url, data)
         return self.owner(url, {**data, "confirmation": preview["confirmation"]})["entry"]
 
+    def test_conflicts_use_current_published_versions_only(self):
+        other = self.catalog.store(self.source).save({"title": "Private", "body": "P"})["id"]
+        self.publish(self.a, self.note, "北京项目的时间是周一。")
+        self.publish(self.a, other, "北京项目的时间是周二。")
+        self.group.tick()
+        result = self.search(self.a)[1]["items"]
+        self.assertEqual(len(result), 2)
+        for item in result:
+            self.assertIn("conflictWarning", item)
+            self.assertEqual(item["conflictsWith"][0]["revision"], 1)
+        self.publish(self.a, other, "北京项目的时间是周一。")
+        for item in self.search(self.a)[1]["items"]:
+            self.assertNotIn("conflictWarning", item)
+
     def test_actual_index_analysis_all_lanes_document_ces_and_scope(self):
         self.catalog.store(self.a).save({"title": "北京项目", "body": "UNPUBLISHED"})
         self.publish(self.b, self.note, "OTHER GROUP")

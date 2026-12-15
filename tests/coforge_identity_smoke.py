@@ -302,6 +302,17 @@ class IdentitySmoke(unittest.TestCase):
             self.assertEqual(exchange(self.endpoint, private + "/manifest", self.bearer("agent-b"))[0], 403)
             self.assertEqual(exchange(self.endpoint, private + "/manifest?content=1", self.bearer())[0], 404)
 
+    def test_standard_hosted_dispatch_never_injects_task_recall(self):
+        from deploy.hosted import HostedHandler
+        with patch("scoped_smoke.ScopedHandler", HostedHandler), scoped_server(
+                self.catalog, manifest("https://mars.test"), browser_login=True) as endpoint:
+            for task in ({"visibility": "public"}, {}, {"assignee": "changed"},
+                         {"revoked": True}, {"users": ["new-member"]}):
+                token = self.bearer(claims={"mars_context": json.dumps(task)})
+                code, data = exchange(endpoint, f"/v1/spaces/{self.team}/task-recall", token, {"query": "Q"})
+                self.assertEqual(code, 404)
+                self.assertNotIn("items", data)
+
     def test_hosted_app_lists_only_authorized_spaces_and_uses_signed_identity(self):
         status, spec = exchange(self.endpoint, MANIFEST_PATH)
         self.assertEqual(status, 200)

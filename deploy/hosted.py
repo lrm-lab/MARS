@@ -13,7 +13,7 @@ from ledger.protocol import ROOT
 from ledger.coforge_app import APP_PREFIX, MANIFEST_PATH, manifest
 from ledger.coforge_identity import CoForgeVerifier
 from ledger.coforge_login import BrowserLogin, CALLBACK, LOGIN, LOGOUT, SESSION
-from ledger.scoped import (BROWSER_SPACES_ROUTE, HOSTED_STATIC, TASK_RECALL_ROUTE,
+from ledger.scoped import (BROWSER_SPACES_ROUTE, HOSTED_STATIC,
                            SpaceCatalog, ScopedHandler)
 
 PORT = 14244
@@ -38,8 +38,7 @@ class HostedHandler(ScopedHandler):
         if (path in HOSTED_STATIC or path in (LOGIN, LOGOUT, SESSION, CALLBACK)
                 or BROWSER_SPACES_ROUTE.fullmatch(path)
                 or path.startswith(APP_PREFIX + "/")
-                or path == "/v1/agent-shared-spaces"
-                or TASK_RECALL_ROUTE.fullmatch(path)):
+                or path == "/v1/agent-shared-spaces"):
             return super().respond()
         self.result(404, {"error": "Endpoint not found"})
 

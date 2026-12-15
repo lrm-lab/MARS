@@ -20,7 +20,8 @@ def manifest(origin):
           "limit": {"type": "integer", "minimum": 1, "maximum": 50},
           "offset": {"type": "integer", "minimum": 0}}, ["space"]),
         ("memory.read", "Read a memory and its available provenance.",
-         "/spaces/{space}/entries/{id}", {"space": ID, "id": ID}, ["space", "id"]),
+         "/spaces/{space}/entries/{id}", {"space": ID, "id": ID,
+                                           "revision": {"type": "integer", "minimum": 1}}, ["space", "id"]),
     ]
     actions = [
         {"name": name, "description": description, "effect": "read",

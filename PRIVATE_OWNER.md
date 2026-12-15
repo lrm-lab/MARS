@@ -72,3 +72,33 @@ sessions 按客户端、客户端原生会话 ID 映射到经所有者核实的 
 未设置环境变量时保留原生 context 和采集。只要设置了该变量，自动采集关闭，配置无效、暂停或停写时不注入任何简报。独立的显式工具仍按各自配置工作。回滚完成后移除该变量再启动原生客户端。
 
 复验使用 `python3 tests/private_startup_smoke.py` 和 `python3 tests/private_clients.py`。后者使用 CI 固定的 Pi、Codex、本地模拟模型和一次性目录。若有归档的 CoForge 02a9cea76 和 Computer 0.1.48，可用 `bun tests/legacy_pause.ts /absolute/path/to/packages/daemon /absolute/path/to/computer-0.1.48` 验证旧写入队列、暂停期间导出和暂存、拒写及恢复。
+
+## 本机交互控制台
+
+在 Agent 所在的独占 Linux 主机上，所有者可以用 `python3 -m ledger.owner_console --help` 查看入口。工具只操作本机选择，不能让远程 CoForge Agent 自动改用 MARS。它不安装 App、不改团队来源、不控制进程，也不读取网页登录信息。工作区管理员身份本身不能证明私库所有权。共享电脑账户或无法核实所有者时请停下。
+
+每个 Agent 单独保存一个配置。文件放在 Agent 目录外、本人独占的目录，权限设为 0600。示例仅供从未启用旧版的新环境使用。已有环境请将 legacy 换成上文说明的已核实原生状态快照。旧版切换尚未结束时，先在原宿主完成或取消。目录和安装标识必须来自本机已核实的绑定。示例中的路径和标识均为占位值。
+
+```json
+{
+  "version": 1,
+  "legacy": "fresh",
+  "workspaceRoot": "/absolute/path/to/workspaces",
+  "data": "/absolute/path/to/mars-data",
+  "binding": {
+    "issuer": "https://example.org/oidc",
+    "workspace": "11111111-1111-4111-8111-111111111111",
+    "agent": "22222222-2222-4222-8222-222222222222"
+  },
+  "installation": "33333333-3333-4333-8333-333333333333"
+}
+```
+
+在 MARS 仓库目录运行 `python3 -m ledger.owner_console /absolute/path/to/owner.json`。核对本机工作区、Agent、安装和来源后按提示操作。输入 q 退出，回车刷新。每步都要再次输入操作名和当前配置版本。退出不会自动取消切换。
+
+- 迁入前另存原库备份，手动停写并排空队列，再选 stop、switch。核对副本的目标空间、记录数、版本数与摘要，再选 confirm 或 cancel。保留原生文件。取消不删除已暂存的私库副本。
+- 迁回时重新停写，选 stop、restore。检查私库快照与备份位置。确认后会交换结构化记忆目录。成功后检查原生文件和备份。目录交换开始后保持停写，用同一配置继续 confirm，不能取消。
+- 出现中断或版本变化时，先使用同一配置重新查看进度。准备失败时可继续或取消。仅当切换结束且已手动启动时使用 started 清除停写确认。不要在进程仍在写入时使用旧回执。
+- 控制台读取的是本机状态。停写确认由本机所有者提供，不代表已获得宿主在线回执。Pi 和 Codex 启动配置另行核验。本工具不提供私库数据给共享 App。
+
+运行 `python3 tests/owner_console_smoke.py` 可在临时目录验证确认、取消、旧版本拒绝、中断继续和迁回。

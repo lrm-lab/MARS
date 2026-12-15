@@ -2,7 +2,7 @@
   "name": "mars-portal",
   "private": true,
   "type": "module",
-  "scripts": {"dev": "vite", "build": "tsc --noEmit && vite build", "test": "node test.mjs"},
+  "scripts": {"dev": "vite", "build": "tsc --noEmit && vite build && node build-local.mjs", "test": "node test.mjs"},
   "dependencies": {
     "@tanstack/react-query": "5.108.3",
     "lucide-react": "^0.577.0",

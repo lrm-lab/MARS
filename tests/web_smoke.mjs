@@ -22,6 +22,7 @@ try {
   const stream = readline.createInterface({ input: app.stdout });
   const [line] = await once(stream, "line");
   const url = line.split(" ").at(-1);
+  const home = process.env.MARS_LOCAL_WEB ? url + "/app/local.html" : url;
   const token = (await readFile(path.join(data, "access-token"), "utf8")).trim();
   async function api(route, method = "GET", payload) {
     const response = await fetch(url + "/api/" + route, {
@@ -70,7 +71,7 @@ try {
   const page = await browser.newPage({ viewport: { width: 1440, height: 1000 }, httpCredentials });
   const errors = [];
   page.on("pageerror", error => errors.push(error.message));
-  await page.goto(url);
+  await page.goto(home);
   await page.getByRole("heading", { name: "总览", exact: true }).waitFor();
   await page.getByRole("link", { name: /数据库的选择/ }).click();
   await page.getByText("确定使用 SQLite 保存本地记忆。", { exact: true }).waitFor();
@@ -118,6 +119,16 @@ try {
   assert.equal(download.suggestedFilename(), "memory-ledger-backup.json");
   const backup = await api("export");
   assert.equal(backup.entries.length, 3);
+  if (process.env.MARS_LOCAL_WEB) {
+    const saved = JSON.parse(await readFile(await download.path(), "utf8"));
+    for (const key of ["entries", "versions", "messages", "links", "topic_sources"]) {
+      assert.deepEqual(saved[key], backup[key]);
+    }
+    const previous = await browser.newPage({httpCredentials});
+    await previous.goto(url + "/#threads/" + pi.id);
+    await previous.locator("#detail").getByText("确定使用 SQLite 保存本地记忆。", {exact:true}).waitFor();
+    await previous.close();
+  }
   const merge = await api("restore?mode=merge", "POST", backup);
   assert.equal(merge.skipped_entries, 3);
   await page.getByRole("button", { name: "＋ 新空间" }).click();
@@ -160,12 +171,48 @@ try {
   await page.getByRole("link", { name: /^缓存配置参考/ }).waitFor();
   await page.getByRole("link", { name: /^缓存上线核对/ }).waitFor();
   const fresh = await browser.newPage({ httpCredentials });
-  await fresh.goto(url + "/#overview");
+  await fresh.goto(home + "#overview");
   await fresh.getByRole("heading", { name: "其他有记录的工作空间" }).waitFor();
   await fresh.getByRole("link", { name: "独立测试", exact: true }).click();
   await fresh.waitForFunction(() => document.querySelector("#space").value === "lab-1" && new URLSearchParams(location.search).get("space") === "lab-1");
   await fresh.getByRole("link", { name: /^缓存配置参考/ }).waitFor();
   await fresh.close();
+
+  if (process.env.MARS_LOCAL_WEB) {
+    // Hold the first record behind the second one on the same Space.
+    const first = Promise.withResolvers(), release = Promise.withResolvers();
+    await page.selectOption("#space","default");
+    await page.route("**/api/entries/" + pi.id, async route => {
+      const response = await route.fetch();
+      first.resolve();
+      await release.promise;
+      await route.fulfill({response});
+    }, {times:1});
+    await page.evaluate(id => {location.hash = "#/threads/" + id}, pi.id);
+    await first.promise;
+    await page.evaluate(id => {location.hash = "#/threads/" + id}, backend.id);
+    await page.locator("#detail").getByText("接入独立数据目录", {exact:true}).waitFor();
+    release.resolve();
+    await page.waitForLoadState("networkidle");
+    assert.ok(!(await page.locator("#detail").innerText()).includes("SQLite"));
+    // Switch while a write is in flight. The route and the value belong to the original space.
+    await page.locator('[data-view=context]').click();
+    await page.locator("#working-briefing").fill("only-default");
+    const write = Promise.withResolvers(), finish = Promise.withResolvers();
+    await page.route("**/api/spaces/default", async route => {
+      write.resolve();
+      await finish.promise;
+      await route.continue();
+    }, {times:1});
+    await page.getByRole("button",{name:"保存简报"}).click();
+    await write.promise;
+    await page.selectOption("#space","lab-1");
+    const resolved = page.waitForResponse(r=>r.url().endsWith("/api/spaces/default"));
+    finish.resolve();
+    await resolved;
+    assert.equal((await api("context?space=default")).briefing,"only-default");
+    assert.notEqual((await api("context?space=lab-1")).briefing,"only-default");
+  }
 
   const transcript = path.join(data, "reimport.jsonl");
   async function importTranscript(text, modifiedAt) {

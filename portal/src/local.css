@@ -1,0 +1,9 @@
+:root {
+  --canvas:var(--paper);--surface:var(--ground);--panel:var(--paper);
+  --primary:var(--accent);--accent-quiet:var(--accent-light);--on-primary:white;
+  --success:#146a45;--notice:#785418;--shadow:rgb(16 22 30 / 25%);
+}
+#classic {margin-top:8px;border-top:1px solid var(--line)}
+@media(any-pointer:coarse),(max-width:740px) {
+  button, select, .sidebar nav a {min-height:44px;min-width:44px}
+}

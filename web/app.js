@@ -65,6 +65,10 @@ function retrievalNote(result, mode) {
 }
 
 async function api(path, options = {}) {
+  const owner = space;
+  if (window.marsLocalPanel && options.data?.space !== undefined && options.data.space !== owner) {
+    throw new Error("工作空间已变化，请重新打开。");
+  }
   const settings = { headers: { "X-Ledger-Session": access } };
   if (options.method) settings.method = options.method;
   if (options.data) {
@@ -73,6 +77,7 @@ async function api(path, options = {}) {
   }
   const reply = await fetch("/api/" + path, settings);
   const payload = await reply.json();
+  if (window.marsLocalPanel && space !== owner) throw new Error("工作空间已变化，请重新打开。");
   if (!reply.ok) throw new Error(payload.error || "请求失败");
   return payload;
 }
@@ -315,7 +320,11 @@ function openEditor(title, children, save) {
   document.querySelector("#editor-title").textContent = title;
   document.querySelector("#form-error").textContent = "";
   fields.replaceChildren(...children);
-  editorSave = save;
+  const owner = space;
+  editorSave = () => {
+    if (space !== owner) throw new Error("工作空间已变化，请重新打开。");
+    return save();
+  };
   editor.showModal();
 }
 
@@ -1139,6 +1148,7 @@ async function showDetail(id, messageId = "") {
       }, "ghost"), versionsList);
       details.append(versionsSection);
     }
+    if (run !== detailGeneration) return;
     detail.replaceChildren(details);
     if (messageId) detail.querySelector(".message.cited")?.scrollIntoView({ block: "nearest" });
   } catch (error) {
@@ -1148,7 +1158,8 @@ async function showDetail(id, messageId = "") {
 
 async function render(keepSelection = false) {
   const run = ++generation;
-  const [next, id = "", messageId = ""] = location.hash.slice(1).split("/");
+  ++detailGeneration;
+  const [next, id = "", messageId = ""] = location.hash.replace(/^#\/?/, "").split("/");
   const normalized = labels[next] && ["overview", "search", "graph", "context", "ask", "settings", ...collections].includes(next) ? next : "overview";
   if (normalized !== view) filter = "";
   view = normalized;
@@ -1161,7 +1172,11 @@ async function render(keepSelection = false) {
     else link.removeAttribute("aria-current");
   }
   if (!keepSelection) graphObserver?.disconnect();
-  if (!selected) showDetail("");
+  if (window.marsLocalPanel) {
+    showDetail("");
+    if (window.marsLocalPanel({ view, selected, space, models, open: showRoute })) return;
+    content.replaceChildren();
+  } else if (!selected) showDetail("");
   try {
     const renderer = { overview, graph, context: contextPage, ask: askPage, settings }[view] || records;
     const page = await renderer();

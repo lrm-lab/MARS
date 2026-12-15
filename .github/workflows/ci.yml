@@ -63,6 +63,9 @@ jobs:
           "$RUNNER_TEMP/build-tools/node_modules/@oven/bun-linux-x64/bin/bun" install --frozen-lockfile --ignore-scripts
           npm run build
           LEDGER_PLAYWRIGHT="$RUNNER_TEMP/web/node_modules/playwright" npm test
+          export MARS_LOCAL_WEB=1 LEDGER_PLAYWRIGHT="$RUNNER_TEMP/web/node_modules/playwright"
+          node ../tests/web_smoke.mjs
+          node ../tests/deep_web.mjs
       - name: Test Pi and Codex with local inference fixtures
         run: |
           npm install --prefix "$RUNNER_TEMP/clients" --ignore-scripts --no-audit --no-fund \

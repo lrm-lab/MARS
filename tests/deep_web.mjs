@@ -33,6 +33,7 @@ let browser;
 try {
   const [line] = await once(readline.createInterface({input: app.stdout}), "line");
   const url = line.split(" ").at(-1);
+  const home = process.env.MARS_LOCAL_WEB ? url + "/app/local.html" : url;
   const token = (await readFile(path.join(data,"access-token"),"utf8")).trim();
   for (let n=0; n<14; n++) {
     const res = await fetch(url+"/api/entries", {method:"POST",
@@ -44,7 +45,7 @@ try {
   for (const width of [390,1280]) {
     const page = await browser.newPage({viewport:{width,height:850}});
     page.setDefaultTimeout(8000);
-    await page.goto(url);
+    await page.goto(home);
     await page.getByRole("heading",{name:"总览",exact:true}).waitFor();
     const search = page.getByRole("searchbox");
     await search.fill("周会安排");
@@ -71,7 +72,7 @@ try {
       assert.equal(six.selection,"no_context");
       await page.getByText(/末两条缺少对话信息/).waitFor();
     }
-    await page.goto(url+"/#ask");
+    await page.goto(home+"#ask");
     await page.locator("textarea[name=question]").fill("周会安排");
     assert.equal(await mode.inputValue(),"basic");
     for (const [key,n] of [["basic",8],["deep",10],["ces",10]]) {

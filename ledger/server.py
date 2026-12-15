@@ -115,6 +115,25 @@ class Handler(JsonHandler):
         try:
             if not self.browser_allowed():
                 return self.result(403, {"error": "Open Memory Ledger using its local address"})
+            if method == "GET" and (path == "/app/local.html" or path.startswith("/app/assets/")):
+                if not self.browser_login():
+                    return self.login_required()
+                folder = ROOT / "portal" / "dist-local"
+                if path == "/app/local.html":
+                    file, mime = folder / "local.html", "text/html; charset=utf-8"
+                else:
+                    name = path.removeprefix("/app/assets/")
+                    file = folder / "assets" / name
+                    mime = {".js": "text/javascript", ".css": "text/css"}.get(file.suffix)
+                    if not mime or file.name != name:
+                        return self.result(404, {"error": "Unknown asset"})
+                if not file.is_file():
+                    return self.result(404, {"error": "Local Web build unavailable"})
+                body = file.read_bytes()
+                if path == "/app/local.html":
+                    browser_token = "" if self.server.web_token else self.server.browser_token
+                    body = body.replace(b"__LEDGER_BROWSER_SESSION__", browser_token.encode())
+                return self.result(200, body, mime)
             if method == "GET" and path in STATIC:
                 if not self.browser_login():
                     return self.login_required()

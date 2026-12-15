@@ -420,7 +420,13 @@ python3 -m ledger.scoped --data ./scoped-data serve
 
 试用支持关键词检索、读取与幂等新建。自然语句严格匹配为空时，使用同一 Space 的候选词检索。
 
-#### CoForge App 团队检索
+#### 标准 CoForge App
+
+人通过 CoForge 登录 MARS，在个人空间新建私人笔记。展开笔记，选择「向小组发布结论」，另写标题和正文，核对可见成员后确认发布。小组所有者在「小组成员」中选择「Agent · App 只读」，填写同一工作区的 Agent ID。旧的任务召回授权不会自动变成 App 直读权限，两者分别管理。
+
+Agent 用 `spaces.list` 查看获授权的空间，再为 `memory.search` 和 `memory.read` 指定 `space`。协作小组仅返回已发布结论及其小组 ID、结论 ID 和版本，不返回私人笔记和来源标识。移除 App 授权后，后续请求立即失去该组访问权。安装不改变原生记忆设置。[注册与双组验收步骤](deploy/README.md#register-and-verify-the-read-only-app)
+
+#### 既有团队镜像检索
 
 用可选的 `requirements-coforge.txt` 安装 App 签名验证依赖。通过 `create-space --issuer` 将团队 Space 绑定到可信 CoForge issuer。用 `coforge-agent --team` 开启指定 Agent 的团队检索，用 `coforge-team-access --space … --seconds …` 添加短时团队授权，设 `--seconds 0` 可撤销。两个命令都要求 `--issuer`、`--workspace` 和 `--agent`。团队同步主体使用单独的凭证调用投影入口。
 

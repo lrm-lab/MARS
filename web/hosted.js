@@ -83,6 +83,7 @@ function hideToken() {
 function signedOut(message) {
   scopeVersion++;
   closePublication();
+  resetNote();
   if (currentMember) dismissInvite();
   shareForm.reset();
   memberStatus.textContent = "";
@@ -201,6 +202,8 @@ function selectSpace() {
   updateInvite();
   const space = spaces.value;
   const profile = availableSpaces.get(space);
+  resetNote();
+  id("private-editor").hidden = profile?.kind !== "user" || !profile.owner;
   query = "";
   nextOffset = null;
   memberRoles.clear();
@@ -700,6 +703,52 @@ function submit(formId, messageTarget, failure, action) {
     }
   });
 }
+
+const noteForm = id("private-note");
+let noteRequest;
+
+function resetNote() {
+  noteForm.reset();
+  noteForm.querySelector("fieldset").disabled = false;
+  noteRequest = null;
+  id("private-editor").open = false;
+  id("note-status").textContent = "";
+}
+
+noteForm.addEventListener("input", () => {
+  noteRequest = null;
+  id("note-status").textContent = "";
+});
+noteForm.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const controls = noteForm.querySelector("fieldset");
+  if (controls.disabled || id("private-editor").hidden) return;
+  const version = scopeVersion;
+  const space = spaces.value;
+  const title = noteForm.elements.headline.value.trim();
+  const body = noteForm.elements.body.value.trim();
+  if (!title || !body) {
+    id("note-status").textContent = "请填写标题和正文。";
+    return;
+  }
+  controls.disabled = true;
+  id("note-status").textContent = "正在保存…";
+  try {
+    noteRequest ??= crypto.randomUUID();
+    await request(spaceRoute(space) + "/entries", "POST", { request_id: noteRequest, title, body });
+    if (version !== scopeVersion) return;
+    resetNote();
+    id("search").reset();
+    query = "";
+    id("space-status").textContent = "私人笔记已保存，尚未发布到小组。";
+    id("private-editor").querySelector("summary").focus();
+    await showMemories(space, version);
+  } catch {
+    if (version === scopeVersion) id("note-status").textContent = "保存未确认，请重试。";
+  } finally {
+    if (version === scopeVersion) controls.disabled = false;
+  }
+});
 
 submit("create-client", clientStatus, "未能生成客户端凭证，请重试。", async (form, space, version) => {
   hideToken();

@@ -617,6 +617,17 @@ class ScopedHandler(JsonHandler):
             data = {"items": viewer.list()}
         elif space is None and self.command == "POST":
             data = viewer.create(self.read_memory())
+        elif resource == "entries" and child is None and self.command == "POST":
+            # Only the signed-in owner can draft a private note. Group writes
+            # still go through the separate audience-bound publication preview.
+            with closing(catalog.connect()) as db:
+                personal = viewer.require_space(db, space)
+                if personal["kind"] != "user" or not personal["owns"]:
+                    raise KeyError(space)
+            payload = self.read_memory()
+            if not isinstance(payload, dict) or payload.keys() != {"request_id", "title", "body"}:
+                raise ValueError("Expected private note title and body")
+            data = {"id": save_memory(catalog.store(space), payload)["id"]}
         elif resource == "publications" and child and self.command == "POST":
             data = publish(viewer, space, child, self.read_memory())
         elif resource == "clients" and child is None and self.command == "GET":

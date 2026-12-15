@@ -351,6 +351,56 @@ class BrowserLoginSmoke(unittest.TestCase):
         self.assertEqual([s["id"] for s in exchange(self.endpoint, listing, token)[1]["items"]], [second])
         self.assertEqual(owner(members)["items"], [{**grant, "kind": "agent"}])
 
+    def test_portal_publications_isolate_two_groups_with_the_same_topic(self):
+        owner = self.browser("human-a")
+        source = owner("", {"name": "Private"})["space"]
+        notes = f"/{source}/entries"
+        draft = {"request_id": str(uuid4()), "title": "Schedule", "body": "Private Sunday"}
+        note = owner(notes, draft)["id"]
+        self.assertEqual(owner(notes, draft)["id"], note)
+        private = owner(notes, {**draft, "request_id": str(uuid4()), "body": "Private Tuesday"})["id"]
+        agent = str(uuid4())
+        token = self.app_token(agent)
+        stranger = self.app_token(str(uuid4()))
+        grant = {"kind": "app_agent", "member": agent, "role": "read"}
+        listing = APP_PREFIX + "/spaces"
+        spaces = {}
+        for name, day in (("A", "Monday"), ("B", "Friday")):
+            group = owner("", {"name": name, "kind": "shared"})["space"]
+            owner(f"/{group}/entries", draft, expected=404)
+            owner(f"/{group}/members", grant)
+            route = f"/{source}/publications/{note}"
+            conclusion = {"target": group, "title": "Schedule", "body": day}
+            preview = owner(route, conclusion)
+            saved = owner(route, {**conclusion, "confirmation": preview["confirmation"]})
+            spaces[group] = (day, saved["entry"])
+        first, second = spaces
+        self.assertEqual([r["id"] for r in exchange(self.endpoint, listing, token)[1]["items"]], [first, second])
+
+        def check(space, other):
+            day, entry = spaces[space]
+            path = f"{listing}/{space}/entries"
+            status, results = exchange(self.endpoint, path + "?q=Schedule", token)
+            self.assertEqual(status, 200)
+            self.assertEqual([r["id"] for r in results["items"]], [entry])
+            status, item = exchange(self.endpoint, path + "/" + entry, token)
+            self.assertEqual(status, 200)
+            self.assertEqual(item["body"], day)
+            self.assertEqual(item["provenance"], {"space": space, "entry": entry, "revision": 1})
+            for hidden in (private, note, source, "Sunday", "Tuesday", *spaces[other]):
+                self.assertNotIn(hidden, json.dumps([results, item]))
+            self.assertEqual(exchange(self.endpoint, path + "/" + spaces[other][1], token)[0], 404)
+            for action in (path + "?q=Schedule", path + "/" + entry):
+                self.assertEqual(exchange(self.endpoint, action, stranger)[0], 403)
+
+        check(first, second)
+        check(second, first)
+        owner(f"/{first}/members", {**grant, "role": None})
+        self.assertEqual([r["id"] for r in exchange(self.endpoint, listing, token)[1]["items"]], [second])
+        for suffix in ("?q=Schedule", "/" + spaces[first][1]):
+            self.assertEqual(exchange(self.endpoint, f"{listing}/{first}/entries" + suffix, token)[0], 403)
+        check(second, first)
+
     def test_publication_preview_is_bound_to_the_member_content_and_audience(self):
         owner = self.browser("human-a")
         source, note = self.private_note(owner)

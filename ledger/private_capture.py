@@ -28,8 +28,8 @@ BACKUPS = """CREATE TABLE IF NOT EXISTS private_backups(
 # Only select short, self-contained user statements. Never use an assistant's
 # speculation or an entire turn as a fallback when extraction is uncertain.
 SIGNALS = (
-    ("correction", "experience", r"纠正|更正|说过了|说错|弄错|不对[，,：:]|改成|改为|改在|不要把|我说过好几次|别再|不要再|别放|不得|禁止|不允许|\b(?:correction|instead of|stop doing)\b"),
-    ("decision", "decision", r"决定|敲定|拍板|最终确定|确认采用|定了[，,：:]|定于|定在|已确认|正式发布|上线成功|里程碑|\b(?:decision|decided|agreed|milestone)\b"),
+    ("correction", "experience", r"纠正|更正|说过了|说错|弄错|不对(?:[：:]|$)|改成|改为|改在|不要把|我说过好几次|别再|不要再|别放|不得|禁止|不允许|\b(?:correction|instead of|stop doing)\b"),
+    ("decision", "decision", r"决定|敲定|拍板|最终确定|确认采用|定了(?:[：:]|$)|定于|定在|已确认|正式发布|上线成功|里程碑|\b(?:decision|decided|agreed|milestone)\b"),
     ("preference", "preference", r"以后|今后|默认|偏好|每次都|始终|\b(?:always|prefer|from now on|by default)\b"),
     ("important", "fact", r"重要|关键|牢记|记住|务必|\b(?:important|critical|remember)\b"),
 )
@@ -45,16 +45,15 @@ UNCERTAIN = re.compile(
     r"\b(?:not yet decided|undecided|no decision|haven't decided|tentative)\b", re.I)
 
 
-def eligible(part):
+def eligible(part, *, allow_asides=False):
     return (0 < len(part) <= 240 and not part.endswith(("?", "？")) and "\0" not in part
-            and not IGNORE.search(part) and not UNCERTAIN.search(part)
+            and (allow_asides or not IGNORE.search(part)) and not UNCERTAIN.search(part)
             and not re.search(r"比如说|假设|举个例子|for example", part, re.I))
 
 
 def statements(text):
-    pieces = re.split(r"[。！!；;\n]+|(?<=[.?？])\s+|(?<=[？?])|"
-                      r"[，,]\s*(?=临时|一次性|仅本次|只限这次|temporary\b|one-off\b)", text, flags=re.I)
-    return [s.strip(" ，,") for s in pieces if s.strip(" ，,")]
+    return [s.strip(" ，,") for s in re.split(r"[。！!；;\n]+|(?<=[.?？])\s+|(?<=[？?])", text)
+            if s.strip(" ，,")]
 
 
 def skip(text):
@@ -62,34 +61,119 @@ def skip(text):
             or re.search(r"(?:不要|别|不用)(?:把.{0,20})?(?:记住|保存|记录|记下来|存进)|do not (save|remember|record)", text, re.I))
 
 
-def highlights(text):
-    """Conservative offline baseline. Keep qualifiers within a selected sentence."""
+# Keep offsets into the user's text. Never reconstruct a claim by stitching
+# together fragments across a discarded clause.
+BOUNDARY = re.compile(r"[，,]|[—–]+|\s+-\s+")
+ASIDE = re.compile(
+    r"(?:临时|一次性|仅本次|只限这次|这次先|仅今天|只限今天)|"
+    r"(?:快递|包裹)?(?:取件|提货|取餐|订单|快递|外卖|验证|排队|快递单)(?:号|码)|"
+    r"(?:我)?(?:今天|刚才|昨天|刚刚|今晚|中午|早上|晚上)(?:我|的)?(?:早[饭餐]|午[饭餐]|晚[饭餐]|吃|喝|买|天气|下雨|收到了)|"
+    r"(?:我|刚)?(?:早[饭餐]|午[饭餐]|晚[饭餐])(?:吃|喝|是|还是)|"
+    r"\b(?:temporary|one[- ]off|(?:pickup|order|tracking|verification) (?:code|number)|"
+    r"(?:today |yesterday )?i (?:ate|had|bought|drank)|(?:today's )?lunch (?:was|is))\b", re.I)
+# A relative-time phrase can be part of a dated decision, but it should
+# not become a second instruction just because it contains "need" or "use".
+TRANSIENT = re.compile(
+    r"今天|今晚|昨天|刚刚|刚才|我刚|我还|我买了|我吃了|这会儿|等会儿|一会儿|"
+    r"\b(?:today|tonight|yesterday|i just|i need to)\b", re.I)
+QUALIFIER = re.compile(
+    r"^(?:但|不过|然而|除非|除了|仅当|仅限|如果|若|只要|只有|否则|前提|而|仅对|"
+    r"(?:but|except|unless|if|only|provided|otherwise|however)\b)", re.I)
+# An explicitly paired instruction can carry the same rule's scope (e.g.
+# external vs internal). A bare unrelated second clause is insufficient.
+DIRECTIVE = re.compile(
+    r"(?:仍然?|依然|继续|需要|必须|应当|改为|改用|要保留|要删除|不写|去掉|不用|除外|例外|除.+外$|要求|"
+    r"(?:使用|采用|保留|输出|写成).{1,32}$|用.{1,12}(?:语|文|版|格式)$|\b(?:still|must|use|keep|remain|only|instead)\b)", re.I)
+AMBIGUOUS = re.compile(
+    r"顺便|另外|对了|话说|说不准|不一定|再说|看情况|可能|也许|待确认|还没定|不知道|"
+    r"这个先|那个先|还没想好|这次|是否|或许|暂时|顺带|回头再|待商量|先别|(?:这样|那样|那个|这个)(?:吧|办|来)?$|[（()）]|"
+    r"\b(?:maybe|perhaps|by the way|not sure|tbd)\b|"
+    r"\d{5,}|(?<![a-z0-9_])(?=[a-z0-9_-]*[a-z])(?=[a-z0-9_-]*\d)[a-z0-9_-]{5,}\b", re.I | re.ASCII)
+# Only truncate an unpunctuated suffix after a completed instruction.
+# A number mentioned *in* a policy must never turn "never store ..." into
+# an incomplete or inverted instruction.
+COMPLETE = re.compile(
+    r"(?:文|语|版|格式|发布|上线|生效|报价|成本|完成|通过|"
+    r"english|chinese|french|spanish)$", re.I)
+EVENT_START = re.compile(
+    r"(?:今天|昨天|今晚|刚才|刚刚|早上|中午|晚上|我|午饭|晚饭|早饭|i |today |yesterday )", re.I)
+SCOPE_CHANGE = re.compile(r"但|除非|如果|不过|例外|仅限|仍用|否则|除外|除.+外|\b(?:but|if|unless|except)\b", re.I)
+LABEL = re.compile(r"^(?:请记住|重要|决定|纠正|important|decision|correction)[：:]\s*", re.I)
+
+
+def candidates(sentence, emphasized=False):
+    """Return only supported spans. Abstain on unresolved scope or mixed text."""
+    if not eligible(sentence, allow_asides=True):
+        return []
+    groups = []
+    start = 0
+    for end in [*BOUNDARY.finditer(sentence), None]:
+        stop = end.start() if end else len(sentence)
+        raw = sentence[start:stop]
+        text = raw.strip()
+        left = start + len(raw) - len(raw.lstrip())
+        start = end.end() if end else stop
+        if not text:
+            continue
+        aside = ASIDE.search(text)
+        if aside:
+            # Also handle dictated input without a comma. Do not cut a
+            # conditional/exception, negation or another rule off its premise.
+            prefix, tail = text[:aside.start()].rstrip(), text[aside.start():]
+            if (SCOPE_CHANGE.search(tail) or DIRECTIVE.search(tail)
+                    or any(rule.search(tail) for _, _, rule in RULES)):
+                return []
+            if not prefix or prefix in ("我", "还有", "顺便", "另外"):
+                continue
+            if not COMPLETE.search(prefix) or not EVENT_START.match(tail):
+                return []
+            text = prefix
+        if not eligible(text) or AMBIGUOUS.search(text) or EMPHASIS.fullmatch(text):
+            return []
+        right = left + len(text)
+        signal = next(((s, k) for s, k, rule in RULES if rule.search(text)), None)
+        if TRANSIENT.search(text) and (not signal or signal[0] != "decision"):
+            return []
+        if QUALIFIER.match(text) or (not signal and groups):
+            if (not groups or not DIRECTIVE.search(text)
+                    or not re.fullmatch(r"\s*[，,]\s*", sentence[groups[-1][1]:left])):
+                return []
+            left, _, parent = groups[-1]
+            groups[-1] = (left, right, parent)
+        elif signal or emphasized:
+            groups.append((left, right, signal or ("important", "fact")))
+        else:
+            return []
+    if emphasized and len(groups) > 1:
+        return []
+    items = []
+    for left, right, (signal, kind) in groups:
+        body = LABEL.sub("", sentence[left:right])
+        if len(body) < 3 or ASIDE.search(body):
+            return []
+        items.append((signal, kind, body))
+    return items
+
+
+def highlights(text, *, followup=False):
     if skip(text):
         return []
     parts = statements(text)
-    selected = {}
+    if followup and len(parts) != 1:
+        return []
+    selected = []
     for i, part in enumerate(parts):
-        if not eligible(part):
-            continue
         if FRICTION.fullmatch(part):
-            selected[i] = ("unresolved", "experience", "反馈待澄清，未确认具体原因")
+            if not followup:
+                selected.append(("unresolved", "experience", "反馈待澄清，未确认具体原因"))
             continue
         if EMPHASIS.fullmatch(part):
-            target = i-1 if i else i+1
-            if (0 <= target < len(parts) and 3 <= len(parts[target]) <= 240
-                    and eligible(parts[target]) and not FRICTION.fullmatch(parts[target])):
-                selected.setdefault(target, ("important", "fact", parts[target]))
             continue
-        for signal, kind, rule in RULES:
-            if rule.search(part):
-                content = re.sub(r"^(?:请记住|重要|决定|纠正|important|decision|correction)[：:]\s*", "", part, flags=re.I)
-                if len(content) >= 3:
-                    selected[i] = (signal, kind, content)
-                break
-    # Keep explicit corrections and emphasis even when the turn has many
-    # ordinary items. A single response must not flood the startup briefing.
+        emphasized = (followup or (i == 1 and EMPHASIS.fullmatch(parts[0]))
+                      or (i + 1 < len(parts) and EMPHASIS.fullmatch(parts[i + 1])))
+        selected.extend(candidates(part, emphasized))
     priority = {"correction": 0, "important": 1, "decision": 2, "preference": 3, "unresolved": 4}
-    return sorted(dict.fromkeys(selected.values()), key=lambda row: priority[row[0]])[:6]
+    return sorted(dict.fromkeys(selected), key=lambda row: priority[row[0]])[:6]
 
 
 def digest(value):
@@ -131,12 +215,8 @@ def capture_turn(db, cfg, records, client, session, scope, relative, messages):
     if (cursor and previous and cursor["last_user"] == digest(previous)
             and EMPHASIS.fullmatch(user["text"].strip(" 。！!"))
             and not skip(previous["text"])):
-        # Do not guess which part of a multi-topic message the user meant.
-        prior = statements(previous["text"])
-        if (len(prior) == 1 and len(prior[0]) >= 3 and eligible(prior[0])
-                and not EMPHASIS.fullmatch(prior[0]) and not FRICTION.fullmatch(prior[0])):
-            user = previous
-            items = highlights(user["text"]) or [("important", "fact", prior[0])]
+        user = previous
+        items = highlights(user["text"], followup=True)
     backup = permitted(cfg, "backupSessions", client, session)
     if not items and not backup:
         return False

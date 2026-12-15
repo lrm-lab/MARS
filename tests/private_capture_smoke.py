@@ -225,6 +225,85 @@ class Retention(OwnerFixture):
         self.assertEqual(capture.highlights("决定：A方案。" * 2 + "以后周报用中文。"),
                          [("decision", "decision", "A方案"), ("preference", "preference", "以后周报用中文")])
 
+    def test_durable_spans_and_exceptions(self):
+        base = "以后周报使用中文"
+        aside = "今天午饭吃了橙子 SNACK735"
+        for sep in ("，", ", ", "。", "；", "\n", " ", "", "——", " - "):
+            self.assertEqual(capture.highlights(base + sep + aside),
+                             [("preference", "preference", base)], sep)
+        for text, body in [
+            (aside + "，" + base, base),
+            (base + "，取件号 BOX382", base),
+            (base + "，临时编号 CODE382", base),
+            (base + "，但海外客户仍用英文，" + aside, base + "，但海外客户仍用英文"),
+            (base + "，除非客户要求英文。", base + "，除非客户要求英文"),
+            ("客户周报别放报价，内部成本表要保留，" + aside, "客户周报别放报价，内部成本表要保留"),
+            ("Always use English, but keep French for Paris, I had tea today",
+             "Always use English, but keep French for Paris"),
+            ("决定：周五发布，快递单号 BOX382", "周五发布"),
+            ("决定：今天发布新版本", "今天发布新版本"),
+            ("以后邮件用中文，刚才买了咖啡", "以后邮件用中文"),
+            ("重要：周报用中文，" + aside, "周报用中文"),
+        ]:
+            self.assertEqual([r[2] for r in capture.highlights(text)], [body], text)
+        self.assertEqual(capture.highlights("决定：周五发布，以后周报用中文，取件码 BOX382"),
+                         [("decision", "decision", "周五发布"),
+                          ("preference", "preference", "以后周报用中文")])
+
+    def test_ambiguous_scope_never_falls_back_to_sentence(self):
+        for text in [
+            "今天午饭吃橙子", "取件号 BOX382", "临时决定：先发草稿", "以后就按这个来",
+            "以后周报用中文，但海外客户还没定", "以后周报用中文，那个看情况",
+            "以后周报用中文，不过这次先用法语", "以后周报用中文，今天午饭吃橙子，但海外客户仍用英文",
+            "以后周报用中文，附件里的那个", "以后周报用中文（另一个方案待确认）",
+            "以后周报用中文 SNACK735", "以后周报用中文，天气挺好",
+            "以后周报用中文，今天我还需要去拿外卖", "以后周报用中文 今天要接孩子",
+            "以后周报用中文我刚下班", "以后周报用中文，今天需要带伞",
+            "重要：取件号 123456", "以后不要保留取件号", "以后周报用中文，别记录",
+            "Always use English, unless maybe the other one", "如果还没决定，以后周报用中文",
+        ]:
+            for emphasis in (False, True):
+                self.assertFalse(capture.highlights(text, followup=emphasis), (text, emphasis))
+            self.assertFalse(capture.highlights(text + "。这很重要。"), text)
+
+    def test_followup_uses_same_filter_and_preserves_source(self):
+        mixed = "客户周报不写报价，今天午饭吃了橙子 SNACK735"
+        self.assertFalse(self.put(self.a, mixed))
+        self.assertTrue(self.put(self.a, mixed, "这很重要"))
+        hit = self.hit()
+        self.assertEqual(self.tool("read", id=hit["id"])["body"], "客户周报不写报价")
+        self.assertEqual(self.tool("read", id=hit["id"], original=True)["message"]["text"], mixed)
+        other = "客户周报不写报价，那个可能要改"
+        self.assertFalse(self.put(self.a, other))
+        self.assertFalse(self.put(self.a, other, "这很重要"))
+        self.assertEqual(len(self.memory("list")["entries"]), 1)
+        self.assertNotIn("SNACK735", startup(self.profile, "codex", str(uuid4()), str(self.root)))
+        self.assertFalse(self.tool("search", query="SNACK735")["items"])
+        for path in self.data.rglob("*"):
+            if path.is_file():
+                self.assertNotIn(b"SNACK735", path.read_bytes(), path)
+
+    def test_filtered_highlight_is_separate_from_granted_backup(self):
+        rule = "以后周报用中文，但海外客户仍用英文"
+        text = rule + "，今天午饭吃了橙子 SNACK735"
+        self.put(self.b, text)
+        self.assertEqual(self.backup(self.b)[0]["text"], text)
+        self.assertEqual(self.tool("read", id=self.hit()["id"])["body"], rule)
+        self.assertNotIn("SNACK735", self.tool("working_memory")["text"])
+        self.runtime.pop("sourceSessions")
+        save(self.profile, self.cfg)
+        self.assertEqual(self.tool("read", id=self.hit()["id"], original=True), {"status": "denied"})
+        self.assertEqual(self.backup(self.b)[0]["text"], text)
+
+    def test_prior_highlights_are_not_silently_rewritten(self):
+        old = "以后周报用中文，今天午饭吃了橙子 LEGACY735"
+        with patch.object(capture, "highlights", return_value=[("preference", "preference", old)]):
+            self.put(self.a, old)
+        hit = self.hit("LEGACY735")
+        self.put(self.a, old, "以后邮件用英文，今天午饭吃了橙子 NEW735")
+        self.assertEqual(self.tool("read", id=hit["id"])["body"], old)
+        self.assertFalse(self.tool("search", query="NEW735")["items"])
+
     def test_signals(self):
         for value in ["重要吗？", "以后要重启吗？", "临时决定只限这次", "随便聊聊",
                       "假设我决定用英文", "不要保存。以后周报用中文", "这很重要"]:
@@ -241,13 +320,13 @@ class Retention(OwnerFixture):
         turns = []
         for i in range(15):
             extra = "长城 审批" if i < 2 else ""
-            turns.append(f"决定：北辰项目 北京 会议 {extra} {i}。OnlyBackupB")
+            turns.append(f"决定：北辰项目 北京 会议 {extra} {i}，今天午饭吃了橙子 MixedOnly735。OnlyBackupB")
             self.put(self.b, *turns)
         with patch.object(recall, "PrivateModel", return_value=model):
             result = self.tool("search", query="北辰项目 北京 会议 长城")
         self.assertEqual(result["mode"], "ces")
         self.assertTrue(all(result["signal_counts"].values()), result["signal_counts"])
-        for marker in ("OnlyBackupB", "AssistantOnly-"):
+        for marker in ("OnlyBackupB", "AssistantOnly-", "MixedOnly735", "午饭"):
             self.assertNotIn(marker, str(model.calls))
             self.assertNotIn(marker, str(result))
 

@@ -7,7 +7,7 @@ import { ArrowUpRight, BookOpen, ChevronDown, CircleAlert, Languages, LogOut, Mo
 import { ApiError, getJSON, spacesPath } from './api'
 import type { User, Space, Translate, PanelProps } from './api'
 import Memory from './Memory'
-import Management from './Management'
+import Management, {Join} from './Management'
 import './style.css'
 
 const pages = {
@@ -47,7 +47,7 @@ async function loadIdentity({signal}: {signal: AbortSignal}): Promise<Identity> 
   return {user, items}
 }
 
-function Workspace({t, refresh}: {t: Translate; refresh: () => void}) {
+function Workspace({t, refresh, join}: {t: Translate; refresh: () => void; join?:boolean}) {
   const params = useParams()
   const navigate = useNavigate()
   const session = useQuery({queryKey:['identity'], queryFn:loadIdentity, retry:false,
@@ -75,6 +75,14 @@ function Workspace({t, refresh}: {t: Translate; refresh: () => void}) {
   const back = <Link to="/" className="primary">{t('查看可用空间','Show available spaces')}</Link>
   if (params.workspace && params.workspace !== user.workspace_id)
     return <main className="notice"><h1>{t('此链接属于其他工作区','This link belongs to another workspace')}</h1>{back}</main>
+  if (join && params.space) {
+    const target = params.space
+    if (!/^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(target))
+      return <main className="notice" role="alert">{t('链接无效','Invalid link')}{back}</main>
+    const existing = items.find(s=>s.space===target)
+    if (existing) return <Navigate replace to={route(user,existing,'memory')}/>
+    return <Join key={target} user={user} space={target} t={t}/>
+  }
   if (!items.length) return <main className="notice"><h1>{t('还没有可用空间','No spaces yet')}</h1>
     <a href="/" className="primary">{t('在原版中创建空间','Create a space in the classic portal')}</a></main>
   if (!params.space) return <Navigate replace to={route(user,items[0],'memory')}/>
@@ -162,6 +170,7 @@ function Session(props:{t:Translate;refresh:()=>void}) {
   useEffect(()=>()=>client.clear(),[client])
   return <QueryClientProvider client={client}><Routes>
     <Route path="/" element={<Workspace {...props}/>}/>
+    <Route path="/join/:workspace/:space" element={<Workspace {...props} join/>}/>
     <Route path="/w/:workspace/:space/:page" element={<Workspace {...props}/>}/>
     <Route path="*" element={<Navigate replace to="/"/>}/>
   </Routes></QueryClientProvider>

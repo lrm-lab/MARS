@@ -1,7 +1,191 @@
-import type { PanelProps } from './api'
+import {useEffect, useRef, useState} from 'react'
+import {Link} from 'react-router'
+import {useQuery} from '@tanstack/react-query'
+import {Laptop, ShieldCheck, UserRound} from 'lucide-react'
+import {ApiError, getJSON, spacesPath, type PanelProps, type User, type Translate} from './api'
+import './management.css'
 
-export default function Management({t,space,page}:PanelProps & {page:'access'|'clients'}) {
-  if (space.kind !== 'shared') return <p>{t('此空间仅当前账号可访问。','This space is private to your account.')}</p>
-  if (page === 'access' && !space.owner) return <p>{t('仅空间所有者可管理授权。','Only the space owner can manage access.')}</p>
-  return <a href="/" className="legacy">{t('在原版中管理','Manage in the classic portal')}</a>
+type Role = 'read'|'write'
+type Member = {member:string; role:Role; kind?:'agent'|'user'|'app_agent'}
+type Application = Member & {request:string; space:string; workspace:string; name:string; expires:number}
+type Device = {credential:string; name:string; role:Role|'published'}
+type Decision = {action:string; detail:string; apply:()=>Promise<void>}
+function errorText(e:unknown,t:Translate) {
+  if (e instanceof ApiError) {
+    if (e.status===409) return t('申请已变化，请重新核对。','Request changed. Review again.')
+    if ([400,404].includes(e.status)) return t('此功能未开放或无权操作。','Feature unavailable or access denied.')
+    if ([401,403,412].includes(e.status)) return t('身份已变化，请重新登录。','Account changed. Sign in again.')
+  }
+  return t('操作结果未知，请刷新后核对。','Outcome unknown. Reload to verify.')
+}
+function roleLabel(role:Device['role'],t:Translate) {
+  if (role==='published') return t('仅已发布结论 · 只读','Published conclusions only · Read only')
+  return role==='write'?t('读写','Read and write'):t('只读','Read only')
+}
+function Confirm({choice,scope,t,finish}:{choice:Decision;scope:string;t:Translate;finish:(error?:unknown)=>void}) {
+  const ref = useRef<HTMLDialogElement>(null)
+  const [busy,setBusy] = useState(false)
+  useEffect(()=>{ref.current?.showModal()},[])
+  return <dialog className="review" aria-labelledby="action" ref={ref}
+    onCancel={e=>{e.preventDefault();if (!busy) finish()}}>
+    <h2 id="action">{choice.action}</h2>
+    <p>{choice.detail}</p><p className="meta">{scope}</p>
+    <div className="review-actions">
+      <button disabled={busy} onClick={()=>finish()}>{t('取消','Cancel')}</button>
+      <button className="primary" disabled={busy} onClick={async()=>{
+        setBusy(true)
+        try {await choice.apply();finish()} catch(e) {finish(e)}
+      }}>{busy?t('处理中…','Saving…'):t('确认','Confirm')}</button>
+    </div>
+  </dialog>
+}
+
+export function Join({space,user,t}:{space:string;user:User;t:Translate}) {
+  const [role,setRole] = useState<Role>('read')
+  const [choice,setChoice] = useState<Decision>()
+  const [sent,setSent] = useState(false)
+  const [error,setError] = useState('')
+  const [scope] = useState(()=>new AbortController())
+  useEffect(()=>()=>scope.abort(),[scope])
+  return <main className="notice management">
+    <h1>{t('申请加入小组','Request group access')}</h1>
+    <p>{user.name} · {user.sub}</p><p>{user.workspace_id} / {space}</p>
+    {sent ? <p role="status">{t('已提交，等待组主审核。','Submitted for owner review.')}</p> : <>
+      <p>{t('链接只指定小组。请核对组 ID，提交后仍需组主批准。','Verify the group ID. Opening this link grants no access.')}</p>
+      <label>{t('申请权限','Requested access')}
+        <select value={role} onChange={e=>setRole(e.target.value as Role)}>
+          <option value="read">{roleLabel('read',t)}</option><option value="write">{roleLabel('write',t)}</option>
+        </select>
+      </label>
+      {error && <p role="alert">{error}</p>}
+      <button className="primary" onClick={()=>setChoice({action:t('核对申请','Review request'),
+        detail:user.sub+' · '+roleLabel(role,t),apply:async()=>{
+          const receipt = await getJSON<{space:string;role:Role;request:string}>(spacesPath+'/'+encodeURIComponent(space)+'/applications',
+            {method:'POST',signal:scope.signal,body:JSON.stringify({role})},user)
+          if (!receipt.request || receipt.space!==space || receipt.role!==role) throw new Error()
+          setSent(true)
+        }})}>{t('核对申请','Review request')}</button>
+    </>}
+    <Link to="/" className="legacy">{t('返回空间','Back to spaces')}</Link>
+    {choice && <Confirm choice={choice} t={t} scope={user.workspace_id+' / '+space}
+      finish={e=>{setChoice(undefined);if(e)setError(errorText(e,t))}}/>}
+  </main>
+}
+
+export default function Management({user,space,request,t,page}:PanelProps & {page:'access'|'clients'}) {
+  const group = space.kind==='shared'
+  const owner = group && space.owner
+  const clients = page==='clients'
+  const base = spacesPath+'/'+encodeURIComponent(space.space)
+  const [choice,setChoice] = useState<Decision>()
+  const [notice,setNotice] = useState('')
+  const [error,setError] = useState('')
+  const [device,setDevice] = useState('')
+  const [issued,setIssued] = useState<string>()
+  const [generation,change] = useState(0)
+  function refresh() {change(n=>n+1)}
+  const query = <T,>(resource:string, enabled:boolean)=>({
+    queryKey:[user.workspace_id,user.sub,space.space,page,resource,generation],
+    queryFn:({signal}:{signal:AbortSignal})=>request<{items:T[]}>(base+'/'+resource,{signal}),
+    enabled,retry:false,gcTime:0,refetchOnWindowFocus:false,refetchOnReconnect:false
+  })
+  const members = useQuery(query<Member>('members',owner))
+  const apps = useQuery(query<Application>('applications',owner && !clients))
+  const devices = useQuery(query<Device>('clients',clients))
+  const scope = user.workspace_id+' / '+space.name+' · '+space.space
+  const link = location.origin+'/app/#/join/'+encodeURIComponent(user.workspace_id)+'/'+encodeURIComponent(space.space)
+  const approve = (item:Application,action:'approve'|'reject')=>setChoice({
+    action:action==='approve'?t('批准申请','Approve request'):t('拒绝申请','Reject request'),
+    detail:[item.name,item.member,roleLabel(item.role,t)].join(' · '),
+    apply:async()=>{
+      const result = await request<{request:string;action:string}>(base+'/applications/'+encodeURIComponent(item.request),
+        {method:'POST',body:JSON.stringify({action,member:item.member,role:item.role})})
+      if (result.request!==item.request || result.action!==action) throw new Error()
+      setNotice(t('审核完成。','Review completed.'))
+    }
+  })
+  function memberRows(app:boolean) {
+    if (members.isError) return <p role="alert">{errorText(members.error,t)}</p>
+    if (!members.data) return <p role="status">{t('加载中…','Loading…')}</p>
+    const rows = members.data.items.filter(m=>(m.kind==='app_agent')===app)
+    if (!rows.length) return <p className="meta">{t('暂无授权。','No grants.')}</p>
+    return rows.map(m=>{
+      const label = app?t('App 读者','App reader'):m.kind==='agent'?t('普通 Agent','Agent'):t('真人','Person')
+      return <div key={(m.kind||'user')+m.member} className="grant">
+        <UserRound size={18}/><div><b>{label} · {roleLabel(m.role,t)}</b><p>{m.member}</p></div>
+        <button onClick={()=>setChoice({action:t('撤销授权','Revoke access'),detail:label+' · '+m.member+' · '+roleLabel(m.role,t),
+          apply:async()=>{
+            const result = await request<{member:string;role:null;kind?:string}>(base+'/members',
+              {method:'POST',body:JSON.stringify({member:m.member,kind:m.kind,role:null})})
+            if (result.member!==m.member || result.role!==null || (result.kind||'user')!==(m.kind||'user')) throw new Error()
+            setNotice(t('已撤销该授权。','Grant revoked.'))
+          }})}>{t('撤销','Revoke')}</button>
+      </div>
+    })
+  }
+  if (!clients && !owner) return <p>{group?t('仅组主可管理授权。','Only the group owner can manage grants.')
+    :t('这是你的私有空间，加入小组不会共享个人原文。','This space is private. Joining a group keeps your notes private.')}</p>
+  return <div className="management">
+    <div className="grant"><ShieldCheck size={18}/><div>{scope}</div>
+      <button onClick={()=>{setError('');setNotice('');refresh()}}>{t('刷新','Refresh')}</button></div>
+    {error && <p role="alert">{error}</p>}{notice && <p role="status">{notice}</p>}
+    {!clients && <>
+      <section><h2>{t('加入申请','Join requests')}</h2>
+        {apps.isError ? <p role="alert">{errorText(apps.error,t)}</p> : !apps.data ? <p>{t('加载中…','Loading…')}</p> : <>
+          <label>{t('申请链接 · 需登录和组主批准','Request link · sign-in and approval required')}
+            <input readOnly value={link} onFocus={e=>e.target.select()}/></label>
+          {!apps.data.items.length && <p className="meta">{t('暂无待审申请。','No pending requests.')}</p>}
+          {apps.data.items.map(row=>row.workspace===user.workspace_id && row.space===space.space && row.kind==='user' &&
+            <div className="grant" key={row.request}><div><b>{row.name} · {roleLabel(row.role,t)}</b><p>{row.member}</p></div>
+              <button onClick={()=>approve(row,'reject')}>{t('拒绝','Reject')}</button>
+              <button className="primary" onClick={()=>approve(row,'approve')}>{t('审核','Review')}</button></div>)}
+        </>}
+      </section>
+      <section><h2>{t('成员与普通 Agent','People and Agents')}</h2>{memberRows(false)}</section>
+      <section><h2>{t('Agent 默认团队来源 · 关闭','Agent team sources · Off')}</h2>
+        <p>{t('无法验证 Agent 所有者。App 读者无权代替普通 Agent。','Agent ownership cannot be verified. App read access does not confer membership.')}</p></section>
+    </>}
+    {owner && <section><h2>{t('CoForge App 读者','CoForge App readers')}</h2>{memberRows(true)}</section>}
+    {clients && <section><h2>{t('我的设备','My devices')}</h2>
+      <p className="meta">{t('每台设备独立授权。按授权 ID 区分同名设备。','Each device has a separate grant. Check its ID before revoking.')}</p>
+      {devices.isError ? <p role="alert">{errorText(devices.error,t)}</p> : !devices.data ? <p>{t('加载中…','Loading…')}</p> : <>
+        {!devices.data.items.length && <p>{t('暂无连接。','No connections.')}</p>}
+        {devices.data.items.map(d=><div className="grant" key={d.credential}>
+          <Laptop size={18}/><div><b>{d.name}</b><p>{roleLabel(d.role,t)}</p><p>{d.credential}</p></div>
+          <button onClick={()=>setChoice({action:t('断开设备','Disconnect device'),detail:d.name+' · '+d.credential+' · '+roleLabel(d.role,t),
+            apply:async()=>{
+              const result = await request<{revoked:boolean}>(base+'/clients/'+encodeURIComponent(d.credential),{method:'DELETE'})
+              if (!result.revoked) throw new Error()
+              setNotice(t('已断开该设备。','Device disconnected.'))
+            }})}>{t('断开','Disconnect')}</button>
+        </div>)}
+      </>}
+      {group && !issued && devices.data && <form onSubmit={e=>{
+        e.preventDefault()
+        const name = device.trim()
+        if (name) setChoice({action:t('连接设备','Connect device'),detail:name+' · '+roleLabel('published',t),apply:async()=>{
+          const result = await request<Device & {token:string;space:string}>(base+'/clients',
+            {method:'POST',body:JSON.stringify({role:'published',name})})
+          if (!result.token || result.role!=='published' || result.space!==space.space || result.name!==name) throw new Error()
+          setIssued(result.token);setDevice('')
+        }})
+      }}>
+        <label>{t('仅允许读取已发布结论','Allow published conclusions only')}
+          <input required maxLength={80} value={device} placeholder="Pi / Codex" onChange={e=>setDevice(e.target.value)}/></label>
+        <button className="primary" disabled={!device.trim()}>{t('连接设备','Connect device')}</button>
+      </form>}
+      {issued && <div><label>{t('仅显示一次，请存入该设备的私有配置。','Shown once. Save in the device’s private configuration.')}
+        <input type="password" autoComplete="off" readOnly value={issued} onFocus={e=>e.target.select()}/></label>
+        <button onClick={()=>navigator.clipboard.writeText(issued).then(()=>setNotice(t('已复制。','Copied.')),
+          ()=>setError(t('无法复制，请检查浏览器权限。','Clipboard unavailable. Check browser permissions.')))}>{t('复制','Copy')}</button>
+        <button onClick={()=>setIssued(undefined)}>{t('隐藏','Dismiss')}</button></div>}
+    </section>}
+    <a className="legacy" href="/">{t('在原版中管理其他授权','Manage other grants in the classic portal')}</a>
+    {choice && <Confirm choice={choice} scope={scope} t={t} finish={e=>{
+      setChoice(undefined)
+      if (e) {setNotice('');setError(errorText(e,t))}
+      else setError('')
+      refresh()
+    }}/>}
+  </div>
 }

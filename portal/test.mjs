@@ -56,7 +56,7 @@ async function check(width, colorScheme) {
         if (pending) await pending
         return route.fulfill({status:entryStatus, json:{items:[{id:'sample',title,space:selected.space,provenance:{space:selected.space,entry:'sample',revision:1}}],next_offset:null}})
       }
-      if (/\/(clients|members)$/.test(path)) return route.fulfill({json:{items:[]}})
+      if (/\/(clients|members|applications)$/.test(path)) return route.fulfill({json:{items:[]}})
     }
     errors.push(path)
     return route.fulfill({status:404,json:{}})

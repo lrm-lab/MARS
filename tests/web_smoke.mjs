@@ -251,7 +251,7 @@ try {
   await dialog.getByLabel("正文").fill("客户评审会的时间是周三。");
   await dialog.getByLabel(/发生时间/).fill("2022-01-05T10:30");
   await dialog.getByRole("button", { name: "保存", exact: true }).click();
-  await page.locator("#detail .timeline .time-cap").getByText("周三").waitFor();
+  await page.locator(nativeGraph ? ".lm-detail .kg-focus h3" : "#detail .timeline .time-cap").getByText("周三").waitFor();
   await page.getByRole("link", { name: "知识图谱", exact: true }).click();
   await timeline.getByLabel("截至日期").fill("2022-01-06");
   await cap.getByText("周三").waitFor();

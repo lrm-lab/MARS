@@ -23,6 +23,10 @@ Open `/app/local.html?space=default#/graph` for the local knowledge graph. Selec
 
 Run `node graph.test.mjs` in this directory after building. It compares both entries on one temporary ledger and exercises project separation, late entries, repeated confirmations, conflict preview and undo, paging, evidence navigation and loss of access.
 
+Open `/app/local.html?space=default#/memories` for long-term memory. Use the original form to create and edit, and compare a previous version against the current one. Adopting a version opens the editor and requires Save. It copies title, body, kind and tags, retaining the current source, event time and pin. Previous versions from another space are omitted. This entry supports confirmed deletion, not archiving. Local edit, pin and delete compare the original space and modification timestamp inside the write transaction. Existing clients can omit the two preconditions.
+
+Run `node records.test.mjs` after building to exercise both pages with one data directory, including concurrent edits, stale deletion, source links and switching records. Use the sidebar to return to the classic entry.
+
 ## Integration
 
 Mount the contents of dist at /app/ on the existing MARS origin when releasing this frontend. Do not redirect the entire site to the SPA. The current service image does not include this build. Keep /, /coforge/ routes and the public App manifest on the existing service. The sign-in link opens in a new tab. The callback still returns to / and the classic invitation prefill remains there. Return to the original tab to recheck the session on the current deep link, or press Reload if the browser kept both tabs visible. A real sign-in and this return path on staging still need verification after the static mount.

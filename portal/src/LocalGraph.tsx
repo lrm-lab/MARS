@@ -108,7 +108,7 @@ export function RecordView({ctx,target,inspect,changed,epoch,extra}:{
   const {space,request,t} = ctx
   const {data:item,failed,retry} = useRead(JSON.stringify([space,target.id,epoch]), async ()=>{
     const row = await request<RecordData>('entries/'+encodeURIComponent(target.id))
-    if (row.space!==space || row.id!==target.id) throw Error()
+    if (row.space!==space || row.id!==target.id || (extra && row.collection!=='memories')) throw Error()
     return row
   },request)
   if (failed) return <p role="alert">{t('记录不可用','Record unavailable')} <button onClick={retry}>{t('重试','Retry')}</button></p>
@@ -124,7 +124,7 @@ export function RecordView({ctx,target,inspect,changed,epoch,extra}:{
     {item.messages ? target.message && !message ? <p role="alert">{t('原始消息不可用','Source message unavailable')}</p>
       : (message?[message]:item.messages).map(m=><p className="kg-body" key={m.id}><b>{m.role}</b> · {m.text}</p>)
       : <p className="kg-body">{item.body}</p>}
-    <button className="kg-link" onClick={()=>ctx.open(item.collection,item.id)}>{t('打开完整记录','Open full record')}</button>
+    {!extra && <button className="kg-link" onClick={()=>ctx.open(item.collection,item.id)}>{t('打开完整记录','Open full record')}</button>}
     {extra?.(item)}
     {item.collection==='memories' && <Timeline key={item.id} ctx={ctx} entry={item.id} inspect={inspect} changed={changed} epoch={epoch}/>}
   </article>

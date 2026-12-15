@@ -402,6 +402,7 @@ function entryEditor(item = {}, source = null) {
       data.origin = source.id;
       if (source.messageId) data.origin_message = source.messageId;
     }
+    if (item.id) Object.assign(data, expected(item));
     const saved = await api(item.id ? "entries/" + encodeURIComponent(item.id) : "entries", { method: item.id ? "PATCH" : "POST", data });
     toast("记录已保存");
     if (saved.space !== space) {
@@ -1022,6 +1023,69 @@ function linkEditor(item) {
   search.dispatchEvent(new Event("input"));
 }
 
+function expected(item) {
+  return window.marsLocalPanel && item.collection === "memories" ?
+    {expected_space: item.space, expected_updated_at: item.updated_at} : {};
+}
+
+function recordActions(item) {
+  const id = item.id;
+  const actions = h("div", "actions",
+    button("编辑", () => entryEditor(item)),
+    button("关联", () => linkEditor(item)));
+  if (item.collection === "memories") {
+    actions.append(button(item.pinned ? "取消置顶" : "置顶", async () => {
+      await api("entries/" + encodeURIComponent(id), { method: "PATCH", data: { pinned: !item.pinned, ...expected(item) } });
+      await render(true);
+    }));
+    actions.append(button("实体与关系", () => knowledgeEditor(item)));
+    if (models.chat) actions.append(button("分析知识", async () => {
+      await api("entries/" + encodeURIComponent(id) + "/analyze", { method: "POST", data: {} });
+      toast("分析已保存");
+      await knowledgeEditor(item);
+    }));
+  }
+  if (item.collection === "topics") actions.append(button("重新综合", () => topicEditor({
+    ...item, sources: item.review?.proposed?.length ? item.review.proposed : item.sources,
+  })));
+  if (item.collection === "threads") {
+    const source = { id: item.id, title: item.title };
+    actions.append(button("提炼记忆", () => entryEditor({ kind: "insight", title: item.title }, source)));
+    if (models.chat) actions.append(button("生成记忆草稿", async () => {
+      const draft = await api("distill/" + encodeURIComponent(item.id), { method: "POST", data: {} });
+      entryEditor({ kind: "insight", title: item.title, body: draft.body }, source);
+    }));
+  }
+  actions.append(button("删除", async () => {
+    if (!confirm("删除《" + item.title + "》？")) return;
+    await api("entries/" + encodeURIComponent(item.id), { method: "DELETE", data: expected(item) });
+    showRoute(view);
+    toast("记录已删除");
+  }, "ghost danger"));
+  return actions;
+}
+
+function appendRelations(details, item) {
+  if (item.evolution?.length) {
+    details.append(h("section", "subsection", h("h3", "", "知识演进"), ...item.evolution.map(evolutionRow)));
+  }
+  if (item.evidence_status) {
+    const status = item.evidence_status;
+    details.append(h("div", "record-meta", tag(`${status.source_count} 条独立支持来源`),
+      timestamp(status.evidence_time), status.superseded ? tag("含已被替代的内容", "library") : null,
+      status.disputed ? tag("存在待核对分歧", "library") : null));
+  }
+  if (item.links.length) {
+    details.append(h("section", "subsection", h("h3", "", "已建立的关联"), ...item.links.map(link =>
+      h("div", "relation", anchor(link.title, itemHref(link)), tag(link.relation), button("移除", async () => {
+        await api("links", { method: "DELETE", data: { a: item.id, b: link.id } });
+        await render(true);
+      }, "ghost")))));
+  }
+}
+
+if (window.marsLocalPanel) window.marsMemoryForms = { recordActions, appendRelations, entryEditor };
+
 async function showDetail(id, messageId = "") {
   const run = ++detailGeneration;
   if (!id) {
@@ -1041,39 +1105,7 @@ async function showDetail(id, messageId = "") {
     const details = h("div", "", h("div", "panel-head", h("h2", "", item.title), close),
       h("div", "record-meta", tag(labels[item.kind] || labels[item.source] || item.source || labels[item.collection], item.collection),
         timestamp(item.updated_at), ...item.tags.map(text => tag(text))));
-    const actions = h("div", "actions",
-      button("编辑", () => entryEditor(item)),
-      button("关联", () => linkEditor(item)));
-    if (item.collection === "memories") {
-      actions.append(button(item.pinned ? "取消置顶" : "置顶", async () => {
-        await api("entries/" + encodeURIComponent(id), { method: "PATCH", data: { pinned: !item.pinned } });
-        await render(true);
-      }));
-      actions.append(button("实体与关系", () => knowledgeEditor(item)));
-      if (models.chat) actions.append(button("分析知识", async () => {
-        await api("entries/" + encodeURIComponent(id) + "/analyze", { method: "POST", data: {} });
-        toast("分析已保存");
-        await knowledgeEditor(item);
-      }));
-    }
-    if (item.collection === "topics") actions.append(button("重新综合", () => topicEditor({
-      ...item, sources: item.review?.proposed?.length ? item.review.proposed : item.sources,
-    })));
-    if (item.collection === "threads") {
-      const source = { id: item.id, title: item.title };
-      actions.append(button("提炼记忆", () => entryEditor({ kind: "insight", title: item.title }, source)));
-      if (models.chat) actions.append(button("生成记忆草稿", async () => {
-        const draft = await api("distill/" + encodeURIComponent(item.id), { method: "POST", data: {} });
-        entryEditor({ kind: "insight", title: item.title, body: draft.body }, source);
-      }));
-    }
-    actions.append(button("删除", async () => {
-      if (!confirm("删除《" + item.title + "》？")) return;
-      await api("entries/" + encodeURIComponent(item.id), { method: "DELETE" });
-      showRoute(view);
-      toast("记录已删除");
-    }, "ghost danger"));
-    details.append(actions);
+    details.append(recordActions(item));
     if (item.collection === "memories") {
       const timeline = await request("timeline", { entry: id });
       if (run !== detailGeneration) return;
@@ -1112,22 +1144,7 @@ async function showDetail(id, messageId = "") {
       details.append(list, pagination);
     } else if (item.collection === "topics") details.append(topicContent(item));
     else details.append(h("p", "prose", item.body));
-    if (item.evolution?.length) {
-      details.append(h("section", "subsection", h("h3", "", "知识演进"), ...item.evolution.map(evolutionRow)));
-    }
-    if (item.evidence_status) {
-      const status = item.evidence_status;
-      details.append(h("div", "record-meta", tag(`${status.source_count} 条独立支持来源`),
-        timestamp(status.evidence_time), status.superseded ? tag("含已被替代的内容", "library") : null,
-        status.disputed ? tag("存在待核对分歧", "library") : null));
-    }
-    if (item.links.length) {
-      details.append(h("section", "subsection", h("h3", "", "已建立的关联"), ...item.links.map(link =>
-        h("div", "relation", anchor(link.title, itemHref(link)), tag(link.relation), button("移除", async () => {
-          await api("links", { method: "DELETE", data: { a: item.id, b: link.id } });
-          await render(true);
-        }, "ghost")))));
-    }
+    appendRelations(details, item);
     if (item.collection === "memories" || item.collection === "topics") {
       const versionsSection = h("section", "subsection", h("h3", "", "版本记录"));
       const versionsList = h("div", "");
@@ -1219,7 +1236,7 @@ spacePicker.addEventListener("change", () => {
 });
 window.addEventListener("hashchange", () => render());
 window.addEventListener("keydown", event => {
-  if (editor.open || /INPUT|TEXTAREA|SELECT/.test(event.target.tagName)) return;
+  if (editor.open || document.querySelector(".kg-dialog[open]") || /INPUT|TEXTAREA|SELECT/.test(event.target.tagName)) return;
   if (event.key === "/") { event.preventDefault(); searchInput.focus(); }
   if (event.key === "Escape" && selected) showRoute(view);
 });

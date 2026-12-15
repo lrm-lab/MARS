@@ -229,7 +229,7 @@ class Handler(JsonHandler):
             case "PATCH", ["entries", entry_id]:
                 result = db.save(data, entry_id)
             case "DELETE", ["entries", entry_id]:
-                db.delete(entry_id)
+                db.delete(entry_id, data)
                 result = {"deleted": True}
             case "POST", ["ask"]:
                 result = intelligence.ask(data.get("space", "default"), data.get("question", ""),

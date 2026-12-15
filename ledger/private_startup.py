@@ -1,4 +1,5 @@
 """Explicit, owner-only startup selection. Never use the browser or a client tool."""
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
@@ -31,17 +32,25 @@ def selection(path):
     if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o077:
         raise PermissionError("Use an owner-only profile")
     profile = json.loads(read(path, 65536))
-    if not isinstance(profile, dict) or set(profile) != {
+    if not isinstance(profile, dict) or set(profile) - {"runtime"} != {
         "version", "legacy", "binding", "workspaceRoot", "data", "installation", "space",
         "revision", "project", "sessions", "budget",
     } or type(profile["version"]) is not int or profile["version"] != 1:
         raise ValueError("Invalid startup profile")
+    runtime = profile.get("runtime", {})
+    if (not isinstance(runtime, dict) or runtime.keys() - {"capture", "tools", "sessionsRoot", "model"}
+            or not all(type(runtime.get(flag, False)) is bool for flag in ("capture", "tools"))
+            or not isinstance(runtime.get("sessionsRoot", {}), dict)
+            or not isinstance(runtime.get("model", {}), dict)
+            or not all(isinstance(v, str) for v in runtime.get("model", {}).values())):
+        raise ValueError("Invalid private runtime")
     if not legacy_ready(profile["legacy"]):
         raise PermissionError("Resolve the legacy backend on the original host first")
     return profile
 
 
-def startup(path, client, session, cwd):
+@contextmanager
+def selected(path, client, session, cwd):
     cfg = selection(path)
     if client not in ("pi", "codex") or not isinstance(session, str) or not session:
         raise ValueError("Missing session identity")
@@ -49,7 +58,10 @@ def startup(path, client, session, cwd):
         raise PermissionError("Project changed")
     if not isinstance(cfg["sessions"], dict) or set(cfg["sessions"]) - {"pi", "codex"}:
         raise ValueError("Invalid client mapping")
-    conversations = cfg["sessions"].get(client, {}).get(session, [])
+    mapping = cfg["sessions"].get(client, {})
+    if not isinstance(mapping, dict):
+        raise ValueError("Expected a session map")
+    conversations = mapping.get(session, [])
     if not isinstance(conversations, list):
         raise ValueError("Expected conversation IDs")
     for conversation in conversations:
@@ -65,10 +77,14 @@ def startup(path, client, session, cwd):
         records = owner.bound(state["space"])
         with records.store.connect() as db:
             records.require_writes(db)
-        result = briefing(records, conversations, cfg["budget"])
+        yield cfg, records, conversations
         if selection(path) != cfg or owner.identity() != state["identity"]:
             raise PermissionError("Selection changed")
-        return result["text"]
+
+
+def startup(path, client, session, cwd):
+    with selected(path, client, session, cwd) as (cfg, records, conversations):
+        return briefing(records, conversations, cfg["budget"])["text"]
 
 
 def private_context(client, session, cwd):

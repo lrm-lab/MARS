@@ -69,7 +69,7 @@ command 支持 list、search、get、history、save 和 archive。分页用返�
 
 sessions 按客户端、客户端原生会话 ID 映射到经所有者核实的 CoForge 会话 UUID 数组。只有恰好一个不同 UUID 时才增加该会话条目。没有映射的新会话、多会话只读全局记忆。budget 限制记录 JSON 的 UTF-8 字节数。不要用提示词、工作目录或上次选择猜测会话。Pi 每轮、Codex 每次 SessionStart 都重新核对选择。每次停启或重连后更新配置版本再使用。
 
-未设置环境变量时保留原生 context 和采集。只要设置了该变量，自动采集关闭，配置无效、暂停或停写时不注入任何简报。独立的显式工具仍按各自配置工作。回滚完成后移除该变量再启动原生客户端。
+未设置环境变量时保留原生 context 和采集。设置该变量后，默认仅注入私库简报，暂停或停写时停止注入。可按下面的步骤独立启用私库工具和采集。切回原生时应卸载此 Agent 的专用钩子和 MCP 启动项并清除变量，然后重新启动。
 
 复验使用 `python3 tests/private_startup_smoke.py` 和 `python3 tests/private_clients.py`。后者使用 CI 固定的 Pi、Codex、本地模拟模型和一次性目录。若有归档的 CoForge 02a9cea76 和 Computer 0.1.48，可用 `bun tests/legacy_pause.ts /absolute/path/to/packages/daemon /absolute/path/to/computer-0.1.48` 验证旧写入队列、暂停期间导出和暂存、拒写及恢复。
 
@@ -106,3 +106,34 @@ sessions 按客户端、客户端原生会话 ID 映射到经所有者核实的 
 私有和团队来源独立。两者默认均为原生，只有明确选择才能切换。确认前控制台标明需要重启的 Agent。停写时保持暂停，选择保存后仍需手动重启。启动失败时核对宿主后重试，请勿用 started 代替真实启动。控制台不读取团队配置，也没有在线生效回执。
 
 `ledger.agent_owner` 是待宿主对接的服务端策略。可信适配器每次操作获取目标 Agent 的实时 UserInfo，核对发行方、工作区、主体和 owner_sub。目录、首次登录快照及工作区角色不能代替实时核验。迁移还需独立核实目标、当前版本、操作确认、宿主停写及原流程的批次和快照。只接受可信适配器返回的回执，禁止从网页请求构造。已选与生效分别报告。运行状态、失败、待重启和暂停由宿主报告，缺少或过期时生效来源未知。当前没有接入线上身份、回执或进程控制，合成回归见 `tests/agent_owner_smoke.py`。
+
+## 在已绑定的私库中查对话与原文
+
+这是本机候选。标准小组 App 不提供这个入口。每个 Agent 在工作区外使用独立的配置目录、会话目录和进程环境。不要修改个人的全局 Codex 配置或技能。即使所有者相同，也要逐个核对 issuer、workspace、agent、installation、space 和配置版本。安装本项目不会自动迁移记忆、切换团队来源或给小组发布对话。
+
+在该 Agent 的启动配置中按需添加下列可选字段。无 runtime 时保持简报模式。不要将会话根设为共用的父目录。
+
+```json
+{
+  "runtime": {
+    "tools": true,
+    "capture": true,
+    "sessionsRoot": {
+      "codex": "/absolute/agent-a/codex/sessions",
+      "pi": "/absolute/agent-a/pi/sessions"
+    },
+    "model": {
+      "LEDGER_AI_URL": "http://127.0.0.1:8000/v1",
+      "LEDGER_CHAT_MODEL": "configured-chat",
+      "LEDGER_EMBED_MODEL": "configured-embedding"
+    }
+  }
+}
+```
+
+- 只在对应进程指定 CODEX_HOME 或 PI_CODING_AGENT_DIR。Codex 的专用 hooks.json 可用 ledger.__main__.configure_codex 在该专用目录生成，包含 SessionStart 和 Stop。专用 MCP 进程用 Python 运行 connectors/codex_mcp.py --private，工作目录与 project 一致，单独显式传入同一个 MARS_PRIVATE_STARTUP。缺少配置时退出。请勿同时加载普通本机库的 MCP。Pi 使用上文扩展。完整实例见 tests/private_isolation.py 和 tests/private_clients.py。
+- capture 按已完成的最近一轮记录用户与助手原文。LEDGER_CAPTURE=0 可禁用。原始轮次存于该 Agent 私库的独立表，保留在 MARS，不导入团队，也不作为结构化笔记迁回。旧会话不批量补录。已写入客户端的旧上下文不会随撤权消失。
+- tools 启用 ledger_search、ledger_read、ledger_remember 和 ledger_working_memory。来源 ID 与本私库和原文版本关联。会话映射明确时可查该会话及全局条目，多会话歧义时拒绝工具读取。未提供会话 ID 的 MCP 只读全局范围，配置了会话映射时拒绝无会话写入。应用层绑定不替代操作系统间的用户隔离。
+- 可省略 model 使用基础关键词搜索。六路需安装 requirements-deep6.txt 并配置可接收私有数据的向量与对话模型。只使用当前配置的模型。查询会重新索引当前可见的正文，相关内容会发送给配置的模型。索引与向量缓存限本次请求，用后清理。大库开销随内容量增加，尚未做规模验收。
+- 查询回传 mode、signal_counts、selection 和 fallback。六路中某路可以没有匹配。证据不足时只报 deep6，有足够上下文且执行互补选择后才报 ces。模型不可用或依赖缺失时按原因降为 basic。停写、配置变更或召回期间内容变更时丢弃旧结果，不自动改查普通库。
+- python3 tests/private_recall_smoke.py 验证绑定、模型降级、六路和 CES。python3 tests/private_isolation.py 在同一个临时 HOME 运行两个独立配置和一个个人 Codex，验证冷启动、恢复、技能、采集、检索、原文、恢复原生及旧配置失效。实际使用真实 CLI 和模拟模型，未连接真实 CoForge daemon。真实宿主还需独立确认绑定、停写排空、重启与当前来源。

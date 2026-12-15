@@ -626,13 +626,13 @@ class Intelligence:
             self.store.keyword_evidence(result["items"], query)
         return {**result, "relaxed": any(item.get("relaxed") for item in result["items"])}
 
-    def deep_search(self, space, collection, query, source, limit=10, offset=0, *, mode="deep", documents=False):
+    def deep_search(self, space, collection, query, source, limit=10, offset=0, *, mode="deep", documents=False, strict_index=False):
         query = string(query, "search", 1000, True)
         offset = max(0, int(offset))
         limit = max(1, min(10, int(limit)))
 
         def fallback(reason):
-            if documents:
+            if documents or strict_index:
                 # No additional model calls on hosted failures.
                 return {"fallback": reason, "mode": "basic"}, {}
             result = self.search(space, collection, query[:400], source, limit, offset, "hybrid")
@@ -646,7 +646,7 @@ class Intelligence:
             if self.model.configured()["semantic"]:
                 vector, = self.model.embed([getattr(self.model, "query_prefix", "") + query])
                 with self.store.connect() as db:
-                    ranked = self.semantic_matches(db, vector, space, collection, source, strict=documents)
+                    ranked = self.semantic_matches(db, vector, space, collection, source, strict=documents or strict_index)
                 semantic = [item for _, item in ranked[:30]]
             if not semantic and not lexical:
                 return fallback("no_candidates")
@@ -665,7 +665,7 @@ class Intelligence:
                     info["six_unavailable"] = True
             items = deep.select(self.store, self.model, query, candidates,
                                 refine=complement.refine if complement else None)
-            if documents and len(candidates) > 10 and complement and complement.status == "insufficient":
+            if (documents or strict_index) and len(candidates) > 10 and complement and complement.status == "insufficient":
                 return fallback("invalid_ranking")
             if complement:
                 info["selection"] = complement.status

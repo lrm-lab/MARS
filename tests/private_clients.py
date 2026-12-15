@@ -83,6 +83,25 @@ stream_max_retries = 0
         second = run(resume)
         assert "STARTUP_" + name.upper() in second and "STARTUP_HIDDEN" not in second, name + " resume"
         print(name, "cold and scoped resume passed", flush=True)
+    # The prior runs were startup only. Opt in to capture and private tools
+    # for this Agent, then check Pi resume and direct evidence on a fresh turn.
+    cfg["runtime"] = dict(tools=True, capture=True, sessionsRoot=dict(pi=str(root/"pi/sessions")))
+    save(profile, cfg)
+    cli([*pi, "LEDGER_STARTUP_TOKEN Thursday"], env, root)
+    file = max((root/"pi/sessions").rglob("*.jsonl"), key=lambda p:p.stat().st_mtime_ns)
+    cli([*pi, "--session", str(file), "Second appointment Friday"], env, root)
+    first = len(provider.requests)
+    cli([*pi, "Find prior decision"], env, root)
+    outputs = [m for request in provider.requests[first:] for m in request.get("messages",[]) if m["role"]=="tool"]
+    assert "LEDGER_STARTUP_TOKEN Thursday" in json.dumps(outputs), outputs
+    from ledger.private_owner import LocalOwner
+    owner_store = LocalOwner(owner.data, root, cfg["binding"])
+    with owner_store.session(startup=True):
+        with owner_store.bound(cfg["space"]).store.connect() as db:
+            texts = [r[0] for r in db.execute("SELECT body FROM private_turns WHERE role='user'")]
+            assert texts.count("LEDGER_STARTUP_TOKEN Thursday") == texts.count("Second appointment Friday") == 1
+            assert "Check fixture" not in texts
+    print("Pi opt-in capture, resume, deduplication and private search passed", flush=True)
     # A resumed transcript may contain earlier context. A new marker must
     # never be attached by the startup hook while the selection is paused.
     add("paused")

@@ -1,3 +1,4 @@
+import os
 import json
 import sys
 from pathlib import Path
@@ -46,11 +47,18 @@ def listing():
     return [{"name": name, "description": description, "inputSchema": {
         "type": "object", "properties": properties, "required": required, "additionalProperties": False,
     }, "annotations": {"readOnlyHint": name not in ("ledger_remember", "ledger_synthesize"), "destructiveHint": False,
-                       "idempotentHint": name != "ledger_synthesize"}} for name, (description, properties, required) in TOOLS.items()]
+                       "idempotentHint": name != "ledger_synthesize"}} for name, (description, properties, required) in TOOLS.items()
+            if "MARS_PRIVATE_STARTUP" not in os.environ or name != "ledger_synthesize"]
 
 
 def run_tool(name, args):
     name = LEGACY_NAMES.get(name, name)
+    if "MARS_PRIVATE_STARTUP" in os.environ:
+        from ledger.private_recall import tool
+        try:
+            return tool("codex", os.environ.get("CODEX_THREAD_ID"), os.getcwd(), name, args)
+        except Exception:
+            raise ValueError("Private memory unavailable or record changed") from None
     if name == "ledger_search":
         return call("search?" + urlencode({"q": args["query"], "space": SPACE, "limit": 12,
                                            "collection": args.get("collection", ""), "source": args.get("source", ""),
@@ -94,4 +102,6 @@ def serve(accept=respond):
 
 
 if __name__ == "__main__":
+    if "--private" in sys.argv and not os.environ.get("MARS_PRIVATE_STARTUP"):
+        sys.exit("Missing private profile")
     serve()

@@ -148,7 +148,15 @@ class InferenceFixture(BaseHTTPRequestHandler):
             space = scoped_space(prompts)
             cross = "CODEX_RECALL_PI" in prompts or raw or explicit
             query = "Copper rehearsal" if explicit else "PI_LEDGER_TEST_REPLY"
-            if scoped_save:
+            if "CODEX_PRIVATE_PROBE" in prompts:
+                if not outputs:
+                    call = "ledger_search", {"query": "PROJECTDAY"}
+                elif len(outputs) == 1:
+                    hit = next(hit for hit in find_hits(outputs[0]) if hit.get("message_id"))
+                    call = "ledger_read", {"id": hit["id"], "message_id": hit["message_id"]}
+                else:
+                    call = None
+            elif scoped_save:
                 call = None if outputs else ("mars_remember", {"space": space, "title": "Cerulean note",
                                                               "body": "Cerulean approved evidence"})
             elif scoped_read:

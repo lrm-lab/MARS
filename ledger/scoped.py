@@ -41,6 +41,7 @@ from .team_mirror import MirrorConflict, SCHEMA as MIRROR_SCHEMA, apply_event, p
 MAX_BODY = 1024 * 1024
 TOKEN = re.compile(r"Bearer (mars_[a-zA-Z0-9_-]{43})")
 TASK_RECALL_ROUTE = re.compile(r"/v1/spaces/([a-f0-9-]{36})/task-recall")
+PUBLISHED_ROUTE = re.compile(r"/v1/published/([a-f0-9-]{36})/entries(?:/([a-f0-9-]{36}))?")
 ENTRY_ROUTE = re.compile(r"/v1/spaces/([a-f0-9-]{36})/entries(?:/([a-f0-9-]{36}))?")
 MIRROR_ROUTE = re.compile(r"/v1/spaces/([a-f0-9-]{36})/mirrors/([a-f0-9-]{36})")
 PRIVATE_ROUTE = re.compile(r"/v1/spaces/([a-f0-9-]{36})/private-memory")
@@ -109,6 +110,7 @@ class SpaceCatalog:
         self.root = Path(directory) / "scoped"
         self.coforge = coforge
         self.group_search = {}
+        self.published_clients = False
         self.preview_key = secrets.token_bytes(32)
         self.root.mkdir(parents=True, exist_ok=True, mode=0o700)
         self.path = self.root / "catalog.sqlite3"
@@ -226,6 +228,28 @@ class SpaceCatalog:
                     bound["target"], workspace, bound["channel"], agent)):
                 visible.append(item)
         return visible
+
+    def published_client(self, authorization, space, event=None):
+        """A separate grant, never a raw Space reader or a CoForge App identity."""
+        match = TOKEN.fullmatch(authorization)
+        if not match or not self.published_clients:
+            raise RequestError(403, "Published client access denied")
+        with closing(self.connect()) as db, db:
+            if event:
+                db.execute("BEGIN IMMEDIATE")
+            row = db.execute("""SELECT c.id, p.issuer FROM credentials c
+                JOIN browser_personal_clients b ON b.credential=c.id
+                JOIN browser_personal_spaces p ON p.space=c.space
+                JOIN spaces s ON s.id=p.space
+                WHERE c.token_digest=? AND c.role='published' AND c.space=? AND s.kind='shared'
+                AND (p.member=c.subject OR EXISTS (SELECT 1 FROM browser_space_members m
+                    WHERE m.space=c.space AND m.member=c.subject))""", (digest(match[1]), space)).fetchone()
+            if not row or (self.coforge and row["issuer"] != self.coforge.issuer):
+                raise RequestError(403, "Published client access denied")
+            if event:
+                db.execute("INSERT INTO published_client_events(space,credential,event) VALUES(?,?,?)",
+                           (space, row["id"], event))
+            return row["id"]
 
     def authorize(self, authorization, space, roles, *, app_only=False):
         bearer = None if app_only else TOKEN.fullmatch(authorization)
@@ -398,6 +422,19 @@ class ScopedHandler(JsonHandler):
                 result = task_recall(catalog, authorization, recall[1], self.read_memory())
             except InvalidAgentToken:
                 raise RequestError(403, "Task recall denied") from None
+            self.result(200, result)
+            return
+        published = PUBLISHED_ROUTE.fullmatch(path)
+        if published and catalog.published_clients and self.command == "GET":
+            space, entry = published.groups()
+            client = catalog.published_client(authorization, space)
+            store = catalog.store(space)
+            if entry:
+                result = self.read_snapshot(store, space, "publication", entry, url.query)
+            else:
+                result = self.search_publications(store, space, url.query, reader=("client", client))
+            # Recheck membership and the specific device after any slow model call.
+            catalog.published_client(authorization, space, "read" if entry else "search")
             self.result(200, result)
             return
         connector = MCP_ROUTE.fullmatch(path)

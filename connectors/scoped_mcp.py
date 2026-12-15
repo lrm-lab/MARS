@@ -33,6 +33,7 @@ class Profiles:
                 or url.query or url.fragment or url.path or any(c.isspace() for c in self.endpoint)):
             raise ValueError("Use an HTTPS endpoint or a loopback HTTP endpoint")
         self.spaces = {}
+        self.published = set()
         for alias, binding in config["spaces"].items():
             if not alias.strip() or len(alias) > 80:
                 raise ValueError("Space aliases must contain 1–80 characters")
@@ -41,6 +42,11 @@ class Profiles:
             write = binding.get("write", False)
             if type(write) is not bool:
                 raise ValueError("A Space write option must be boolean")
+            view = binding.get("view", "entries")
+            if view not in ("entries", "published") or (view == "published" and write):
+                raise ValueError("Published Spaces are read-only")
+            if view == "published":
+                self.published.add(alias)
             self.spaces[alias] = (scope, token_file, write)
         self.opener = build_opener(ProxyHandler({}), NoRedirect())
 
@@ -91,7 +97,8 @@ class Profiles:
         if alias not in self.spaces:
             raise ValueError("Choose a configured Space")
         space, token_file, writable = self.spaces[alias]
-        path = f"/v1/spaces/{space}/entries"
+        namespace = "published" if alias in self.published else "spaces"
+        path = f"/v1/{namespace}/{space}/entries"
         if tool == "mars_search":
             result = self.request(path + "?" + urlencode({"q": args["q"], "limit": 12}), token_file)
         elif tool == "mars_read":

@@ -17,6 +17,7 @@ async function check(width, colorScheme) {
   const mobile = width <= 768
   const page = await browser.newPage({viewport:{width,height:900}, locale:'zh-CN', colorScheme, hasTouch:mobile})
   page.setDefaultTimeout(5000)
+  const creates=[]
   const errors = [], posts = []
   let member = 'Morgan', revoked = false, revision = 2, pending, original = '个人原文'
   let status = 200
@@ -36,6 +37,15 @@ async function check(width, colorScheme) {
     assert.equal(req.headers()['x-mars-workspace'],'ws')
     assert.equal(req.headers()['x-mars-member'],member)
     if (path === root) return send({items:revoked ? [other,personal] : [group,other,personal]})
+    if (path === root+'/mine/entries' && req.method()==='POST') {
+      const note=req.postDataJSON()
+      assert.deepEqual(Object.keys(note).sort(),['body','request_id','title'])
+      assert.ok(note.request_id && note.title==='私有草稿' && note.body==='测试正文')
+      creates.push(note)
+      if (creates.length===1) return route.abort()
+      assert.deepEqual(creates[0],note)
+      return send({id:'new'})
+    }
     if (path === root+'/mine/publications/my-note') {
       const body = req.postDataJSON()
       posts.push(body)
@@ -84,6 +94,7 @@ async function check(width, colorScheme) {
   const finish = async p => { p.release.resolve(); await page.waitForLoadState('networkidle') }
   await page.goto(site+'/app/#/w/ws/engineering/memory')
   await show('周五例会 · Morgan')
+  assert.equal(await button('新建个人记忆').count(),0)
   await search('empty')
   await show('未找到相关记忆')
   await search('例会')
@@ -151,6 +162,15 @@ async function check(width, colorScheme) {
   await finish(old)
   await absent('设计稿')
   await select('mine')
+  await button('新建个人记忆').click()
+  const note=page.getByRole('dialog')
+  await note.getByLabel('标题').fill('私有草稿')
+  await note.getByLabel('正文').fill('测试正文')
+  await fit()
+  await button('保存').click()
+  await button('重试').click()
+  await note.waitFor({state:'detached'})
+  assert.equal(creates.length,2)
   await row.click()
   await show('Notes')
   await button('向小组发布结论').click()

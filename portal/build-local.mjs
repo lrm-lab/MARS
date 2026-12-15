@@ -5,7 +5,9 @@ import {build} from 'vite'
 // into the local service's asset directory, separate from the hosted portal.
 export async function buildLocal() {
   const template = await readFile('../web/index.html','utf8')
+  // Let the browser paint the right canvas before the bundle is ready.
   await writeFile('local.html',template
+    .replace('name="color-scheme" content="light"', 'name="color-scheme" content="light dark"')
     .replace('href="/style.css"', 'href="../web/style.css"')
     .replace('src="/app.js"', 'src="./src/local.tsx"></script><script type="module" src="../web/app.js"')
     .replace('<title>Memory Ledger','<title>MARS · 本地工作台')

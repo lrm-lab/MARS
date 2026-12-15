@@ -95,7 +95,7 @@ export function Timeline({ctx,inspect,entry='',renderGraph,changed,epoch=0}:{
   const title = (f:Fact)=>f.entity+' · '+f.property
   return <section className="kg-time" aria-label={t('记忆时间线','Memory timeline')}>
     <div className="kg-tools"><h2>{t('记忆时间线','Memory timeline')}</h2>
-      {data && <small>{data.total} {t('项事实','facts')}</small>}</div>
+      {data && <small>{data.total} {t('项事实',data.total===1?'fact':'facts')}</small>}</div>
     <div className="kg-tools">
       {!entry && <input type="search" aria-label={t('筛选时间线','Filter timeline')} value={q}
         placeholder={t('事项、项目或值','Fact, project or value')} onChange={e=>{setQ(e.target.value);setOffset(0)}}/>}

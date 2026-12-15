@@ -175,7 +175,7 @@ try {
   await search.press("Enter");
   await page.getByRole("link", { name: /^缓存配置参考/ }).waitFor();
   await page.getByRole("link", { name: /^缓存上线核对/ }).waitFor();
-  const fresh = await browser.newPage({ httpCredentials });
+  const fresh = await browser.newPage({ locale: "zh-CN", httpCredentials });
   await fresh.goto(home + "#overview");
   await fresh.getByRole("heading", { name: "其他有记录的工作空间" }).waitFor();
   await fresh.getByRole("link", { name: "独立测试", exact: true }).click();

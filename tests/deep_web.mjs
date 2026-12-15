@@ -43,7 +43,7 @@ try {
   }
   browser = await chromium.launch({ executablePath:process.env.LEDGER_CHROMIUM });
   for (const width of [390,1280]) {
-    const page = await browser.newPage({viewport:{width,height:850}});
+    const page = await browser.newPage({locale:"zh-CN",viewport:{width,height:850}});
     page.setDefaultTimeout(8000);
     await page.goto(home);
     await page.getByRole("heading",{name:"总览",exact:true}).waitFor();

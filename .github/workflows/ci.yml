@@ -61,10 +61,6 @@ jobs:
         run: |
           bash ../deploy/build-web.sh
           LEDGER_PLAYWRIGHT="$RUNNER_TEMP/web/node_modules/playwright" npm test
-      - name: Validate the same-origin hosted image on loopback
-        run: |
-          docker build -f deploy/Dockerfile -t mars-hosted:ci .
-          LEDGER_PLAYWRIGHT="$RUNNER_TEMP/web/node_modules/playwright" bash deploy/check.sh mars-hosted:ci
       - name: Test Pi and Codex with local inference fixtures
         run: |
           npm install --prefix "$RUNNER_TEMP/clients" --ignore-scripts --no-audit --no-fund \
@@ -72,3 +68,7 @@ jobs:
           export PATH="$RUNNER_TEMP/clients/node_modules/.bin:$PATH"
           python3 tests/connectors_smoke.py
           python3 tests/scoped_native_smoke.py
+      - name: Validate the same-origin hosted image on loopback
+        run: |
+          docker build -f deploy/Dockerfile -t mars-hosted:ci .
+          LEDGER_PLAYWRIGHT="$RUNNER_TEMP/web/node_modules/playwright" bash deploy/check.sh mars-hosted:ci

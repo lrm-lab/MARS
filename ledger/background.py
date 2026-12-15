@@ -6,6 +6,7 @@ import time
 from collections import defaultdict
 from datetime import datetime
 
+from .evolution import active_body, claim_states
 from .knowledge import compact_record, evidence_order, independent, normalize
 from .review import proposals
 
@@ -56,25 +57,24 @@ def discover(items, names, mentions, relations, claims, evolution):
 
 def project_summaries(items, claims, conflicts):
     summaries = defaultdict(list)
-    replaced = {(pair["older"]["id"], normalize(pair["property"])) for pair in conflicts if pair["resolution"] == "newer_current"}
-    replaced.update((pair["newer"]["id"], normalize(pair["property"])) for pair in conflicts if pair["resolution"] == "older_current")
-    historical = {identifier for identifier, _ in replaced}
+    states = claim_states(claims, conflicts)
     open_issues = defaultdict(list)
     for pair in conflicts:
         if pair["resolution"] == "open":
             for side in ("older", "newer"):
                 open_issues[pair[side]["id"]].append(pair["id"])
-    statements = defaultdict(list)
-    for claim in claims:
-        if (claim["entry"], normalize(claim["property"])) not in replaced and claim["quote"]:
-            statements[claim["entry"]].append(f"{claim['entity']} · {claim['property']} = {claim['value']}")
+    seen = set()
     for item in sorted(items.values(), key=lambda item: (not item["pinned"], -evidence_order(item)[0])):
         identifier = item["id"]
-        if identifier in historical and not statements[identifier]:
+        facts = [f for f in states[identifier] if f["run_id"] not in seen]
+        if not facts and states[identifier]:
             continue
+        body = active_body(facts, item["body"])
+        if not body:
+            continue
+        seen.update(f["run_id"] for f in facts if f["quote"])
         summary = summaries[item["project"]]
         if len(summary) < 8:
-            body = " · ".join(dict.fromkeys(statements[identifier])) or item["body"]
             summary.append({**compact_record(item), "kind": item["kind"], "body": body[:450],
                             "open_conflicts": open_issues[identifier][:4], "updated_at": item["updated_at"]})
     return summaries

@@ -1,0 +1,20 @@
+# MARS Web
+
+This is the static workspace UI. Build with Node 24 and Bun 1.4.5 from this directory.
+
+```sh
+bun install --frozen-lockfile --ignore-scripts
+npm run build
+# Set LEDGER_PLAYWRIGHT to a local Playwright installation with Chromium, as in CI.
+npm test
+```
+
+Chromium tests serve the built assets, the existing hosted page and simulated API responses on a single intercepted origin. They cover 390 and 1440 px, keyboard and touch, both themes, old invitations, account changes, late replies and deep links. Set MARS_SHOTS to an existing directory to save screenshots.
+
+## Integration
+
+Mount the contents of dist at /app/ on the existing MARS origin when releasing this frontend. Do not redirect the entire site to the SPA. The current service image does not include this build. Keep /, /coforge/ routes and the public App manifest on the existing service. The sign-in callback still returns to / and the classic invitation prefill remains there.
+
+Use /app/#/w/:workspace/:space/memory, /access or /clients as the last segment. A hash refresh requests /app/ from the server. Identity comes from /coforge/session. Deep links select only spaces in the current user's list. The workspace and member headers are preconditions checked by the service. They cannot confer access.
+
+Memory.tsx receives PanelProps from api.ts. Management.tsx also receives page. Use request for same-origin /coforge/ calls and include workspace, subject and space in query keys. Panel changes abort outstanding requests. A hidden tab unmounts its panel, including any unsaved input, and checks the session again on return. The initial memory list and classic management links keep the shell usable while the full panels are developed.

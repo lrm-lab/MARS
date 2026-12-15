@@ -80,8 +80,10 @@ QUALIFIER = re.compile(
     r"(?:but|except|unless|if|only|provided|otherwise|however)\b)", re.I)
 # Only accept complete predicates for an exception. Matching the same
 # language or a noun somewhere in both clauses is not sufficient.
-LANG = r"(?:中文|英文|法文|日文|英语|德语|法语|日语|韩语|汉语|西班牙语|繁体|简体)"
-LANG_EN = r"(?:English|Chinese|French|German|Spanish|Japanese|Korean)"
+LANG = (r"(?:(?:中|英|法|日|德|韩|俄|葡|西|意|荷兰|意大利|西班牙|葡萄牙|阿拉伯|"
+        r"瑞典|波兰|土耳其|越南|印尼|泰|汉)(?:文|语)|繁体|简体)")
+LANG_EN = (r"(?:English|Chinese|French|German|Spanish|Japanese|Korean|Russian|Portuguese|"
+           r"Italian|Dutch|Arabic|Swedish|Polish|Turkish|Vietnamese|Indonesian|Thai)")
 DOC = r"(?:周报|日报|月报|会议纪要|纪要|报告|邮件|简报|通知|公文|文档)"
 AUDIENCE = r"(?:(?:海外|国内|国际|内部|外部|境外|对外|对内|外国)(?:客户|团队|用户|读者|同事|分部|版本)?|客户|[\u4e00-\u9fff]{2,5}(?:分部|分公司))"
 LANG_CHANGE = re.compile(

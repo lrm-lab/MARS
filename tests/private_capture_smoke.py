@@ -339,6 +339,8 @@ class Retention(OwnerFixture):
     def test_delivery_notes_and_scoped_language(self):
         for rule, exception, aside, sep in [
             ("今后会议纪要默认用中文", "但伦敦分部仍用英文", "今天快递放前台", "，"),
+            ("By default use English", "except for Rome where we use Italian", "I had dumplings", ", "),
+            ("今后通知用荷兰语", "但海外团队仍用葡萄牙语", "昨天买了面包", "，"),
             ("By default write meeting minutes in Chinese", "except for London where we use English",
              "my parcel arrived today", ", "),
         ]:
@@ -373,6 +375,16 @@ class Retention(OwnerFixture):
         self.put(self.b, old, "撤回上一条周报语言偏好")
         self.put(self.a, old, "撤回上一条日报语言偏好", "那个不要了")
         self.assertEqual(self.tool("read", id=self.hit()["id"])["body"], old)
+        self.assertFalse(self.memory("list", archived=True)["entries"])
+
+    def test_withdrawal_cannot_archive_a_manual_revision(self):
+        rule = "以后月报用意大利语"
+        self.put(self.a, rule)
+        hit = self.hit("月报")
+        self.memory("save", key=hit["key"], revision=hit["revision"], title="新版月报",
+                    content="以后月报用俄语", kind="preference", source="owner", applicability="")
+        self.put(self.a, rule, "撤回上一条月报语言偏好")
+        self.assertEqual(self.tool("read", id=self.hit("月报")["id"])["body"], "以后月报用俄语")
         self.assertFalse(self.memory("list", archived=True)["entries"])
 
     def test_signals(self):

@@ -63,7 +63,7 @@ jobs:
           "$RUNNER_TEMP/build-tools/node_modules/@oven/bun-linux-x64/bin/bun" install --frozen-lockfile --ignore-scripts
           npm run build
           LEDGER_PLAYWRIGHT="$RUNNER_TEMP/web/node_modules/playwright" npm test
-      - name: Test team selection, Pi and Codex with local fixtures
+      - name: Test Pi and Codex with local inference fixtures
         run: |
           npm install --prefix "$RUNNER_TEMP/clients" --ignore-scripts --no-audit --no-fund \
             @earendil-works/pi-coding-agent@0.84.3 @openai/codex@0.177.3

@@ -8,8 +8,8 @@ export function PrivateSource({user,t}:{user:User;t:Translate}) {
     <Link className="legacy" to="/"><ArrowLeft size={16}/>{t('返回空间','Back to spaces')}</Link>
     <p className="meta">{user.name || user.sub} · {user.workspace_id}</p>
     <h1>{t('Agent 私有记忆','Agent private memory')}</h1>
-    <p>{t('每个 Agent 单独选择记忆来源。首次使用默认为 CoForge 原生。安装 App 或加入小组不会切换私库。',
-      'Each Agent starts with CoForge native memory. Installing the App or joining a group leaves its source unchanged.')}</p>
+    <p>{t('私有和团队记忆分别默认用 CoForge 原生。只有打开对应开关才切换，关闭可迁回或恢复原生。安装 App 和加入小组都不会切换来源。',
+      'Both sources default to CoForge native. Each requires a separate opt-in. Turn it off to return to native memory. App installation and group membership leave both unchanged.')}</p>
     <section className="private-status" role="status">
       <ShieldQuestion size={22} aria-hidden/>
       <div><h2>{t('尚未验证所有权','Ownership not verified')}</h2>
@@ -20,11 +20,13 @@ export function PrivateSource({user,t}:{user:User;t:Translate}) {
       <section>
         <h2>{t('私有记忆来源','Private source')}</h2>
         <p>{t('CoForge 原生私库 ↔ MARS 私库','CoForge native ↔ MARS private')}</p>
+        <p>{t('已选来源未知 · 宿主生效来源未知','Selection unknown · Active source unknown')}</p>
         <p className="meta">{t('只影响该 Agent 的个人记录。迁入或迁回需要所有者核对和停写。','Moving private records requires verified ownership and paused writers.')}</p>
       </section>
       <section>
         <h2>{t('团队记忆来源','Team source')}</h2>
         <p>{t('CoForge 原生团队记忆 ↔ MARS 小组','CoForge native ↔ MARS group')}</p>
+        <p>{t('已选来源未知 · 宿主生效来源未知','Selection unknown · Active source unknown')}</p>
         <p className="meta">{t('独立于私库。MARS 仅读取获准小组的已发布结论。还需核对 Agent 及小组授权。','Independent of private storage. MARS reads only published conclusions in an authorized group. Agent and group grants must be verified.')}</p>
       </section>
     </div>
@@ -33,6 +35,8 @@ export function PrivateSource({user,t}:{user:User;t:Translate}) {
       <p>{t('仅限独占 Linux 账户的本机所有者。在安装了所有者工具的 MARS 目录执行，先查看配置说明。',
         'For a dedicated Linux account only. In the local MARS installation with the owner tools, review the configuration first.')}</p>
       <code>python3 -m ledger.owner_console --help</code>
+      <p>{t('私库切换前请核对需重启的 Agent。停写期间记忆暂停使用。等待重启时请保留备份，启动失败请核对宿主后重试。以宿主回执确认生效。团队记忆独立核对。',
+        'Check which Agent needs to restart before switching. While paused or awaiting restart, keep the backup. If startup fails, check the host and retry. Verify each active source with the host.')}</p>
       <ol>
         <li>{t('按 PRIVATE_OWNER.md 准备本机配置。先核对工作区、Agent 和旧版切换状态，再查看当前来源和配置版本。',
           'Follow PRIVATE_OWNER.md to prepare the local profile. Verify the workspace, Agent and previous transition before checking the source and revision.')}</li>

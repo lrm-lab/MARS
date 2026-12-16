@@ -516,6 +516,15 @@ async function topicEditor(options = {}) {
   });
 }
 
+function citedParagraph(text, sources) {
+  const parts = text.split(/(\[\d+\])/g).map(part => {
+    const number = /^\[(\d+)\]$/.exec(part);
+    const source = number && sources.get(Number(number[1]));
+    return source?.id ? anchor(part, itemHref(source)) : part;
+  });
+  return h("p", "prose", ...parts);
+}
+
 function topicContent(item) {
   const review = item.review;
   const status = review?.automatic ? h("div", "subsection", h("p", "record-meta",
@@ -530,12 +539,7 @@ function topicContent(item) {
   const sources = new Map(item.sources.map(source => [source.number, source]));
   const lines = item.body.split("\n").filter(line => line.trim()).map(line => {
     if (/^#{1,4} /.test(line)) return h("h3", "", line.replace(/^#+ /, ""));
-    const parts = line.split(/(\[\d+\])/g).map(part => {
-      const number = /^\[(\d+)\]$/.exec(part);
-      const source = number && sources.get(Number(number[1]));
-      return source?.id ? anchor(part, itemHref(source)) : part;
-    });
-    return h("p", "prose", ...parts);
+    return citedParagraph(line, sources);
   });
   return h("section", "topic-content", status, ...lines, h("h3", "", t("支持来源", "Supporting sources")), ...item.sources.map(source => h("div", "source-row",
     source.id ? anchor(`[${source.number}] ${source.title}`, itemHref(source)) : h("span", "", t(`[${source.number}] 来源已删除`, `[${source.number}] Source deleted`)),
@@ -600,7 +604,10 @@ function askPage() {
       const result = await api("ask", { method: "POST", data: { space, question: question.value.trim(), mode: mode.value } });
       note.textContent = retrievalNote(result, mode.value);
       if (!result.sources.length) output.replaceChildren(empty(t("当前空间没有找到相关记录。", "No relevant records in this space.")));
-      else output.replaceChildren(h("p", "prose", result.answer), h("h3", "", t("来源", "Source")),
+      else output.replaceChildren(citedParagraph(result.answer, new Map(result.sources.map(source => [source.number, source]))),
+        result.answer.includes("[?]") ? h("p", "description",
+          t("[?] 表示引用或记录编号无法核实，请查看下方来源。", "[?] marks an unverified citation or record number. Check the sources below.")) : null,
+        h("h3", "", t("来源", "Source")),
         ...result.sources.map(source => h("div", "source-row",
           anchor("[" + source.number + "] " + source.title, itemHref(source)), tag(labels[source.collection], source.collection))));
     } catch (error) { output.replaceChildren(h("p", "error", error.message)); }

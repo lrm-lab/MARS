@@ -119,6 +119,9 @@ def decode_document(document):
     if state not in ("active", "archived"):
         raise ValueError("Invalid memory state")
     result = record_fields({**values, "content": content.rstrip()})
+    change = values.get("memoryChange")
+    if isinstance(change, dict) and change.get("action") in ("correct", "withdraw"):
+        result["memoryChange"] = {k: change[k] for k in ("action", "client", "reason") if isinstance(change.get(k), str)}
     result.update(updatedAt=stamp, status=state, revision=sha256(document.encode()).hexdigest())
     if scope:
         result["conversationId"] = scope
@@ -323,7 +326,7 @@ class PrivateRecords:
             result["incomplete"] = True
         return result
 
-    def save(self, key, expected, *, fields=None, archive=False, conversation=None, inspect_all=False):
+    def save(self, key, expected, *, fields=None, archive=False, conversation=None, inspect_all=False, change=None):
         key = key_name(key)
         if expected != "new":
             revision_name(expected)
@@ -344,6 +347,8 @@ class PrivateRecords:
                 data = record_fields({**fields, "key": key})
             else:
                 raise ValueError("Missing memory fields")
+            if change:
+                data["memoryChange"] = change
             document = make_document(data, previous.get("conversationId") if previous else scope,
                                      "archived" if archive else "active")
             entry, stamp = decode_document(document)

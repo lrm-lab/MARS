@@ -10,7 +10,7 @@ import json
 
 import coforge_login_smoke as login
 from postgres_hosted import database
-from postgres_migration import owner, commit
+from postgres_migration import owner, commit, wait_for_shutdown
 from scoped_smoke import scoped_server, exchange
 from deploy.hosted import HostedHandler
 from ledger.coforge_app import APP_PREFIX, manifest
@@ -95,6 +95,7 @@ def run():
                     ids.update(item["id"] for item in page["items"])
                 assert ids == {records[group, i][0] for i in range(100)}
             print("400 paginated IDs, 64 authorized searches and 64 post-revoke denials passed")
+        wait_for_shutdown(dsn)
         restored = path / "new"
         back = timed("export", restored)
         assert back == first == timed("verify", restored)

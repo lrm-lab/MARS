@@ -10,6 +10,7 @@ import uuid
 
 from codex_mcp import TEXT, respond, serve
 from ledger.protocol import space_credential
+from ledger.scoped_mcp import HELP, REVISION, REQUIRED, VERSION, valid_types
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -56,18 +57,19 @@ class Profiles:
         definitions = [("mars_spaces", "List this client's configured Spaces.", {}, [], True)]
         if self.spaces:
             definitions.extend([
-                ("mars_search", "Search one selected MARS Space.", {"space": alias, "q": TEXT}, ["space", "q"], True),
-                ("mars_read", "Read a result from the same selected Space.", {"space": alias, "id": TEXT},
+                ("mars_search", "Search one selected MARS Space.", {"space": alias, "q": TEXT, "include_history": {"type": "boolean"}}, ["space", "q"], True),
+                ("mars_read", "Read a result from the same selected Space.", {"space": alias, "id": TEXT, "version": VERSION},
                  ["space", "id"], True),
             ])
         if writable["enum"]:
+            definitions.append(("mars_revise", HELP, {"space": writable, **REVISION}, ["space", *REQUIRED], False))
             definitions.append(("mars_remember", "Save one durable memory to a selected writable Space.",
                                 {"space": writable, "title": TEXT, "body": TEXT, "request_id": TEXT},
                                 ["space", "title", "body"], False))
         return [
             {"name": name, "description": description, "inputSchema": {
                 "type": "object", "properties": fields, "required": required, "additionalProperties": False,
-            }, "annotations": {"readOnlyHint": readonly, "destructiveHint": False, "idempotentHint": True}}
+            }, "annotations": {"readOnlyHint": readonly, "destructiveHint": name == "mars_revise", "idempotentHint": name != "mars_revise"}}
             for name, description, fields, required, readonly in definitions
         ]
 
@@ -89,7 +91,7 @@ class Profiles:
             raise ValueError("Unknown MARS tool")
         schema = specs[tool]
         if (not isinstance(args, dict) or args.keys() - schema["properties"].keys()
-                or set(schema["required"]) - args.keys() or any(not isinstance(value, str) for value in args.values())):
+                or set(schema["required"]) - args.keys() or not valid_types(args, schema["properties"])):
             raise ValueError("Invalid MARS tool parameters")
         if tool == "mars_spaces":
             return {"spaces": list(self.spaces)}
@@ -99,10 +101,19 @@ class Profiles:
         space, token_file, writable = self.spaces[alias]
         namespace = "published" if alias in self.published else "spaces"
         path = f"/v1/{namespace}/{space}/entries"
+        if not writable and (args.get("include_history") or "version" in args or tool == "mars_revise"):
+            raise ValueError("Revision access requires a writable Space")
         if tool == "mars_search":
-            result = self.request(path + "?" + urlencode({"q": args["q"], "limit": 12}), token_file)
+            params = {"q": args["q"], "limit": 12}
+            if args.get("include_history"):
+                params["include_history"] = 1
+            result = self.request(path + "?" + urlencode(params), token_file)
+        elif tool == "mars_revise":
+            result = self.request(path + "/" + canonical_uuid(args["id"]) + "/revise", token_file,
+                                  {k:v for k,v in args.items() if k not in ("space","id")})
         elif tool == "mars_read":
-            result = self.request(path + "/" + canonical_uuid(args["id"]), token_file)
+            suffix = "?" + urlencode({"version": args["version"]}) if "version" in args else ""
+            result = self.request(path + "/" + canonical_uuid(args["id"]) + suffix, token_file)
             result["body"] = result["body"][:12000]
         else:
             if not writable:

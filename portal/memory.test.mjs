@@ -48,6 +48,16 @@ async function check(width, colorScheme) {
     }
     if (path === root+'/mine/publications/my-note') {
       const body = req.postDataJSON()
+      if (body.history) return send({entry:'one',version:3,items:[
+        {version:3,state:'current',title:'周五安排',body:'获准的小组结论',recorded_from:'2026-01-07'},
+        {version:2,state:'historical',title:'周一安排',body:'历史结论',recorded_from:'2026-01-06'}]})
+      if (body.action==='withdraw') {
+        assert.deepEqual({...body,confirmation:undefined},{target:group.space,entry:'one',expected_version:3,
+          action:'withdraw',reason:'例会取消',confirmation:undefined})
+        if (body.confirmation==='withdrawal') return send({withdrawn:true,published:false,revision:4})
+        return send({title:'',body:'',confirmation:'withdrawal',revision:3,group:group.name,
+          recipients:[{kind:'user',member:'M',role:'write'}]})
+      }
       posts.push(body)
       assert.equal(body.target,group.space)
       assert.ok(!JSON.stringify(body).includes(original))
@@ -188,6 +198,19 @@ async function check(width, colorScheme) {
   await button('确认发布').click()
   await show('已发布到 研发小组 · v3')
   assert.deepEqual(posts.map(p=>p.confirmation),[undefined,'first',undefined,'again'])
+  await button('向小组发布结论').click()
+  await dialog.locator('select').selectOption(group.space)
+  await button('查看发布历史与撤回').click()
+  await dialog.getByText(/周一安排/).click()
+  await show('历史结论')
+  await button('更正当前版').click()
+  assert.equal(await dialog.locator('textarea').inputValue(),'获准的小组结论')
+  await button('撤回当前版').click()
+  await dialog.getByLabel(/变更原因/).fill('例会取消')
+  await button('预览撤回').click()
+  await show('撤回当前结论，历史版本不会重新生效。')
+  await button('确认撤回').click()
+  await show('已撤回 研发小组 · v4')
   await page.getByRole('button',{name:'切换为英文'}).click()
   await show('Publish a conclusion')
   await fit()

@@ -544,6 +544,43 @@ class BrowserLoginSmoke(unittest.TestCase):
         self.assertNotIn("quartz", json.dumps(view))
         self.assertEqual(owner(f"/{source}/entries/{note}")["body"], "Private original")
 
+    def test_publication_revision_and_withdrawal_require_confirmation(self):
+        from ledger.scoped import ScopedHandler
+        owner, reader = self.browser("human-a"), self.browser("human-b")
+        source, note = self.private_note(owner)
+        group = owner("", {"name": "Review", "kind": "shared"})["space"]
+        owner(f"/{group}/members", {"member": "human-b", "role": "read"})
+        route, entries = f"/{source}/publications/{note}", f"/{group}/entries"
+        draft = {"target":group,"title":"Weekly","body":"Monday"}
+        def commit(data):
+            payload = dict(data,confirmation=owner(route,data)["confirmation"])
+            result = owner(route,payload)
+            self.assertEqual(owner(route,payload), result)
+            return result
+        key = commit(draft)["entry"]
+        def propose(**fields):
+            result = ScopedHandler.revise(self.catalog.store(group),group,"shared",key,fields)
+            self.assertFalse(result["published"])
+            return result["proposal"]
+        proposal = propose(action="correct",expected_version=1,reason="schedule",body="Friday")
+        self.assertEqual(reader(entries+"/"+key)["body"],"Monday")
+        self.assertEqual(commit(proposal)["revision"],2)
+        owner(route,proposal,expected=409)
+        self.assertFalse(reader(entries+"?q=Monday")["items"])
+        reader(entries+"/"+key+"?version=1",expected=400)
+        self.assertEqual(reader(entries+"/"+key)["body"],"Friday")
+        withdrawal = propose(action="withdraw",expected_version=2,reason="cancelled")
+        self.assertTrue(commit(withdrawal)["withdrawn"])
+        reader(entries+"/"+key,expected=404)
+        self.assertFalse(reader(entries+"?q=Weekly")["items"])
+        audit = dict(target=group,history=True)
+        reader(route,audit,expected=404)
+        history = owner(route,audit)
+        self.assertEqual([r["body"] for r in history["items"]],["Friday","Monday"])
+        self.assertNotIn("Private",json.dumps(history))
+        self.assertEqual(commit(dict(draft,body="Sunday"))["revision"],4)
+        self.assertEqual(reader(entries+"/"+key)["body"],"Sunday")
+
     def test_publication_checks_source_ownership_and_current_write_access(self):
         owner, guest = self.browser("human-a"), self.browser("human-b")
         source, note = self.private_note(guest)

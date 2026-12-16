@@ -11,7 +11,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-TOOLS = {"ledger_search", "ledger_read", "ledger_remember", "ledger_working_memory", "ledger_synthesize"}
+TOOLS = {"ledger_revise", "ledger_search", "ledger_read", "ledger_remember", "ledger_working_memory", "ledger_synthesize"}
 sys.path.insert(0, str(ROOT))
 from ledger.__main__ import configure_codex
 
@@ -120,7 +120,10 @@ class InferenceFixture(BaseHTTPRequestHandler):
             scoped_save = "PI_SCOPED_SAVE" in prompts
             scoped_read = "PI_SCOPED_READ" in prompts
             space = scoped_space(prompts)
-            if "RELEASE_LOOKUP" in prompts:
+            if "REVISION_HANDOFF" in prompts:
+                steps = self.server.revision_steps
+                call = steps[len(outputs)] if len(outputs) < len(steps) else None
+            elif "RELEASE_LOOKUP" in prompts:
                 call = None if outputs else ("ledger_search", {"query": "rehearsal", "collection": "memories"})
             elif "PRIVATE_WEEKLY_TRACE" in prompts:
                 call = None if outputs else ("ledger_search", {"query": "周报"})
@@ -167,7 +170,10 @@ class InferenceFixture(BaseHTTPRequestHandler):
             space = scoped_space(prompts)
             cross = "CODEX_RECALL_PI" in prompts or raw or explicit
             query = "Copper rehearsal" if explicit else "PI_LEDGER_TEST_REPLY"
-            if "RELEASE_LOOKUP" in prompts:
+            if "REVISION_HANDOFF" in prompts:
+                steps = self.server.revision_steps
+                call = steps[len(outputs)] if len(outputs) < len(steps) else None
+            elif "RELEASE_LOOKUP" in prompts:
                 call = None if outputs else ("ledger_search", {"query": "rehearsal", "collection": "memories"})
             elif "PRIVATE_WEEKLY_TRACE" in prompts:
                 call = None if outputs else ("ledger_search", {"query": "周报"})
@@ -418,6 +424,35 @@ LEDGER_DATA = {json.dumps(env["LEDGER_DATA"])}
                         assert "CITED_PASSAGE" in json.dumps(provider.requests[-1])
                         assert "OUTSIDE_RANGE" not in json.dumps(provider.requests[first:])
                         print(client[0], "search → record → linked passage passed", flush=True)
+                if which == "all":
+                    key = endpoint(app_url, token, "entries", {"title":"Delivery", "body":"MondayOriginal"})["id"]
+                    def revision_run(client, *steps):
+                        provider.revision_steps = steps
+                        cli([*client, "REVISION_HANDOFF"], {**env, "LEDGER_CAPTURE": "0"}, root)
+                        last = provider.requests[-1]
+                        replies = [x for x in last.get("messages",[]) if x["role"] == "tool"]
+                        replies += [x for x in last.get("input",[]) if x.get("type") == "function_call_output"]
+                        assert len(replies) == len(steps), replies
+                        return replies
+                    revision_run(pi_args, ("ledger_read", {"id":key}),
+                                 ("ledger_revise", dict(id=key, expected_version=1, action="correct",
+                                                        reason="client request", body="FridayConfirmed")))
+                    assert endpoint(app_url,token,"entries/"+key)["body"] == "FridayConfirmed"
+                    # Allow this one synthetic write only in the fixture's temporary CODEX_HOME.
+                    writer = [*codex_args, "-c", 'mcp_servers.memory-ledger.tools.ledger_revise.approval_mode="approve"']
+                    replies = revision_run(writer,
+                        ("ledger_search", dict(query="MondayOriginal", include_history=True)),
+                        ("ledger_read", dict(id=key,version=1)), ("ledger_read", dict(id=key)),
+                        ("ledger_revise", dict(id=key,expected_version=2,action="withdraw",reason="cancelled")))
+                    assert "withdrawn" in json.dumps(replies[-1]), replies[-1]
+                    assert find_hits(replies[0])[0]["state"] == "historical"
+                    assert "MondayOriginal" in json.dumps(replies[1]) and "FridayConfirmed" in json.dumps(replies[2])
+                    replies = revision_run(pi_args, ("ledger_search", dict(query="FridayConfirmed",include_history=True)),
+                                           ("ledger_read", dict(id=key,version=2)))
+                    assert find_hits(replies[0])[0]["head_state"] == "withdrawn"
+                    assert "FridayConfirmed" in json.dumps(replies[1])
+                    assert not endpoint(app_url,token,"search?q=FridayConfirmed&collection=memories")["items"]
+                    print("Pi correction -> Codex history and withdrawal -> Pi audit only passed",flush=True)
                 if offline:
                     assert "PI_EXPLICIT_SAVED" in cli([*pi_args, "PI_EXPLICIT_SAVE Please remember the rehearsal gap."], env, root)
                     memories = endpoint(app_url, token, "search?collection=memories&source=pi&q=Copper%20rehearsal")["items"]

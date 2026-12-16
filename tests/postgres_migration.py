@@ -17,9 +17,19 @@ from deploy.hosted import HostedHandler, open_catalog
 from ledger.browser_spaces import BrowserSpaces
 from ledger.coforge_app import APP_PREFIX, manifest
 from ledger.pg_migrate import migrate, Mismatch
+from ledger.pg_schema import MAINTENANCE
 from ledger.postgres import PostgresCatalog
 from ledger.publications import publish
 from ledger.scoped import SpaceCatalog, save_memory
+
+
+def wait_for_shutdown(dsn):
+    # Pool.close() closes client sockets. PostgreSQL may still be releasing
+    # the hosted sessions' shared locks. Synchronize before offline assertions
+    # without changing the migrator's immediate refusal of a live database.
+    with psycopg.connect(dsn, connect_timeout=5) as db:
+        db.execute("SET LOCAL lock_timeout = '5s'")
+        db.execute("SELECT pg_advisory_xact_lock(%s)", (MAINTENANCE,))
 
 
 def owner(catalog):
@@ -82,6 +92,7 @@ class Migration(unittest.TestCase):
             self.assertTrue(owner(pg).revoke(b, device["credential"])["revoked"])
             new = owner(pg).create(dict(name="After switch"))["space"]
             created = pg.store(new).save(dict(title="新记录", body="Cutover", tags=["新增"]))["id"]
+        wait_for_shutdown(self.dsn)
         # Never overwrite changes in either direction.
         with self.assertRaises(Mismatch):
             migrate(self.dsn, "import", self.root)

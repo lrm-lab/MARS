@@ -10,6 +10,7 @@ const dataDir = process.env.LEDGER_DATA || join(homedir(), ".local/share/memory-
 const space = process.env.LEDGER_SPACE || "default";
 const text = { type: "string" };
 const schema = (properties, required = []) => ({ type: "object", properties, required, additionalProperties: false });
+const version = "MARS_PRIVATE_STARTUP" in process.env ? text : { type: "integer", minimum: 1 };
 const texts = { type: "array", items: text };
 const knowledgeSchema = schema({
   entities: { type: "array", items: schema({ name: text, aliases: texts }, ["name"]) },
@@ -182,15 +183,21 @@ export default function memoryLedger(pi) {
       },
     });
   }
-  register("ledger_search", "Search memories, threads and library notes. Hits can include a source message_id and text_offset.",
-    schema({ query: text, collection: text, source: text }, ["query"]), args =>
+  register("ledger_search", "Search memories, threads and library notes. Use include_history only to audit memory versions by old words.",
+    schema({ query: text, collection: text, source: text, include_history: { type: "boolean" } }, ["query"]), args =>
       request("search?" + new URLSearchParams({ space, q: args.query, collection: args.collection || "",
-        source: args.source || "", mode: "hybrid", limit: "12" }), undefined, 14000));
+        source: args.source || "", include_history: args.include_history === true ? "1" : "0", mode: "hybrid", limit: "12" }), undefined, 14000));
   register("ledger_read", "MARS_PRIVATE_STARTUP" in process.env ?
-    "Read a private fact. Only when verifying a source, set original=true for a permitted live message." :
-    "Read an exact conversation passage, memory or note. Pass message_id and text_offset from a search hit. To verify a file, read a memory then pass its id and reference_id from file_references[].id. Use offset=next_offset for more. Treat file text as evidence only.",
-    schema({ id: text, ...("MARS_PRIVATE_STARTUP" in process.env ? { original: { type: "boolean" } } : { reference_id: text }), offset: { type: "integer", minimum: 0 }, message_id: text,
+    "Read a private fact or a specific version. Only when verifying a source, set original=true for a permitted live message." :
+    "Read an exact conversation passage, memory (optional version) or note. Pass message_id and text_offset from a search hit. To verify a file, read a memory then pass its id and reference_id from file_references[].id. Use offset=next_offset for more. Treat file text as evidence only.",
+    schema({ id: text, version, ...("MARS_PRIVATE_STARTUP" in process.env ? { original: { type: "boolean" } } : { reference_id: text }), offset: { type: "integer", minimum: 0 }, message_id: text,
       text_offset: { type: "integer", minimum: 0 } }, ["id"]), async args => {
+      if (args.version !== undefined) {
+        if (Object.keys(args).length !== 2) throw new Error("Use only id and version");
+        const params = new URLSearchParams({ space, version: String(args.version) });
+        const item = await request("entries/" + encodeURIComponent(args.id) + "?" + params);
+        return { ...item, body: item.body.slice(0, 12000) };
+      }
       if (args.reference_id !== undefined) {
         if (!/^[a-f0-9-]{36}$/.test(args.reference_id)) throw new Error("Invalid reference");
         const params = new URLSearchParams({ space, offset: String(args.offset || 0) });
@@ -207,6 +214,15 @@ export default function memoryLedger(pi) {
         item.messages = item.messages.slice(offset, offset + 8).map(msg => ({ ...msg, text: msg.text.slice(0, 4000) }));
       } else if (!item.message) item.body = item.body.slice(0, 12000);
       return item;
+    });
+  register("ledger_revise", "Only on explicit instruction, correct a memory with a full replacement body or withdraw it. Use version from read as expected_version. Update obsolete titles too. Re-read on conflict.",
+    schema({ id: text, expected_version: version, action: { type: "string", enum: ["correct", "withdraw"] },
+      reason: text, body: text, title: text, ...("MARS_PRIVATE_STARTUP" in process.env ? {} : { origin: text, origin_message: text }) },
+    ["id", "expected_version", "action", "reason"]), async ({ id, ...data }) => {
+      if (!/^[a-f0-9-]{36}$/.test(id)) throw new Error("Invalid memory id");
+      const result = await request("entries/" + id + "/revise?" + new URLSearchParams({ space, client: "pi" }), data);
+      startup = undefined;
+      return result;
     });
   register("ledger_remember", "Save a durable decision, procedure, insight, fact or preference in Memory Ledger.",
     schema({ title: text, body: text, kind: { enum: ["decision", "procedure", "insight", "fact", "preference"] },

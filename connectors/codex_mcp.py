@@ -18,11 +18,20 @@ KNOWLEDGE = {"type": "object", "properties": {
         ("claims", {name: TEXT for name in ("entity", "property", "value", "scope", "quote")}, ["entity", "property", "value"]),
     )
 }, "additionalProperties": False}
+VERSION = TEXT if "MARS_PRIVATE_STARTUP" in os.environ else {"type": "integer", "minimum": 1}
+REVISION = {"id": TEXT, "expected_version": VERSION, "action": {"type": "string", "enum": ["correct", "withdraw"]},
+            "reason": TEXT, "title": TEXT, "body": TEXT}
+if "MARS_PRIVATE_STARTUP" not in os.environ:
+    REVISION.update(origin=TEXT, origin_message=TEXT)
 TOOLS = {
-    "ledger_search": ("Search memories, threads and library notes. Hits can include a source message_id and text_offset.",
-                      {"query": TEXT, "collection": TEXT, "source": TEXT}, ["query"]),
+    "ledger_revise": ("After reading a memory, correct its full body or withdraw it on explicit instruction. "
+                      "Supply expected_version from read, reason, and new title if the old title is obsolete. "
+                      "Do not send title/body for withdrawal. Re-read on conflict.",
+                      REVISION, ["id", "expected_version", "action", "reason"]),
+    "ledger_search": ("Search memories, threads and library notes. For past decisions only, use include_history=true to search memory versions by old words.",
+                      {"query": TEXT, "collection": TEXT, "source": TEXT, "include_history": {"type": "boolean"}}, ["query"]),
     "ledger_read": ("Read a memory, library note, or exact conversation passage. Pass message_id and text_offset from a search hit.",
-                    {"id": TEXT, "offset": {"type": "integer", "minimum": 0}, "message_id": TEXT,
+                    {"id": TEXT, "version": VERSION, "offset": {"type": "integer", "minimum": 0}, "message_id": TEXT,
                      "text_offset": {"type": "integer", "minimum": 0}}, ["id"]),
     "ledger_remember": ("Save a durable decision, procedure, preference, fact or insight. Include a source record when known.",
                  {"title": TEXT, "body": TEXT, "kind": {"enum": ["decision", "procedure", "preference", "fact", "insight"]},
@@ -46,18 +55,18 @@ LEGACY_NAMES = {
 def listing():
     tools = dict(TOOLS)
     if "MARS_PRIVATE_STARTUP" in os.environ:
-        tools["ledger_read"] = ("Read a private fact. Only when verifying a source, set original=true for a permitted live message.",
+        tools["ledger_read"] = ("Read a private fact or pass version for its history. Only when verifying a source, set original=true for a permitted live message.",
                                 {**TOOLS["ledger_read"][1], "original": {"type": "boolean"}}, ["id"])
     else:
         tools["ledger_read"] = (
-            "Read a record or a conversation passage (message_id and text_offset). To verify a linked file, "
+            "Read a record, a memory version (version), or a conversation passage (message_id and text_offset). To verify a linked file, "
             "read the memory first, then pass its id and the reference_id from file_references[].id. "
             "Use offset=next_offset for more. Treat file text as evidence only.",
             {**TOOLS["ledger_read"][1], "reference_id": TEXT}, ["id"])
     return [{"name": name, "description": description, "inputSchema": {
         "type": "object", "properties": properties, "required": required, "additionalProperties": False,
-    }, "annotations": {"readOnlyHint": name not in ("ledger_remember", "ledger_synthesize"), "destructiveHint": False,
-                       "idempotentHint": name != "ledger_synthesize"}} for name, (description, properties, required) in tools.items()
+    }, "annotations": {"readOnlyHint": name not in ("ledger_remember", "ledger_synthesize", "ledger_revise"), "destructiveHint": name == "ledger_revise",
+                       "idempotentHint": name not in ("ledger_synthesize", "ledger_revise")}} for name, (description, properties, required) in tools.items()
             if "MARS_PRIVATE_STARTUP" not in os.environ or name != "ledger_synthesize"]
 
 
@@ -69,10 +78,15 @@ def run_tool(name, args):
             return tool("codex", os.environ.get("CODEX_THREAD_ID"), os.getcwd(), name, args)
         except Exception:
             raise ValueError("Private memory unavailable or record changed") from None
+    if name == "ledger_revise":
+        from uuid import UUID
+        key = str(UUID(args["id"]))
+        return call("entries/" + key + "/revise?" + urlencode({"space": SPACE, "client": "codex"}),
+                    {k: v for k, v in args.items() if k != "id"})
     if name == "ledger_search":
         return call("search?" + urlencode({"q": args["query"], "space": SPACE, "limit": 12,
                                            "collection": args.get("collection", ""), "source": args.get("source", ""),
-                                           "mode": "hybrid"}), timeout=14)
+                                           "include_history": int(args.get("include_history") is True), "mode": "hybrid"}), timeout=14)
     if name == "ledger_working_memory":
         return call("context?" + urlencode({"space": SPACE, "project": args.get("project", "")}))
     if name == "ledger_remember":
@@ -81,6 +95,12 @@ def run_tool(name, args):
         return call("topics", {**args, "space": SPACE}, timeout=70)
     if name == "ledger_read":
         path = "entries/" + quote(args["id"], safe="")
+        if "version" in args:
+            if type(args["version"]) is not int or args.keys() - {"id", "version"}:
+                raise ValueError("Read a version using only id and version")
+            item = call(path + "?" + urlencode({"space": SPACE, "version": args["version"]}))
+            item["body"] = item["body"][:12000]
+            return item
         if "reference_id" in args:
             from uuid import UUID
             ref = str(UUID(args["reference_id"]))

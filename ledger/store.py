@@ -257,7 +257,7 @@ class Store:
 
     def spaces(self):
         with self.connect() as db:
-            return rows(db.execute("""SELECT s.*, (SELECT count(*) FROM entries e WHERE e.space=s.id) AS entry_count
+            return rows(db.execute("""SELECT s.*, (SELECT count(*) FROM entries e WHERE e.space=s.id AND e.collection!='withdrawn') AS entry_count
                 FROM spaces s ORDER BY s.id != 'default', s.name"""))
 
     def save_space(self, data, space=None):
@@ -287,7 +287,7 @@ class Store:
     def stats(self, space):
         with self.connect() as db:
             counts = {item: 0 for item in COLLECTIONS}
-            for row in db.execute("SELECT collection, count(*) n FROM entries WHERE space=? GROUP BY collection", (space,)):
+            for row in db.execute("SELECT collection, count(*) n FROM entries WHERE space=? AND collection!='withdrawn' GROUP BY collection", (space,)):
                 counts[row["collection"]] = row["n"]
             sources = rows(db.execute("""SELECT source, count(*) count, max(updated_at) latest FROM entries
                 WHERE space=? AND collection='threads' GROUP BY source""", (space,)))
@@ -402,6 +402,11 @@ class Store:
             if connection is None:
                 db.execute("BEGIN")
             item = self.unpack(self.need_entry(db, entry_id))
+            if item["collection"] == "withdrawn":
+                raise KeyError("Memory not found")
+            if item["collection"] == "memories":
+                from .revisions import version_number
+                item["version"] = version_number(db, entry_id)
             if message_id:
                 message = db.execute("SELECT id,role,text,time,ordinal FROM messages WHERE thread=? AND id=?",
                                      (entry_id, message_id)).fetchone()
@@ -437,7 +442,7 @@ class Store:
         query = string(query, "search", 400)
         limit = min(200, max(1, int(limit)))
         offset = max(0, int(offset))
-        where = ["e.space=?"]
+        where = ["e.space=?", "e.collection!='withdrawn'"]
         args = [space]
         if collection:
             where.append("e.collection=?")
@@ -547,7 +552,7 @@ class Store:
                 ("expected_updated_at" in data and old.get("updated_at") != data["expected_updated_at"])):
             raise ValueError("记录已变化，请刷新后重新核对。")
 
-    def save_entry(self, db, data, entry_id=None):
+    def save_entry(self, db, data, entry_id=None, *, change=None):
         timestamp = now()
         old = self.unpack(self.need_entry(db, entry_id)) if entry_id else {}
         self.check_edit(old, data)
@@ -609,6 +614,8 @@ class Store:
         fields = (space, title, body, kind, json.dumps(labels, ensure_ascii=False), origin, origin_message, int(pinned), event_time)
         if old and collection in ("memories", "topics"):
             version = db.execute("SELECT coalesce(max(revision),0)+1 FROM versions WHERE entry=?", (entry_id,)).fetchone()[0]
+            if change:
+                old["_change"] = change
             if collection == "topics":
                 old["sources"] = rows(db.execute("SELECT memory,stamp,position FROM topic_sources WHERE topic=? ORDER BY position", (entry_id,)))
             db.execute("INSERT INTO versions VALUES (?,?,?,?)",
@@ -692,7 +699,7 @@ class Store:
     def graph(self, space):
         with self.connect() as db:
             nodes = rows(db.execute("""SELECT id,title,collection,tags,origin FROM entries
-                WHERE space=? ORDER BY pinned DESC,updated_at DESC LIMIT 80""", (space,)))
+                WHERE space=? AND collection!='withdrawn' ORDER BY pinned DESC,updated_at DESC LIMIT 80""", (space,)))
             edges = rows(db.execute("""SELECT a,b,relation FROM links JOIN entries ON entries.id=a WHERE entries.space=?""", (space,)))
             topic_sources = rows(db.execute("""SELECT s.topic AS a,s.memory AS b,'专题证据' AS relation
                 FROM topic_sources s JOIN entries e ON e.id=s.topic WHERE e.space=?""", (space,)))
@@ -839,7 +846,7 @@ class Store:
             for table, names in columns.items():
                 if table == "entries":
                     for item in payload[table]:
-                        if item["collection"] not in COLLECTIONS:
+                        if item["collection"] not in COLLECTIONS | {"withdrawn"}:
                             raise ValueError("Unknown collection in backup")
                         if mode == "merge":
                             row = db.execute(
@@ -908,7 +915,7 @@ class Store:
                     count += cursor.rowcount
                 restored[table] = count
             for entry in payload["entries"]:
-                if entry["id"] not in inserted:
+                if entry["id"] not in inserted or entry["collection"] == "withdrawn":
                     continue
                 body = ("\n".join(m["text"] for m in self.messages(db,entry["id"]))
                         if entry["collection"] == "threads" else entry["body"])

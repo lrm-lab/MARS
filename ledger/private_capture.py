@@ -46,7 +46,7 @@ def read_transcript(cfg, client, session, file, reply=""):
     return file.relative_to(root).as_posix(), data["messages"]
 
 
-# An exact, single-subject replacement can supersede the previous auto
+# An exact, single-subject replacement can supersede a unique earlier auto
 # highlight. Never infer a target from a keyword, a prior session or a
 # different revision. Keep every historical revision in the owner store.
 LANGUAGE_RULE = re.compile(
@@ -56,34 +56,91 @@ WITHDRAW = re.compile(
     rf"(?:请)?撤回(?:上一条)?(?P<subject>{DOC})(?:语言偏好|(?:使用|用)(?P<language>{LANG})的要求)")
 
 
-def retire_previous(db, records, client, session, scope, previous, current, items):
-    """Archive only an unmodified auto record from the verified preceding turn."""
-    raw = current["text"].strip(" 。！!")
+def language_change(text, items=None):
+    """Only explicit, complete changes. Never use a keyword or a partial match."""
+    raw = text.strip(" 。！!")
     if skip(raw):
-        return False
+        return None
     # A separate, unambiguous instruction may follow the withdrawal.
     first = re.split(r"[。！!；;\n]", raw, maxsplit=1)[0]
     withdrawal = WITHDRAW.fullmatch(first)
+    if withdrawal:
+        return withdrawal["subject"], withdrawal["language"]
     replacement = LANGUAGE_RULE.fullmatch(raw)
-    if not withdrawal and not (replacement and len(items) == 1
-                               and re.search(r"更正|纠正|改为|改用", raw)):
+    if (replacement and re.search(r"更正|纠正|改为|改用", raw)
+            and len(highlights(text) if items is None else items) == 1):
+        return replacement["subject"], None
+    return None
+
+
+def active_rules(db, client, session, scope):
+    # Keep edited heads in the ambiguity check. Their original revision can
+    # identify the subject, but can never authorize archiving a manual edit.
+    rows = db.execute("""SELECT o.*, h.revision AS head, r.document
+        FROM private_origins o JOIN private_heads h ON o.key=h.key
+        JOIN private_revisions r ON (o.key,o.revision)=(r.key,r.revision)
+        JOIN private_revisions current ON (h.key,h.revision)=(current.key,current.revision)
+        WHERE o.client=? AND o.session=? AND o.scope IS ?
+          AND r.conversation IS ? AND current.conversation IS ? AND current.state='active'""",
+        (client, session, scope, scope, scope))
+    for row in rows:
+        entry, _ = decode_document(row["document"])
+        # A qualified rule also makes the subject ambiguous, but only a
+        # complete match can itself be retired.
+        rule = LANGUAGE_RULE.match(entry["content"])
+        if rule:
+            yield rule, row, entry
+
+
+def positions(messages):
+    # A repeated ID is not a unique source.
+    indices = {}
+    for index, message in enumerate(messages):
+        key = message["id"]
+        indices[key] = None if key in indices else index
+    return indices
+
+
+def verified_source(origin, entry, rule, relative, messages, indices):
+    """Require the very same auto revision and user message on this branch."""
+    if (rule.end() != len(entry["content"]) or origin["head"] != origin["revision"] or entry["revision"] != origin["revision"]
+            or origin["relative_path"] != relative or entry.get("conversationId") != origin["scope"]
+            or entry["source"] != "private-origin/" + origin["key"] or entry["key"] != origin["key"]):
+        return None
+    index = indices.get(origin["message"])
+    if index is None:
+        return None
+    message = messages[index]
+    if message["role"] != "user" or digest(message) != origin["digest"]:
+        return None
+    original = LANGUAGE_RULE.fullmatch(message["text"].strip(" 。！!"))
+    if original and original.groupdict() == rule.groupdict():
+        return index
+    return None
+
+
+def retire_previous(db, records, client, session, scope, relative, messages, current, items):
+    change = language_change(current["text"], items)
+    if not change:
         return False
-    prior = LANGUAGE_RULE.fullmatch(previous["text"].strip(" 。！!"))
-    if not prior or prior["subject"] != (withdrawal or replacement)["subject"]:
+    subject, old_language = change
+    # Resolve uniqueness before checking a named old value. A value alone
+    # must not select one of two competing instructions.
+    candidates = [r for r in active_rules(db, client, session, scope) if r[0]["subject"] == subject]
+    if len(candidates) != 1:
         return False
-    if withdrawal and withdrawal["language"] and withdrawal["language"] != prior["language"]:
+    rule, origin, prior_entry = candidates[0]
+    if old_language and old_language != rule["language"]:
         return False
-    rows = db.execute("""SELECT r.document FROM private_origins o
-        JOIN private_heads h ON (o.key,o.revision)=(h.key,h.revision)
-        JOIN private_revisions r ON (h.key,h.revision)=(r.key,r.revision)
-        WHERE o.client=? AND o.session=? AND o.scope IS ? AND o.message=?
-          AND o.digest=? AND r.conversation IS ? AND r.state='active'""",
-        (client, session, scope, previous["id"], digest(previous), scope)).fetchall()
-    if len(rows) != 1:
+    indices = positions(messages)
+    index = verified_source(origin, prior_entry, rule, relative, messages, indices)
+    current_index = indices.get(current["id"])
+    if index is None or current_index is None or index >= current_index:
         return False
-    prior_entry, _ = decode_document(rows[0]["document"])
-    body = LANGUAGE_RULE.fullmatch(prior_entry["content"])
-    if not body or body.groupdict() != prior.groupdict():
+    # Replaying an earlier correction must not retire a newer head or a
+    # different branch, even if its replacement has since been archived.
+    if db.execute("""SELECT 1 FROM private_origins WHERE client=? AND session=?
+                     AND scope IS ? AND message=?""", (client, session, scope, current["id"])).fetchone():
         return False
     document = make_document(record_fields(prior_entry), scope, "archived")
     entry, stamp = decode_document(document)
@@ -116,7 +173,7 @@ def capture_turn(db, cfg, records, client, session, scope, relative, messages):
     backup = permitted(cfg, "backupSessions", client, session)
     db.execute(ORIGINS)
     retired = (cursor and previous and user is not previous and cursor["last_user"] == digest(previous)
-               and retire_previous(db, records, client, session, scope, previous, user, items))
+               and retire_previous(db, records, client, session, scope, relative, messages, user, items))
     if not items and not backup and not retired:
         return False
     if backup:
@@ -173,6 +230,36 @@ def original(cfg, origin, scope):
         return {"status": "unavailable"}
 
 
+def review_changes(profile, client, session, cwd, file):
+    """Owner-only review of possible pre-upgrade leftovers. No writes or raw text."""
+    with selected(profile, client, session, cwd) as (cfg, records, conversations):
+        if (not cfg.get("runtime") or not permitted(cfg, "sourceSessions", client, session)
+                or len(set(conversations)) > 1):
+            raise PermissionError("Source access required")
+        scope = next(iter(conversations), None)
+        relative, messages = read_transcript(cfg, client, session, file)
+        indices = positions(messages)
+        latest = {}
+        for i, message in enumerate(messages):
+            if message["role"] == "user":
+                text = message["text"]
+                change = language_change(text)
+                if change:
+                    latest[change] = i
+        suspects = []
+        with records.store.connect() as db:
+            db.execute("BEGIN")
+            records.require_writes(db)
+            if not db.execute("SELECT 1 FROM sqlite_master WHERE name='private_origins'").fetchone():
+                return []
+            for rule, origin, entry in active_rules(db, client, session, scope):
+                index = verified_source(origin, entry, rule, relative, messages, indices)
+                if index is not None and any(latest.get((rule["subject"], value), -1) > index
+                                             for value in (None, rule["language"])):
+                    suspects.append(dict(key=entry["key"], revision=entry["revision"]))
+        return suspects
+
+
 def backup_snapshot(profile, client, session, cwd):
     """Only a local owner can request the distinct, explicitly selected backup."""
     with selected(profile, client, session, cwd) as (cfg, records, conversations):
@@ -191,13 +278,19 @@ def backup_snapshot(profile, client, session, cwd):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="Read a selected local backup, never a live source")
+    parser = argparse.ArgumentParser(description="Read a selected local backup or review a granted transcript")
     parser.add_argument("profile", type=Path)
     parser.add_argument("client", choices=("pi", "codex"))
     parser.add_argument("session")
+    parser.add_argument("--review", type=Path, metavar="TRANSCRIPT",
+                        help="Report possible stale automatic language rules without archiving")
     args = parser.parse_args()
     try:
-        saved = backup_snapshot(args.profile, args.client, args.session, str(Path.cwd()))
+        selection = args.profile, args.client, args.session, str(Path.cwd())
+        if args.review:
+            result = {"review": review_changes(*selection, args.review)}
+        else:
+            result = {"source": "backup", "messages": backup_snapshot(*selection)}
     except (KeyError, OSError, ValueError, RuntimeError):
-        parser.error("No accessible local backup")
-    print(json.dumps({"source": "backup", "messages": saved}, ensure_ascii=False))
+        parser.error("No accessible transcript" if args.review else "No accessible local backup")
+    print(json.dumps(result, ensure_ascii=False))

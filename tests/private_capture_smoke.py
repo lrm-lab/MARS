@@ -368,6 +368,123 @@ class Retention(OwnerFixture):
         self.assertNotIn(old, startup(self.profile, "codex", str(uuid4()), str(self.root)))
         self.assertEqual(len(self.memory("list", archived=True)["entries"]), 2)
 
+    def test_intervening_turns_and_hook_replays(self):
+        old, other = "以后周报用中文", "以后邮件用日语"
+        prompts = [old, other, "今天午饭吃面"]
+        for i in range(1, len(prompts) + 1):
+            self.put(self.a, *prompts[:i])
+        hit = self.hit()
+        prompts.append("更正：以后周报改为法文")
+        self.put(self.a, *prompts)
+        self.put(self.a, *prompts)
+        self.assertEqual([r["title"] for r in self.tool("search", query="周报")["items"]], ["以后周报改为法文"])
+        self.assertNotIn(old, startup(self.profile, "codex", str(uuid4()), str(self.root)))
+        with self.assertRaises(KeyError):
+            self.tool("read", id=hit["id"])
+        self.assertEqual(self.memory("get", key=hit["key"], revision=hit["revision"])["entries"][0]["content"], old)
+        for message in ["谢谢", "撤回周报用中文的要求"]:
+            prompts.append(message)
+            self.put(self.a, *prompts)
+        self.assertEqual(self.hit()["title"], "以后周报改为法文")
+        prompts.append("撤回周报用法文的要求。以后发票默认用 PDF。")
+        self.put(self.a, *prompts)
+        self.put(self.a, *prompts)
+        self.assertCountEqual([r["content"] for r in self.memory("list")["entries"]], [other, "以后发票默认用 PDF"])
+        self.assertEqual(len(self.memory("list", archived=True)["entries"]), 2)
+        self.assertFalse(self.tool("search", query="周报")["items"])
+        self.assertNotIn("周报", self.tool("working_memory")["text"])
+
+    def test_withdraw_after_restart_without_backup_or_source_grant(self):
+        self.runtime.pop("sourceSessions")
+        self.runtime.pop("backupSessions")
+        save(self.profile, self.cfg)
+        old, other = "以后周报用中文", "以后月报用法文"
+        self.put(self.a, old)
+        self.put(self.a, old, other)
+        path = self.write(self.a, [old, other, "撤回上一条周报语言偏好"])
+        # Reopen the existing store from a separate process, then replay Stop.
+        for _ in range(2):
+            subprocess.run([sys.executable, "-c",
+                            "import sys; from ledger.private_recall import capture; capture(*sys.argv[1:])",
+                            "codex", self.a, str(self.root), str(path)],
+                           cwd=Path(__file__).resolve().parents[1], check=True)
+        self.assertEqual([e["content"] for e in self.memory("list")["entries"]], [other])
+        self.assertEqual(len(self.memory("list", archived=True)["entries"]), 1)
+        self.assertNotIn(old, startup(self.profile, "codex", str(uuid4()), str(self.root)))
+
+    def test_ambiguous_or_manually_edited_rules_are_not_retired(self):
+        first, second = "以后周报用中文", "以后周报用英文"
+        self.put(self.a, first)
+        self.put(self.a, first, second)
+        self.put(self.a, first, second, "撤回周报用中文的要求")
+        self.put(self.a, first, second, "撤回周报用中文的要求", "撤回上一条周报语言偏好")
+        self.assertFalse(self.memory("list", archived=True)["entries"])
+        self.put(self.b, first)
+        hit = next(r for r in self.tool("search", query="周报")["items"] if r["session"] == self.b)
+        self.memory("save", key=hit["key"], revision=hit["revision"], title="手改",
+                    content=first, kind="preference", source="owner", applicability="")
+        self.put(self.b, first, "你好")
+        self.put(self.b, first, "你好", "撤回上一条周报语言偏好")
+        self.assertFalse(self.memory("list", archived=True)["entries"])
+        self.assertEqual(len(self.memory("list")["entries"]), 3)
+
+    def test_wrong_transcript_session_scope_or_changed_origin(self):
+        old, gap, undo = "以后周报用中文", "你好", "撤回上一条周报语言偏好"
+        self.put(self.a, old)
+        self.put(self.a, old, gap)
+        self.put(self.b, gap)
+        self.put(self.b, gap, undo)
+        self.put(self.a, "以后周报用中文。", gap, undo)  # Same rule, changed message digest.
+        self.assertEqual(self.hit()["title"], old)
+        self.put(self.a, old, gap)
+        moved = self.write(self.a, [old, gap, undo]).rename(self.folder / "other.jsonl")
+        recall.capture("codex", self.a, str(self.root), moved)
+        self.assertEqual(self.hit()["title"], old)
+        self.cfg["sessions"] = {"codex": {self.a: [str(uuid4())]}}
+        save(self.profile, self.cfg)
+        with self.assertRaises(PermissionError):
+            self.put(self.a, old, gap, undo)
+        self.assertFalse(self.memory("list", archived=True)["entries"])
+
+    def test_correction_failure_rolls_back_archive_and_cursor(self):
+        from ledger.private_records import PrivateRecords
+        old, gap, change = "以后周报用中文", "你好", "更正：以后周报改为法文"
+        self.put(self.a, old)
+        self.put(self.a, old, gap)
+        insert = PrivateRecords.insert
+        def fail(db, document, entry, stamp):
+            if entry["status"] == "active":
+                raise RuntimeError("Synthetic write failure")
+            insert(db, document, entry, stamp)
+        with patch.object(PrivateRecords, "insert", side_effect=fail), self.assertRaises(RuntimeError):
+            self.put(self.a, old, gap, change)
+        self.assertEqual(self.hit()["title"], old)
+        self.assertFalse(self.memory("list", archived=True)["entries"])
+        self.put(self.a, old, gap, change)
+        self.assertEqual(self.hit()["title"], "以后周报改为法文")
+        self.assertEqual(len(self.memory("list", archived=True)["entries"]), 1)
+
+    def test_old_residue_review_requires_source_grant_and_does_not_mutate(self):
+        old, gap = "以后周报用中文", "你好"
+        for session, action in [(self.a, "更正：以后周报改为法文"), (self.b, "撤回上一条周报语言偏好")]:
+            self.put(session, old)
+            self.put(session, old, gap)
+            # Simulate a pre-upgrade capture that did not archive across a gap.
+            with patch.object(capture, "retire_previous", return_value=False):
+                self.put(session, old, gap, action)
+            self.put(session, old, gap, action)
+            before = self.memory("list")
+            row = next(r for r in self.tool("search", query="周报")["items"]
+                       if r["title"] == old and r["session"] == session)
+            args = self.profile, "codex", session, str(self.root), self.folder / (session + ".jsonl")
+            self.assertEqual(capture.review_changes(*args), [dict(key=row["key"], revision=row["revision"])])
+            self.assertEqual(before, self.memory("list"))
+            self.assertFalse(self.memory("list", archived=True)["entries"])
+            self.runtime["sourceSessions"]["codex"].remove(session)
+            save(self.profile, self.cfg)
+            with self.assertRaises(PermissionError):
+                capture.review_changes(*args)
+
     def test_ambiguous_updates_do_not_retire_other_subjects(self):
         old = "以后周报用中文"
         self.put(self.a, old)

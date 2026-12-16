@@ -562,6 +562,47 @@ class BrowserLoginSmoke(unittest.TestCase):
         guest(route, commit, expected=404)
         self.assertEqual(owner(f"/{target}/entries")["items"], [])
 
+    def test_two_owner_sessions_cannot_overwrite_changed_grants(self):
+        first, second = self.browser("human-a"), self.browser("human-a")
+        group = first("", {"name": "Group", "kind": "shared"})["space"]
+        path = f"/{group}/members"
+        reader = {"member": "human-b", "role": "read"}
+        self.assertEqual(first(path)["items"], [])
+        self.assertEqual(second(path)["items"], [])
+        first(path, {**reader, "expected_role": None})
+        second(path, {**reader, "role": "write", "expected_role": None}, expected=409)
+        self.assertEqual(second(path)["items"], [reader])
+        first(path, {**reader, "role": "write", "expected_role": "read"})
+        second(path, {**reader, "role": None, "expected_role": "read"}, expected=409)
+        self.assertEqual(second(path)["items"], [{**reader, "role": "write"}])
+        second(path, {**reader, "role": None, "expected_role": "write"})
+        first(path, {**reader, "expected_role": "write"}, expected=409)
+        self.assertEqual(first(path)["items"], [])
+        # A legacy API client can still issue an unconditional change.
+        first(path, reader)
+        second(path, {**reader, "role": "write"})
+        self.assertEqual(first(path)["items"], [{**reader, "role": "write"}])
+
+    def test_expected_role_scoped_by_kind_and_checked_before_side_effects(self):
+        owner, guest = self.browser("human-a"), self.browser("human-b")
+        group = owner("", {"name": "Group", "kind": "shared"})["space"]
+        path, applications = f"/{group}/members", f"/{group}/applications"
+        grant = {"member": "human-b", "role": "read", "expected_role": None}
+        pending = guest(applications, {"role": "read"})["request"]
+        guest(path, {**grant, "member": "human-c", "expected_role": "read"}, expected=404)
+        owner(path, {**grant, "expected_role": "reader"}, expected=400)
+        owner(path, {**grant, "expected_role": "read"}, expected=409)
+        self.assertEqual(owner(applications)["items"][0]["request"], pending)
+        for kind in ("agent", "app_agent"):
+            owner(path, {**grant, "kind": kind})
+            owner(path, {**grant, "kind": kind, "role": None}, expected=409)
+        owner(path, {**grant, "kind": "app_agent", "expected_role": "write"}, expected=400)
+        owner(path, grant)
+        self.assertEqual(len(owner(path)["items"]), 3)
+        for kind in ("agent", "app_agent", "user"):
+            owner(path, {**grant, "kind": kind, "role": None, "expected_role": "read"})
+        self.assertEqual(owner(path)["items"], [])
+
     def test_group_application_uses_login_and_requires_explicit_current_owner_review(self):
         owner, first, second = (self.browser(s) for s in ("human-a", "human-b", "human-c"))
         group = owner("", {"name": "Group", "kind": "shared"})["space"]

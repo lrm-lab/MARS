@@ -13,7 +13,7 @@ type Device = {credential:string; name:string; role:Role|'published'}
 type Decision = {action:string; detail:string; apply:()=>Promise<void>}
 function errorText(e:unknown,t:Translate) {
   if (e instanceof ApiError) {
-    if (e.status===409) return t('申请已变化，请重新核对。','Request changed. Review again.')
+    if (e.status===409) return t('申请或授权已变化，请重新核对。','Request or access changed. Review again.')
     if ([400,404].includes(e.status)) return t('此功能未开放或无权操作。','Feature unavailable or access denied.')
     if ([401,403,412].includes(e.status)) return t('身份已变化，请重新登录。','Account changed. Sign in again.')
   }
@@ -161,14 +161,8 @@ export default function Management({user,space,request,t,page,invite}:PanelProps
     const next = roleLabel(kind==='app_agent'?'published':m.role,t)
     setChoice({action,detail:[memberLabel(kind,t),m.member,
       previous?roleLabel(previous,t)+' → '+next:next].join(' · '),apply:async()=>{
-      // A direct grant also updates an existing member. Don't silently
-      // overwrite a role that changed while the owner reviewed the dialog.
-      const path = base+'/members'
-      const list = await request<{items:Member[]}>(path)
-      const current = list.items.find(row=>row.member===m.member && (row.kind||'user')===kind)
-      if (current?.role!==previous) throw new ApiError(409)
-      const data = {member:m.member,role:m.role,kind:kind==='user'?undefined:kind}
-      const result = await request<Member>(path,{method:'POST',body:JSON.stringify(data)})
+      const data = {member:m.member,role:m.role,kind:kind==='user'?undefined:kind,expected_role:previous??null}
+      const result = await request<Member>(base+'/members',{method:'POST',body:JSON.stringify(data)})
       if (result.member!==m.member || (result.kind||'user')!==kind || result.role!==m.role) throw new Error()
       setNotice(t('授权已保存。','Access saved.'))
     }})
@@ -187,7 +181,7 @@ export default function Management({user,space,request,t,page,invite}:PanelProps
         <button onClick={()=>setChoice({action:t('撤销授权','Revoke access'),detail:label+' · '+m.member+' · '+roleLabel(m.role,t),
           apply:async()=>{
             const result = await request<{member:string;role:null;kind?:string}>(base+'/members',
-              {method:'POST',body:JSON.stringify({member:m.member,kind:m.kind,role:null})})
+              {method:'POST',body:JSON.stringify({member:m.member,kind:m.kind,role:null,expected_role:m.role})})
             if (result.member!==m.member || result.role!==null || (result.kind||'user')!==(m.kind||'user')) throw new Error()
             setNotice(t('已撤销该授权。','Grant revoked.'))
           }})}>{t('撤销','Revoke')}</button>

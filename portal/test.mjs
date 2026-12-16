@@ -202,7 +202,7 @@ async function check(width, colorScheme) {
   assert.deepEqual(writes,[])
   await page.getByRole('button',{name:'Confirm'}).click()
   await show('Access saved.')
-  assert.deepEqual(writes,[{path:root+'/'+group.space+'/members',data:{member,kind:'agent',role:'read'}}])
+  assert.deepEqual(writes,[{path:root+'/'+group.space+'/members',data:{member,kind:'agent',role:'read',expected_role:null}}])
   await page.goto(invite.replace(workspace,member))
   await show('This link belongs to another workspace')
   await page.goto(invite.replace('kind=agent','kind=app_agent'))

@@ -100,9 +100,21 @@ async function run(width) {
       return [privateList.status,write.status]
     },{api,group,personal})
     assert.deepEqual(denied,[404,404])
+    // A second owner window reviewed a revoke before the first changed the role.
+    const other = await browser.newPage({locale:'en-US',viewport:{width,height:900}})
+    other.setDefaultTimeout(8000)
+    await other.goto(a.url())
+    await button(row(other,'guest'),'Revoke').click()
     await button(row(a,'guest'),'Make editor').click()
     await confirm(a)
     await button(row(a,'guest'),'Make reader').waitFor()
+    const conflict = other.waitForResponse(r=>r.url().endsWith('/members') && r.request().method()==='POST')
+    await confirm(other)
+    assert.equal((await conflict).status(),409)
+    await visible(other,'Request or access changed. Review again.')
+    await button(row(other,'guest'),'Make reader').waitFor()
+    await shot(other,width,'conflict')
+    await other.close()
     await button(row(a,'guest'),'Make reader').click()
     await confirm(a)
     await button(row(a,'guest'),'Make editor').waitFor()
@@ -178,7 +190,7 @@ async function run(width) {
     assert.deepEqual(errors,[])
     await a.close()
     await b.close()
-    console.log(width,'two profiles, create, review, edit, independent grants, publication, device, revoke and regrant passed')
+    console.log(width,'two profiles, create, review, edit, stale revoke 409, independent grants, publication, device, revoke and regrant passed')
   } finally {server.stdin.end();lines.close()}
 }
 try {

@@ -244,18 +244,31 @@ class BrowserSpaces:
             return {"request": request, "action": data["action"]}
 
     def grant(self, space, data):
-        if not isinstance(data, dict) or set(data) not in ({"member", "role"}, {"member", "role", "kind"}):
+        if (not isinstance(data, dict) or not {"member", "role"} <= data.keys()
+                or data.keys() - {"member", "role", "kind", "expected_role"}):
             raise ValueError("Expected a CoForge user ID and role")
         member = string(data["member"], "user ID", 200, True)
         role = data["role"]
         kind = data.get("kind", "user")
+        expected = data.get("expected_role")
         if (kind not in ("user", "agent", "app_agent") or (kind == "user" and member == self.owner[2])
-                or (kind == "app_agent" and role == "write")
+                or (kind == "app_agent" and "write" in (role, expected))
+                or expected not in ("read", "write", None)
                 or role not in ("read", "write", None)):
             raise ValueError("Invalid member or role")
         with closing(self.catalog.connect()) as db, db:
             db.execute("BEGIN IMMEDIATE")
             self.require_shared_owner(db, space)
+            # Omitted by legacy clients. Explicit null means the owner saw no grant.
+            if "expected_role" in data:
+                lookup = {
+                    "user": "SELECT role FROM browser_space_members WHERE space=? AND member=?",
+                    "agent": "SELECT role FROM browser_space_agents WHERE space=? AND member=?",
+                    "app_agent": "SELECT 'read' FROM browser_app_readers WHERE space=? AND member=?",
+                }
+                current = db.execute(lookup[kind], (space, member)).fetchone()
+                if (current[0] if current else None) != expected:
+                    raise ApplicationChanged("Membership changed")
             # Existing task grants must never become direct App access on upgrade.
             if kind == "app_agent":
                 if role:

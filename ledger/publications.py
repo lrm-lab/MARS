@@ -48,16 +48,14 @@ def publish(viewer, source, entry, data):
     # Keep the roster fixed through the target commit. The private record stays
     # in its original DB. Neither its ID nor its text appears in the group view.
     with closing(catalog.connect()) as acl, acl:
-        acl.execute("BEGIN IMMEDIATE")
+        catalog.begin_write(acl, target)
         private = viewer.require_space(acl, source)
         group = viewer.require_space(acl, target)
         if (private["kind"] != "user" or not private["owns"]
                 or group["kind"] != "shared" or group["role"] != "write"):
             raise KeyError(target)
         audience = recipients(acl, target)
-        original, shared = catalog.store(source), catalog.store(target)
-        with original.connect(write=True) as src, shared.connect(write=True) as db:
-            record = original.need_entry(src, entry)
+        with catalog.publication_records(acl, source, target, entry) as (record, shared, db):
             if record["collection"] != "memories":
                 raise KeyError(entry)
             binding = sha256(canonical([*viewer.owner, source, entry, target])).hexdigest()

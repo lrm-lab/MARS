@@ -59,7 +59,12 @@ def team_request(catalog, login, human, query, body):
     binding = issuer, workspace, key
     after = uuid_argument(params["after"][0], "after") if "after" in params else None
     with closing(catalog.connect()) as db, db:
-        db.execute("BEGIN IMMEDIATE" if body is not None else "BEGIN")
+        if body is None:
+            db.execute("BEGIN")
+        else:
+            # Keep the proposed group's grants stable through confirmation.
+            proposed = body.get("space") if isinstance(body, dict) else None
+            catalog.begin_write(db, binding, *([proposed] if isinstance(proposed, str) else []))
         row = db.execute("""SELECT owner, revision, space FROM browser_team_sources
             WHERE issuer=? AND workspace=? AND agent=?""", binding).fetchone()
         revision = row["revision"] if row else 0

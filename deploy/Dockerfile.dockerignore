@@ -1,4 +1,5 @@
 **
+!requirements-postgres.txt
 !requirements-coforge.txt
 !requirements-deep6.txt
 !ledger/

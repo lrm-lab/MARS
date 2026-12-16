@@ -1,6 +1,6 @@
 """Opt-in, space-scoped memory API and local credential administration."""
 import argparse
-from contextlib import closing
+from contextlib import closing, contextmanager
 from functools import lru_cache
 from hashlib import sha256
 from http.server import ThreadingHTTPServer
@@ -127,6 +127,16 @@ class SpaceCatalog:
         db.execute("PRAGMA foreign_keys=ON")
         return db
 
+    @staticmethod
+    def begin_write(db, scope, *related):
+        db.execute("BEGIN IMMEDIATE")
+
+    @contextmanager
+    def publication_records(self, acl, source, target, entry):
+        original, shared = self.store(source), self.store(target)
+        with original.connect(write=True) as src, shared.connect(write=True) as db:
+            yield original.need_entry(src, entry), shared, db
+
     def agent_binding(self, space):
         with closing(self.connect()) as db:
             row = db.execute("""SELECT s.workspace, s.owner AS agent, c.issuer FROM spaces s
@@ -162,10 +172,13 @@ class SpaceCatalog:
         db.execute("INSERT INTO spaces VALUES (?, ?, ?, ?)", (space, workspace, kind, owner))
         if issuer:
             db.execute("INSERT INTO coforge_spaces VALUES (?, ?)", (space, issuer))
+        self.initialize_space(db, space)
+        return space
+
+    def initialize_space(self, db, space):
         store = Store(self.memory_path(space))
         with store.connect(write=True) as records:
             records.execute(REQUEST_SCHEMA)
-        return space
 
     def issue(self, space, subject, role):
         space = uuid_argument(space, "space")
@@ -236,7 +249,7 @@ class SpaceCatalog:
             raise RequestError(403, "Published client access denied")
         with closing(self.connect()) as db, db:
             if event:
-                db.execute("BEGIN IMMEDIATE")
+                self.begin_write(db, space)
             row = db.execute("""SELECT c.id, p.issuer FROM credentials c
                 JOIN browser_personal_clients b ON b.credential=c.id
                 JOIN browser_personal_spaces p ON p.space=c.space
@@ -433,6 +446,7 @@ class ScopedHandler(JsonHandler):
             store = catalog.store(space)
             if entry:
                 result = self.read_snapshot(store, space, "publication", entry, url.query)
+                self.attach_evidence(store, space, "publication", result)
             else:
                 result = self.search_publications(store, space, url.query, reader=("client", client))
             # Recheck membership and the specific device after any slow model call.
@@ -641,10 +655,6 @@ class ScopedHandler(JsonHandler):
                 if item["collection"] != "memories":
                     raise KeyError(entry)
                 view = self.entry_view(db, item, space, kind, now, leased)
-                # Published-device reads and App reads share the reference.
-                # The link itself always requires an independent App grant.
-                if kind == "publication":
-                    self.attach_evidence(store, space, kind, view)
                 return view
             query = parse_qs(raw_query, max_num_fields=3)
             if query.keys() - {"q", "limit", "offset"} or any(len(values) != 1 for values in query.values()):

@@ -110,7 +110,7 @@ class BrowserSpaces:
         if kind not in ("user", "shared"):
             raise ValueError("Expected a personal or shared Space")
         with closing(self.catalog.connect()) as db, db:
-            db.execute("BEGIN IMMEDIATE")
+            self.catalog.begin_write(db, self.owner)
             profiles = db.execute("""SELECT p.space, p.name, s.kind FROM browser_personal_spaces p
                 JOIN spaces s ON s.id=p.space WHERE p.issuer=? AND p.workspace=? AND p.member=?""",
                                   self.owner).fetchall()
@@ -148,7 +148,7 @@ class BrowserSpaces:
             raise ValueError("Expected a client name and role")
         name = string(data["name"], "name", 80, True)
         with closing(self.catalog.connect()) as db, db:
-            db.execute("BEGIN IMMEDIATE")
+            self.catalog.begin_write(db, space)
             access = self.require_space(db, space)
             if data["role"] == "published" and (access["kind"] != "shared"
                     or not self.catalog.published_clients):
@@ -170,6 +170,7 @@ class BrowserSpaces:
 
     def revoke(self, space, credential):
         with closing(self.catalog.connect()) as db, db:
+            self.catalog.begin_write(db, space)
             subject = self.subject(self.require_space(db, space))
             changed = db.execute("""DELETE FROM credentials WHERE id=? AND space=? AND subject=?
                 AND EXISTS (SELECT 1 FROM browser_personal_clients WHERE credential=?)""",
@@ -198,7 +199,7 @@ class BrowserSpaces:
             raise ValueError("Expected a requested role")
         issuer, workspace, member = self.owner
         with closing(self.catalog.connect()) as db, db:
-            db.execute("BEGIN IMMEDIATE")
+            self.catalog.begin_write(db, space)
             target = db.execute("""SELECT 1 FROM browser_personal_spaces p JOIN spaces s ON s.id=p.space
                 WHERE p.space=? AND p.issuer=? AND p.workspace=? AND s.kind='shared' AND p.member<>?""",
                                 (space, issuer, workspace, member)).fetchone()
@@ -229,7 +230,7 @@ class BrowserSpaces:
                 or data["action"] not in ("approve", "reject")):
             raise ValueError("Expected a decision, member and role")
         with closing(self.catalog.connect()) as db, db:
-            db.execute("BEGIN IMMEDIATE")
+            self.catalog.begin_write(db, space)
             self.require_shared_owner(db, space)
             row = db.execute("""SELECT member, role FROM browser_join_requests
                 WHERE space=? AND request=? AND expires>unixepoch()""", (space, request)).fetchone()
@@ -257,7 +258,7 @@ class BrowserSpaces:
                 or role not in ("read", "write", None)):
             raise ValueError("Invalid member or role")
         with closing(self.catalog.connect()) as db, db:
-            db.execute("BEGIN IMMEDIATE")
+            self.catalog.begin_write(db, space)
             self.require_shared_owner(db, space)
             # Omitted by legacy clients. Explicit null means the owner saw no grant.
             if "expected_role" in data:

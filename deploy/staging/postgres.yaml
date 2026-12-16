@@ -1,0 +1,9 @@
+services:
+  mars:
+    environment:
+      MARS_STORAGE: postgres
+    secrets:
+      - mars_postgres
+secrets:
+  mars_postgres:
+    file: ./secrets/mars_postgres

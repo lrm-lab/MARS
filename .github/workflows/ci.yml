@@ -85,3 +85,7 @@ jobs:
         run: |
           docker build -f deploy/Dockerfile -t mars-hosted:ci .
           LEDGER_PLAYWRIGHT="$RUNNER_TEMP/web/node_modules/playwright" bash deploy/check.sh mars-hosted:ci
+      - name: Check isolated PostgreSQL 18, migration, rollback and hosted image
+        run: |
+          python3 -m pip install -r requirements-postgres.txt
+          bash deploy/check-postgres.sh mars-hosted:ci

@@ -119,6 +119,11 @@ try {
   await page.getByRole("heading", { name: "存储决策", exact: true }).waitFor();
   if (nativeGraph) await page.getByRole("button",{name:"关闭详情"}).click();
   await page.getByRole("link", { name: "连接与备份" }).click();
+  if (installed) {
+    await page.getByText("~/.local/bin/mars pi", { exact: true }).waitFor();
+    await page.getByText("~/.local/bin/mars codex", { exact: true }).waitFor();
+    assert.doesNotMatch(await page.locator("#content").innerText(), /python3 -m ledger|\.\/connectors/);
+  }
   const [download] = await Promise.all([page.waitForEvent("download"), page.getByRole("button", { name: "导出备份" }).click()]);
   assert.equal(download.suggestedFilename(), "memory-ledger-backup.json");
   const backup = await api("export");

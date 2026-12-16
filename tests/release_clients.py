@@ -14,10 +14,12 @@ from connectors_smoke import InferenceFixture, cli, endpoint, find_hits
 
 @contextmanager
 def serve(mars, env, home):
-    app = subprocess.Popen([mars, "serve", "--port", "0"], env=env, cwd=home, stdout=subprocess.PIPE, text=True)
+    app = subprocess.Popen([mars, "serve", "--port", "0"], env=env, cwd=home, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     try:
         url = app.stdout.readline().strip().split()[-1]
         assert url.startswith("http://127.0.0.1:")
+        hint = app.stderr.readline()
+        assert "Keyword search is available" in hint and "python3 -m ledger" not in hint, hint
         data = Path(env.get("LEDGER_DATA", home / ".local/share/memory-ledger"))
         token = (data / "access-token").read_text().strip()
         yield lambda route: endpoint(url, token, route)

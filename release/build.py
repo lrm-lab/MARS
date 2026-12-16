@@ -35,7 +35,10 @@ def build(output, version):
     with ZipFile(target, "w") as bundle:
         bundle.writestr(ZipInfo("VERSION"), version + "\n")
         for name, path in sorted(files.items()):
-            bundle.writestr(ZipInfo(name), path.read_bytes(), compress_type=ZIP_DEFLATED)
+            content = path.read_bytes()
+            if name in ("web/index.html", "portal/dist-local/local.html"):
+                content = content.replace(b"<head>", b'<head><meta name="mars-install" content="linux">', 1)
+            bundle.writestr(ZipInfo(name), content, compress_type=ZIP_DEFLATED)
     checksum = hashlib.sha256(target.read_bytes()).hexdigest()
     line = f"{checksum}  {target.name}\n"
     target.with_suffix(".pyz.sha256").write_text(line)

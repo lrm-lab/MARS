@@ -22,7 +22,8 @@ def main():
     elif cmd == "serve":
         from ledger.server import main as serve
         sys.argv = ["mars serve", *args]
-        serve()
+        serve(model_help="Keyword search is available. For optional model setup see "
+                         "https://github.com/lrm-lab/MARS#readme")
     elif cmd == "pi":
         os.environ.setdefault("LEDGER_CAPTURE", "0")
         os.execvp("pi", ["pi", "--extension", str(ROOT / "connectors/pi.ts"), *args])

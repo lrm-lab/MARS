@@ -647,6 +647,26 @@ function transcriptEditor() {
   });
 }
 
+function connectionSteps() {
+  if (document.querySelector('meta[name="mars-install"][content="linux"]')) {
+    return [
+      h("p", "prose", t("保持本机服务运行。在另一个终端选择一条命令，本次启动会加载 Pi 扩展或 Codex MCP。",
+        "Keep this server running. In another terminal, choose one command to load the Pi extension or Codex MCP for this session.")),
+      h("pre", "command", "~/.local/bin/mars pi"),
+      h("pre", "command", "~/.local/bin/mars codex"),
+      h("p", "prose", t("要导入已有的 Pi 或 Codex JSONL 会话，请在下方选择「导入对话」并预览。",
+        "To preview an existing Pi or Codex JSONL session, select Import conversation below.")),
+    ];
+  }
+  return [
+    h("p", "prose", t("在项目目录用独立扩展启动 Pi：", "Start Pi with the extension in your project directory.")), h("pre", "command", "pi -e ./connectors/pi.ts"),
+    h("p", "prose", t("生成 Codex hooks，并按输出添加 MCP。运行后在 Codex 的 /hooks 里审核这些 hook。", "Generate Codex hooks and follow the output to add MCP. Then review the hooks in Codex with /hooks.")),
+    h("pre", "command", "python3 -m ledger codex-hooks"),
+    h("p", "prose", t("已有的 Pi 和 Codex JSONL 会话可以先预览，再用 --apply 导入。", "Preview existing Pi and Codex JSONL conversations, then use --apply to import.")),
+    h("pre", "command", "python3 -m ledger import-history pi --limit 20\npython3 -m ledger import-history codex --limit 20")
+  ];
+}
+
 async function settings() {
   const stats = await request("stats");
   const file = h("input", "");
@@ -674,11 +694,7 @@ async function settings() {
   return h("div", "", heading(t("连接与备份", "Connections & backup"), t("管理本机连接、空间和数据迁移。", "Manage local connections, spaces and data transfers.")),
     h("div", "stack",
       h("section", "card", h("div", "panel-head", h("h2", "", t("Agent 接入", "Connect agents"))), sourceRows(stats),
-        h("p", "prose", t("在项目目录用独立扩展启动 Pi：", "Start Pi with the extension in your project directory.")), h("pre", "command", "pi -e ./connectors/pi.ts"),
-        h("p", "prose", t("生成 Codex hooks，并按输出添加 MCP。运行后在 Codex 的 /hooks 里审核这些 hook。", "Generate Codex hooks and follow the output to add MCP. Then review the hooks in Codex with /hooks.")),
-        h("pre", "command", "python3 -m ledger codex-hooks"),
-        h("p", "prose", t("已有的 Pi 和 Codex JSONL 会话可以先预览，再用 --apply 导入。", "Preview existing Pi and Codex JSONL conversations, then use --apply to import.")),
-        h("pre", "command", "python3 -m ledger import-history pi --limit 20\npython3 -m ledger import-history codex --limit 20")),
+        ...connectionSteps()),
       h("section", "card", h("div", "panel-head", h("h2", "", t("工作空间", "Workspace")), button(t("＋ 新空间", "＋ New space"), () => spaceEditor())),
         ...spaces.map(item => h("div", "source-row", h("span", "", item.name + " · " + item.id),
           button(t("编辑", "Edit"), () => spaceEditor(item), "ghost")))),

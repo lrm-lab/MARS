@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
-# Resolve the three configurations without creating any volumes, networks or services.
+# Resolve the supported configurations without creating any volumes, networks or services.
 set -euo pipefail
 cd "$(dirname "$0")"
 export MARS_IMAGE=${MARS_IMAGE:-mars-staging:fixture}
-files=(-f compose.yaml)
-for mode in registration hosted search; do
-  if [[ "$mode" != registration ]]; then files+=(-f "$mode.yaml"); fi
+for mode in registration hosted search clients search-clients; do
+  files=(-f compose.yaml)
+  if [[ "$mode" != registration ]]; then files+=(-f hosted.yaml); fi
+  if [[ "$mode" == search* ]]; then files+=(-f search.yaml); fi
+  if [[ "$mode" == *clients ]]; then files+=(-f clients.yaml); fi
   docker compose "${files[@]}" config --format json | python3 -c '
 import json,sys
 config=json.load(sys.stdin)
@@ -26,9 +28,10 @@ assert env["COFORGE_ISSUER"]=="https://staging.coforge.cn/oidc"
 assert env["APP_ORIGIN"]=="https://mars-staging.coforge.cn"
 assert env["COFORGE_CLIENT_ID"]=="mars-staging"
 assert env["MARS_MODE"]==("registration" if mode=="registration" else "hosted")
-assert env["MARS_SEARCH"]==("enabled" if mode=="search" else "disabled")
+assert env["MARS_SEARCH"]==("enabled" if mode.startswith("search") else "disabled")
+assert env.get("MARS_PUBLISHED_CLIENTS") == ("enabled" if mode.endswith("clients") else None)
 required=[] if mode=="registration" else ["mars_client_secret"]
-if mode=="search": required.append("mars_search")
+if mode.startswith("search"): required.append("mars_search")
 assert sorted(s["source"] for s in app.get("secrets",[]))==required
 for key in required:
     assert config["secrets"][key]["file"].endswith("/secrets/"+key)

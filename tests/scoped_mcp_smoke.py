@@ -21,6 +21,8 @@ def profile(directory, endpoint, label, bindings):
         token_file.touch(mode=0o600)
         token_file.write_text(grant["token"])
         spaces[alias] = {"id": grant["space"], "token_file": token_file.name, "write": writable}
+        if grant["role"] == "published":
+            spaces[alias]["view"] = "published"
     target.write_text(json.dumps({"endpoint": endpoint, "spaces": spaces}))
     return target
 

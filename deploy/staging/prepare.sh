@@ -12,10 +12,11 @@ work=$(mktemp -d)
 trap 'test -n "$work" && rm -r -- "$work"' EXIT
 # The temporary root stays private. Copied application code must be readable by UID 10001.
 umask 022
-git archive "$rev" -- deploy ledger web/hosted.css web/hosted.html web/hosted.js web/hosted.welcome.html \
+git archive "$rev" -- deploy ledger portal web tests/hosted_mount.mjs \
   requirements-coforge.txt requirements-deep6.txt | tar -xf - -C "$work"
-umask 077
 cd "$work"
+bash deploy/build-web.sh
+umask 077
 export MARS_IMAGE="mars-staging:git-$rev"
 docker build --file deploy/Dockerfile --tag "$MARS_IMAGE" --label "org.opencontainers.image.revision=$rev" .
 bash deploy/check.sh "$MARS_IMAGE"

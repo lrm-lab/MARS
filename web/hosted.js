@@ -456,7 +456,7 @@ async function showClients(space, version) {
           revoke.disabled = false;
         }
       });
-      item.append(element("span", `${name} · ${roleLabels[role]}`), revoke);
+      item.append(element("span", `${name} · ${role === "published" ? "仅已发布结论" : roleLabels[role]}`), revoke);
       return item;
     }));
   } catch {

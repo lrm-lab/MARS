@@ -6,6 +6,8 @@ RUN python -m pip install --no-cache-dir --disable-pip-version-check --only-bina
     && install -d -o 10001 -g 10001 -m 0700 /data
 COPY ledger/ ./ledger/
 COPY web/hosted.* ./web/
+COPY portal/dist/index.html ./portal/dist/
+COPY portal/dist/assets/*.js portal/dist/assets/*.css ./portal/dist/assets/
 COPY deploy/hosted.py ./
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 USER 10001:10001

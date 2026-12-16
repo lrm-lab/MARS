@@ -8,3 +8,6 @@
 !deploy/hosted.py
 **/__pycache__
 **/*.pyc
+!portal/dist/index.html
+!portal/dist/assets/*.css
+!portal/dist/assets/*.js

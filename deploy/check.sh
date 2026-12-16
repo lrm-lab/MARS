@@ -26,7 +26,7 @@ for mode in registration hosted; do
  python3 - "$mode" "$port" <<'PY'
 from http.client import HTTPConnection
 from urllib.parse import urlsplit,parse_qs
-import sys,json
+import sys,json,re
 mode,port=sys.argv[1:]
 def call(path,status):
  c=HTTPConnection('127.0.0.1',int(port),timeout=3)
@@ -44,10 +44,21 @@ if mode=='registration':
  _,welcome=call('/',[200])
  assert '正在等待工作区注册' in welcome.decode()
  call('/coforge/portal.css',[200])
- for p in ['/coforge/session','/coforge/login','/v1/agent-shared-spaces','/coforge/actions/spaces']:
+ for p in ['/app/','/coforge/session','/coforge/login','/v1/agent-shared-spaces','/coforge/actions/spaces']:
   call(p,[503])
 else:
  for p in ['/','/coforge/portal.css','/coforge/portal.js']:call(p,[200])
+ redirect,_=call('/app',[308])
+ assert redirect.getheader("Location")=="/app/"
+ _,page=call('/app/',[200])
+ assets=re.findall(r'(?:href|src)="(/app/assets/[^"]+)"',page.decode())
+ assert any(s.endswith(".js") for s in assets) and any(s.endswith(".css") for s in assets)
+ for asset in assets:
+  result,body=call(asset,[200])
+  assert body and result.getheader("Content-Type")==("text/css" if asset.endswith(".css") else "text/javascript")
+ for path in ["/app/local.html","/app/assets/unknown.js","/app/assets/other.map","/api/export","/app/unknown"]:
+  call(path,[404])
+ call('/coforge/session',[401])
  r,_=call('/coforge/login',[302])
  u=urlsplit(r.getheader('location'))
  q=parse_qs(u.query)
@@ -59,5 +70,8 @@ else:
  call('/v1/agent-private-space',[404])
 print(mode, 'passed')
 PY
+ if [[ "$mode" == hosted && -n "${LEDGER_PLAYWRIGHT:-}" ]]; then
+   node "$(dirname "$0")/../tests/hosted_mount.mjs" "$port"
+ fi
  stop_service
 done

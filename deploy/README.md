@@ -8,7 +8,10 @@ For the existing staging gateway and volume, use the [independent staging proced
 
 ## Prepare the application
 
-Build from the repository root with `docker build -f deploy/Dockerfile -t mars-hosted:local .`.
+From a clean checkout on Linux amd64 with Node 24 and npm, run
+`bash deploy/build-web.sh` first. The script uses Bun 1.4.5 and the frozen lockfile,
+installing the build tool temporarily if needed. The runtime image receives only
+the hosted HTML, CSS and JS from the build. Then build from the repository root with `docker build -f deploy/Dockerfile -t mars-hosted:local .`.
 Run `bash deploy/check.sh mars-hosted:local` for a local smoke test. The check uses a
 temporary volume, a synthetic login secret and a random loopback port. It inspects
 the authorization redirect without sending a user to an identity provider.
@@ -170,3 +173,46 @@ the app is stopped before an upgrade. To roll back, return selected Agents to na
 team recall, restore the previous image digest and Compose configuration, and verify
 the manifest and login. Preserve the data volume. On initial deployment, revert the
 approved gateway and DNS changes if the service must be withdrawn.
+
+## Optional published-only client access
+
+This service can offer a separate **read-only** projection for external Pi and
+Codex clients. It is off by default. No raw Space, MCP server, private data,
+write or automatic recall endpoints are added. Use only on an approved hosted
+installation behind HTTPS. Existing read or write grants cannot be reused.
+
+1. The deployment owner opts in with `MARS_PUBLISHED_CLIENTS=enabled` in hosted
+   mode. Registration alone does not enable it. Never log request headers or
+   queries. The shipped staging configuration leaves the option off.
+2. A signed-in member explicitly authorizes each device separately via the
+   browser API. POST to `/coforge/personal-spaces/{group}/clients` with the
+   current workspace and member preconditions and JSON
+   `{"name":"Pi on laptop","role":"published"}`. Only shared groups are
+   eligible. Store the one-time result in the local connector's protected file.
+   The existing connections list can revoke it. The Clients page under `/app/` issues only published
+   read access for a shared group and lets the user revoke one device at a time.
+3. Use the existing Pi extension or the Codex stdio bridge. Give each device
+   a distinct profile, for example:
+
+```json
+{"endpoint":"https://mars.example.org","spaces":{"decisions":{
+  "id":"00000000-0000-4000-8000-000000000001",
+  "view":"published","token_file":"decisions.token","write":false
+}}}
+```
+
+The bridge reads only `/v1/published/{group}/entries` and its single-entry
+counterpart. It returns the same group, entry and revision as the App. Search
+uses the same configured model policy as other published searches. The service
+checks the specific device and membership before and after reading. The catalog
+records issuance, successful search/read decisions and revocation in
+`published_client_events` by time, group and credential ID. No credentials,
+queries, results or private source identifiers are written to that audit table.
+Removing membership revokes the member's devices. Turning off the feature
+suspends access, so revoke individual devices before re-enabling if needed.
+
+Run `python3 tests/published_clients_smoke.py` and the native client smoke test.
+Before rollout, repeat with two machines and separate grants, compare a revised
+publication across both devices and the App, then revoke each independently.
+External writes remain unavailable. Publication requires a separate signed-in
+writer's preview and explicit audience confirmation.

@@ -491,6 +491,70 @@ class BrowserLoginSmoke(unittest.TestCase):
         guest(route, commit, expected=404)
         self.assertEqual(owner(f"/{target}/entries")["items"], [])
 
+    def test_group_application_uses_login_and_requires_explicit_current_owner_review(self):
+        owner, first, second = (self.browser(s) for s in ("human-a", "human-b", "human-c"))
+        group = owner("", {"name": "Group", "kind": "shared"})["space"]
+        base = f"/{group}/applications"
+        first(base, {"role": "read", "member": "human-c"}, expected=400)
+        first(base, {"role": "read", "kind": "agent"}, expected=400)
+        first(base, {"role": "read"}, member="human-c", expected=412)
+        first(base, {"role": "read"}, member=None, expected=412)
+        owner(base, {"role": "read"}, expected=404)
+        original = first(base, {"role": "read"})["request"]
+        other = second(base, {"role": "read"})["request"]
+        self.assertEqual(first()["items"], [])
+        self.assertEqual(owner(f"/{group}/members")["items"], [])
+        first(base, expected=404)
+        rows = owner(base)["items"]
+        self.assertEqual([(r["name"], r["member"], r["kind"], r["workspace"]) for r in rows],
+                         [("Example", s, "user", "workspace-a") for s in ("human-b", "human-c")])
+        decision = {"member": "human-b", "role": "read", "action": "approve"}
+        second(base + "/" + original, decision, expected=404)
+        owner(base + "/" + other, decision, expected=409)
+        latest = first(base, {"role": "write"})["request"]
+        owner(base + "/" + original, decision, expected=409)
+        owner(base + "/" + latest, decision, expected=409)
+        self.assertEqual(first()["items"], [])
+        decision["role"] = "write"
+        owner(base + "/" + latest, decision)
+        owner(base + "/" + latest, decision, expected=409)
+        first(base, {"role": "read"}, expected=409)
+        self.assertEqual(first()["items"][0]["role"], "write")
+        owner(base + "/" + other, {"member": "human-c", "role": "read", "action": "reject"})
+        self.assertEqual(second()["items"], [])
+        self.assertEqual(owner(base)["items"], [])
+        self.assertEqual(owner(f"/{group}/members")["items"], [{"member": "human-b", "role": "write"}])
+
+    def test_group_application_cannot_survive_scope_change_expiry_or_removal(self):
+        from contextlib import closing
+        owner, guest = self.browser("human-a"), self.browser("human-b")
+        group = owner("", {"name": "Group", "kind": "shared"})["space"]
+        private = owner("", {"name": "Private"})["space"]
+        other = owner("", {"name": "Other", "kind": "shared"})["space"]
+        guest(f"/{private}/applications", {"role": "read"}, expected=404)
+        base = f"/{group}/applications"
+        request = guest(base, {"role": "read"})["request"]
+        decision = {"member": "human-b", "role": "read", "action": "approve"}
+        owner(f"/{other}/applications/{request}", decision, expected=409)
+        with closing(self.catalog.connect()) as db, db:
+            db.execute("UPDATE browser_join_requests SET expires=0 WHERE request=?", (request,))
+        self.assertEqual(owner(base)["items"], [])
+        owner(base + "/" + request, decision, expected=409)
+        request = guest(base, {"role": "read"})["request"]
+        owner(f"/{group}/members", {"member": "human-b", "role": "read"})
+        owner(f"/{group}/members", {"member": "human-b", "role": None})
+        owner(base + "/" + request, decision, expected=409)
+        self.assertEqual(guest()["items"], [])
+        self.provider.override_claims = {"sub": "human-b"}
+        self.provider.override_profile = {"sub": "human-b", "workspace_id": "workspace-b"}
+        flow, callback = self.begin()
+        _, headers, _ = self.fetch(callback, cookie=flow)
+        session = headers["Set-Cookie"].split(";", 1)[0]
+        self.assertEqual(self.fetch("/coforge/personal-spaces" + base, method="POST", origin=ORIGIN,
+                                    cookie=session, data={"role": "read"},
+                                    workspace="workspace-b", member="human-b")[0], 404)
+        self.assertEqual(owner(base)["items"], [])
+
     def test_shared_workspace_grants_revoke_only_one_collaborators_connectors(self):
         listing = "/coforge/personal-spaces"
 

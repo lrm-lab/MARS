@@ -22,8 +22,8 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 @contextmanager
-def scoped_server(catalog, app_manifest=None, browser_login=None):
-    with ThreadingHTTPServer(("127.0.0.1", 0), ScopedHandler) as server:
+def scoped_server(catalog, app_manifest=None, browser_login=None, *, handler=ScopedHandler):
+    with ThreadingHTTPServer(("127.0.0.1", 0), handler) as server:
         server.catalog = catalog
         server.app_manifest = app_manifest
         server.browser_login = browser_login

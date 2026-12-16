@@ -1,0 +1,172 @@
+import assert from 'node:assert/strict'
+import {createRequire} from 'node:module'
+import {readdir} from 'node:fs/promises'
+import {resolve} from 'node:path'
+
+const {chromium} = createRequire(import.meta.url)(process.env.LEDGER_PLAYWRIGHT || 'playwright')
+const browser = await chromium.launch()
+const assets = new Map([['/app/', 'dist/index.html'], ['/', '../web/hosted.html'],
+  ['/coforge/portal.js', '../web/hosted.js'], ['/coforge/portal.css', '../web/hosted.css']])
+for (const f of await readdir('dist/assets')) assets.set('/app/assets/'+f, 'dist/assets/'+f)
+const site = 'https://mars.test'
+const root = '/coforge/personal-spaces'
+const workspace = '40000000-0000-4000-8000-000000000001'
+const member = '30000000-0000-4000-8000-000000000001'
+const group = {space:'10000000-0000-4000-8000-000000000001', name:'Engineering',
+  kind:'shared', owner:true, role:'write'}
+const other = {...group, space:'10000000-0000-4000-8000-000000000002', name:'Product', owner:false, role:'read'}
+const app = site+'/app/'
+const deep = app+'#/w/'+workspace+'/'+group.space+'/memory'
+
+async function check(width, colorScheme) {
+  const mobile = width < 500
+  const page = await browser.newPage({viewport:{width,height:900}, locale:'en-US', colorScheme,
+    hasTouch:mobile, isMobile:mobile})
+  page.setDefaultTimeout(6000)
+  const errors = [], writes = [], reads = []
+  let status = 401, user = 'Morgan', items = [group, other], entryStatus = 200
+  let delay
+  page.on('pageerror', e => errors.push(e.message))
+  await page.route('**/*', async route => {
+    const req = route.request()
+    const {origin, pathname:path} = new URL(req.url())
+    if (origin !== site) { errors.push('external request'); return route.abort() }
+    if (assets.has(path)) return route.fulfill({path:resolve(assets.get(path))})
+    if (path === '/coforge/session') return route.fulfill({status, json:status === 200 ?
+      {user:{workspace_id:workspace, sub:user}} : {}})
+    if (path === '/coforge/logout' && req.method() === 'POST') {
+      status = 401
+      return route.fulfill({json:{ok:true}})
+    }
+    if (path.startsWith(root)) {
+      if (req.headers()['x-mars-member'] !== user || req.headers()['x-mars-workspace'] !== workspace)
+        errors.push('missing identity precondition')
+      if (req.method() !== 'GET') {
+        writes.push({path, data:req.postDataJSON()})
+        return route.fulfill({json:writes.at(-1).data})
+      }
+      if (path === root) return route.fulfill({json:{items}})
+      if (path.endsWith('/entries')) {
+        const selected = items.find(s => path === root+'/'+s.space+'/entries')
+        if (!selected) throw Error('Unexpected scope')
+        const title = selected.name+' · '+user
+        reads.push(title)
+        const pending = delay
+        delay = undefined
+        if (pending) await pending
+        return route.fulfill({status:entryStatus, json:{items:[{id:'sample',title,space:selected.space,provenance:{space:selected.space,entry:'sample',revision:1}}],next_offset:null}})
+      }
+      if (/\/(clients|members|applications)$/.test(path)) return route.fulfill({json:{items:[]}})
+    }
+    errors.push(path)
+    return route.fulfill({status:404,json:{}})
+  })
+  const show = text => page.getByText(text,{exact:true}).first().waitFor()
+  const noLeak = async text => assert.ok(!(await page.locator('body').innerText()).includes(text))
+  const fits = async () => assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth <= innerWidth))
+  const checkTargets = async () => {
+    if (!mobile) return
+    const sizes = await page.locator('button:visible, a:visible, select:visible').evaluateAll(els =>
+      els.map(el => {
+        const {width,height} = el.getBoundingClientRect()
+        return [el.getAttribute('aria-label') || el.id || el.textContent, width, height]
+      }))
+    assert.ok(sizes.length > 0)
+    assert.deepEqual(sizes.filter(([,w,h])=>w<44 || h<44),[])
+    console.log('Touch targets', sizes.length, 'minimum width and height',
+      Math.min(...sizes.map(row=>row[1])),Math.min(...sizes.map(row=>row[2])))
+  }
+  await page.goto(deep)
+  await show('Sign in to view your spaces')
+  assert.equal(await page.locator('main a').getAttribute('href'),'/coforge/login')
+  assert.equal(await page.locator('main a').getAttribute('target'),'_blank')
+  await checkTargets()
+  for (const [code,label] of [[403,'Access denied'],[412,'Account or workspace changed'],[503,'App unavailable']]) {
+    status = code
+    await page.reload()
+    await show(label)
+  }
+  status = 200
+  items = []
+  await page.getByRole('button',{name:'Reload'}).click()
+  await show('No spaces yet')
+  items = [group,other]
+  await page.goto(deep.replace(workspace,'other'))
+  await page.reload()
+  await show('This link belongs to another workspace')
+  await page.goto(deep.replace(group.space,'missing'))
+  await show('Page missing or access denied')
+  assert.equal(reads.length,0)
+  await page.goto(deep)
+  await show('Engineering · Morgan')
+  await page.reload()
+  await show('Engineering · Morgan')
+  assert.equal(page.url(),deep)
+  assert.equal(await page.locator('html').getAttribute('data-theme'),colorScheme)
+  await fits()
+  await checkTargets()
+  if (process.env.MARS_SHOTS) await page.screenshot({path:resolve(process.env.MARS_SHOTS,width+'-'+colorScheme+'.png')})
+  const members = page.getByRole('link',{name:'Members'})
+  if (mobile) await members.tap()
+  else { await members.focus(); await page.keyboard.press('Enter') }
+  await page.locator('h1').getByText('Members').waitFor()
+  await noLeak('Engineering · Morgan')
+  await page.getByRole('link',{name:'Clients'}).click()
+  await page.locator('h1').getByText('Clients').waitFor()
+  await page.getByRole('button',{name:'Switch to Chinese'}).click()
+  await page.locator('h1').getByText('客户端').waitFor()
+  await fits()
+  await checkTargets()
+  await page.getByRole('button',{name:'切换为英文'}).click()
+  await page.getByRole('button',{name:colorScheme === 'light'?'Dark':'Light'}).click()
+  await page.locator('html[data-theme="'+(colorScheme==='light'?'dark':'light')+'"]').waitFor()
+  // A response belonging to the old panel must never replace the new space.
+  const late = Promise.withResolvers()
+  delay = late.promise
+  const started = page.waitForRequest(r=>r.url().includes(group.space+'/entries'))
+  await page.getByRole('link',{name:'Memory'}).click()
+  await started
+  await page.selectOption('#space',other.space)
+  await show('Product · Morgan')
+  late.resolve()
+  await page.waitForLoadState('networkidle')
+  await noLeak('Engineering · Morgan')
+  user = 'Taylor'
+  await page.evaluate(()=>document.dispatchEvent(new Event('visibilitychange')))
+  await show('Product · Taylor')
+  await noLeak('Morgan')
+  entryStatus = 403
+  await page.selectOption('#space',group.space)
+  await show('Access denied')
+  await noLeak('Product · Taylor')
+  entryStatus = 200
+  await page.getByRole('button',{name:'Reload'}).click()
+  await show('Engineering · Taylor')
+  await page.getByRole('button',{name:'Sign out'}).click()
+  await show('Sign in to view your spaces')
+  await noLeak('Taylor')
+
+  // The old hash is an invitation hint, consumed by hosted.js only after sign-in.
+  await page.goto(site+'/#workspace='+workspace+'&member='+member+'&kind=agent&role=read')
+  await page.locator('#sign-in').waitFor()
+  await page.waitForFunction(()=>!location.hash)
+  assert.equal(await page.locator('#invitation').isVisible(),false)
+  status = 200
+  await page.reload()
+  await page.locator('#invitation').waitFor()
+  assert.ok((await page.locator('#invite-identity').textContent()).includes(member))
+  assert.ok(await page.locator('#invite-grant').isDisabled())
+  await page.selectOption('#invite-group',group.space)
+  await page.locator('#invite-grant:enabled').waitFor()
+  assert.deepEqual(writes,[])
+  await page.click('#invite-grant')
+  await page.locator('#invitation').waitFor({state:'hidden'})
+  assert.deepEqual(writes,[{path:root+'/'+group.space+'/members',data:{member,kind:'agent',role:'read'}}])
+  assert.deepEqual(errors,[])
+  await page.close()
+  console.log(width,colorScheme,'navigation, identity reset, legacy invitation passed')
+}
+
+try {
+  for (const width of [390,1440]) for (const theme of ['light','dark']) await check(width,theme)
+} finally { await browser.close() }

@@ -15,6 +15,7 @@ from urllib.parse import urlsplit
 from . import six
 from .intelligence import Intelligence, ModelClient
 from .store import Store
+from .knowledge import Knowledge
 
 # Bound expensive graph construction across groups on the pilot service.
 ranking = threading.BoundedSemaphore(2)
@@ -45,6 +46,7 @@ class GroupSearch:
         self.engine = Intelligence(self.index, model, auto_distill=False, start_workers=False)
         self.lock = threading.Lock()
         self.pages = {}
+        self.conflicts = {}
         self.page_lock = threading.Lock()
 
     def sync(self):
@@ -79,6 +81,21 @@ class GroupSearch:
             self.engine.knowledge_pending()
             self.engine.background.schedule()
             self.engine.background.run_pending()
+            # Build references once per background pass, only on the publication projection.
+            knowledge = Knowledge(self.index)
+            with self.index.connect() as db:
+                db.execute("BEGIN")
+                items, *_, claims = knowledge.read("default", active_only=True, connection=db)
+                pairs = knowledge.conflicts("default", items, claims, connection=db)
+                references = {}
+                for pair in pairs:
+                    if pair["resolution"] != "open":
+                        continue
+                    a, b = [(key, items[key]["revision"]) for key in
+                            (pair["older"]["id"], pair["newer"]["id"])]
+                    references.setdefault(a, set()).add(b)
+                    references.setdefault(b, set()).add(a)
+            self.conflicts = references
 
     def progress(self):
         with self.index.connect() as db:

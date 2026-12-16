@@ -14,7 +14,7 @@ from time import monotonic, time
 from urllib.parse import parse_qs, urlsplit
 import uuid
 
-from . import hosted_search
+from . import app_evidence, hosted_search
 from .browser_spaces import ApplicationChanged, BrowserSpaces, PERSONAL_SPACES, SCHEMA as BROWSER_SPACE_SCHEMA
 from .coforge_app import APP_PREFIX, MANIFEST_PATH, manifest
 from .coforge_identity import (
@@ -552,6 +552,12 @@ class ScopedHandler(JsonHandler):
             self.result(200, reply)
 
     def read_entries(self, store, space, kind, entry, raw_query, *, app_only=False):
+        version = None
+        if app_only and entry and raw_query:
+            matched = re.fullmatch(r"revision=([1-9][0-9]{0,18})", raw_query)
+            if not matched:
+                raise ValueError("Unexpected reference query")
+            version, raw_query = int(matched[1]), ""
         if app_only and kind == "shared":
             # Only published conclusions, never the private record or its identifiers.
             kind = "publication"
@@ -569,7 +575,22 @@ class ScopedHandler(JsonHandler):
             # roster. Never release a stale body, source, hit count or excerpt.
             if result != self.read_snapshot(store, space, kind, entry, raw_query):
                 raise RequestError(409, "Team memory changed during read")
+        if app_only:
+            self.attach_evidence(store, space, kind, result)
+            if version is not None and result["citation"]["revision"] != version:
+                raise RequestError(409, "Evidence revision changed. Search again.")
         return result
+
+    def attach_evidence(self, store, space, kind, result):
+        app = getattr(self.server, "app_manifest", None)
+        if not app:
+            return
+        catalog = self.server.catalog
+        group = catalog.group_search.get(space) if kind == "publication" else None
+        if not app_evidence.annotate(store, space, kind, result, app["app_origin"],
+                                    leased=kind == "team" and catalog.bound_team(space),
+                                    conflicts=getattr(group, "conflicts", None)):
+            raise RequestError(409, "Evidence changed. Search again.")
 
     def search_publications(self, store, space, raw_query, *, reader=None):
         query = parse_qs(raw_query, max_num_fields=3)
@@ -617,7 +638,12 @@ class ScopedHandler(JsonHandler):
                 item = store.get(entry, connection=db)
                 if item["collection"] != "memories":
                     raise KeyError(entry)
-                return self.entry_view(db, item, space, kind, now, leased)
+                view = self.entry_view(db, item, space, kind, now, leased)
+                # Published-device reads and App reads share the reference.
+                # The link itself always requires an independent App grant.
+                if kind == "publication":
+                    self.attach_evidence(store, space, kind, view)
+                return view
             query = parse_qs(raw_query, max_num_fields=3)
             if query.keys() - {"q", "limit", "offset"} or any(len(values) != 1 for values in query.values()):
                 raise ValueError("Unknown or repeated search parameter")
@@ -692,6 +718,7 @@ class ScopedHandler(JsonHandler):
                                                 reader=("user", *viewer.owner))
                 with closing(catalog.connect()) as db:
                     viewer.require_space(db, space)
+                self.attach_evidence(catalog.store(space), space, "publication", data)
             else:
                 data = self.read_entries(catalog.store(space), space, kind, child, raw_query)
         elif raw_query:

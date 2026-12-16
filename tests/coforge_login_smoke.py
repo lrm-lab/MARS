@@ -320,6 +320,63 @@ class BrowserLoginSmoke(unittest.TestCase):
             for action in (search, read):
                 self.assertEqual(exchange(self.endpoint, action, other)[0], 403)
 
+    def test_app_references_recheck_version_and_grant_without_leaking_missing_evidence(self):
+        from unittest.mock import patch
+        owner = self.browser("human-a")
+        source, note = self.private_note(owner)
+        group = owner("", {"name": "Release", "kind": "shared"})["space"]
+        agent = str(uuid4())
+        token = self.app_token(agent)
+        grant = {"kind": "app_agent", "member": agent, "role": "read"}
+        members = f"/{group}/members"
+        owner(members, grant)
+
+        def publish(key, text):
+            path = f"/{source}/publications/{key}"
+            data = {"target": group, "title": "Launch", "body": text}
+            preview = owner(path, data)
+            return owner(path, {**data, "confirmation": preview["confirmation"]})["entry"]
+
+        first = publish(note, "Monday")
+        other = self.catalog.store(source).save({"title": "Other", "body": "Private"})["id"]
+        second = publish(other, "Tuesday")
+        db = self.catalog.store(group)
+        secret = db.save({"title": "Unpublished", "body": "Private"})["id"]
+        for peer in (second, secret):
+            db.link({"a": first, "b": peer, "relation": "conflict"})
+        path = f"{APP_PREFIX}/spaces/{group}/entries/{first}"
+        code, data = exchange(self.endpoint, path, token)
+        self.assertEqual(code, 200)
+        link = path + "?revision=1"
+        self.assertEqual(data["citation"]["url"], ORIGIN + link)
+        self.assertEqual([r["id"] for r in data["conflictsWith"]], [second])
+        self.assertIn("missing", data["conflictWarning"])
+        self.assertNotIn(secret, json.dumps(data))
+        self.assertNotIn("Tuesday", json.dumps(data))
+        self.assertEqual(exchange(self.endpoint, link, token), (200, data))
+        self.assertEqual(exchange(self.endpoint, link, self.app_token(str(uuid4())))[0], 403)
+        self.assertEqual(exchange(self.endpoint, link + "&revision=2", token)[0], 400)
+        original = self.catalog.authorize
+        calls = 0
+
+        def edit_on_recheck(*args, **kwargs):
+            nonlocal calls
+            calls += 1
+            if calls == 2:
+                publish(note, "Wednesday")
+            return original(*args, **kwargs)
+
+        with patch.object(self.catalog, "authorize", side_effect=edit_on_recheck):
+            code, stale = exchange(self.endpoint, link, token)
+        self.assertEqual(code, 409)
+        self.assertNotIn("Monday", str(stale))
+        code, stale = exchange(self.endpoint, link, token)
+        self.assertEqual(code, 409)
+        self.assertNotIn("Wednesday", str(stale))
+        self.assertEqual(exchange(self.endpoint, path, token)[1]["citation"]["revision"], 2)
+        owner(members, {**grant, "role": None})
+        self.assertEqual(exchange(self.endpoint, path + "?revision=2", token)[0], 403)
+
     def test_app_grants_are_independent_read_only_and_revocable_during_search(self):
         from unittest.mock import patch
         owner = self.browser("human-a")

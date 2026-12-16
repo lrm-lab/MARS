@@ -56,12 +56,15 @@ class HostedHandler(ScopedHandler):
                 return
             self.result(200, filename.read_bytes(), mime)
             return
+        # Standard App identities cannot attest the complete task audience.
+        if TASK_RECALL_ROUTE.fullmatch(path):
+            self.result(404, {"error": "Automatic task recall unavailable"})
+            return
         if (path in HOSTED_STATIC or path in (LOGIN, LOGOUT, SESSION, CALLBACK)
                 or BROWSER_SPACES_ROUTE.fullmatch(path)
                 or (self.command == "GET" and PUBLISHED_ROUTE.fullmatch(path))
                 or path.startswith(APP_PREFIX + "/")
-                or path == "/v1/agent-shared-spaces"
-                or TASK_RECALL_ROUTE.fullmatch(path)):
+                or path == "/v1/agent-shared-spaces"):
             return super().respond()
         self.result(404, {"error": "Endpoint not found"})
 

@@ -19,7 +19,7 @@ const mock = createServer(async (req, res) => {
   if (request.rows) rankings++;
   res.setHeader("Content-Type", "application/json");
   res.end(JSON.stringify({ choices: [{ message: { content: request.rows ?
-    JSON.stringify(Array.from({length: 10}, (_, i) => 10-i)) : "测试回答 [1]" } }] }));
+    JSON.stringify(Array.from({length: 10}, (_, i) => 10-i)) : `测试回答 [${request.evidence.at(-1).id}][99]` } }] }));
 });
 mock.listen(0, "127.0.0.1");
 await once(mock, "listening");
@@ -41,6 +41,18 @@ try {
       body:JSON.stringify({title:"文档 "+n,body:"周会安排 "+n})});
     assert.equal(res.ok,true);
   }
+  const post = async (route, data) => {
+    const response = await fetch(url + "/api/" + route, {
+      method: "POST",
+      headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" },
+      body: JSON.stringify(data),
+    });
+    assert.equal(response.status, 200, route);
+    return response.json();
+  };
+  const thread = await post("capture", {source:"pi", native_id:"citation", revision:1,
+    messages:[{id:"intro",role:"user",text:"项目会议"},
+              {id:"decision",role:"assistant",text:"北辰复核定在周四。"}]});
   browser = await chromium.launch({ executablePath:process.env.LEDGER_CHROMIUM });
   for (const width of [390,1280]) {
     const page = await browser.newPage({locale:"zh-CN",viewport:{width,height:850}});
@@ -82,23 +94,32 @@ try {
       const reply = await (await answer).json();
       assert.equal(reply.sources.length,n);
       if (key === "ces") assert.equal(reply.mode,six.mode);
-      await page.getByText("测试回答 [1]",{exact:true}).waitFor();
+      assert.equal(reply.answer, `测试回答 [${n}][?]`);
+      const inline = page.locator("form .prose a");
+      await page.getByRole("link", {name:`[${n}]`, exact:true}).waitFor();
+      assert.equal(await inline.count(), 1);
+      const target = "#memories/" + reply.sources.at(-1).id;
+      assert.equal(await inline.getAttribute("href"), target);
+      assert.equal(await page.locator("form .source-row a").last().getAttribute("href"), target);
+      await page.getByText(/引用或记录编号无法核实/).waitFor();
       assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    }
+    // Exercise both links, including the precise message in the cited thread.
+    for (const selector of ["form .prose a", "form .source-row a"]) {
+      await page.goto(home+"#ask");
+      await mode.selectOption("basic");
+      await page.locator("textarea[name=question]").fill("北辰复核");
+      await page.getByRole("button",{name:"提问",exact:true}).click();
+      const link = page.locator(selector);
+      assert.equal(await link.getAttribute("href"), "#threads/"+thread.id+"/decision");
+      await link.click();
+      await page.locator(".message.cited").getByText("北辰复核定在周四。").waitFor();
     }
     await page.close();
   }
   assert.equal(rankings,8);
 
   // Only one title matches. The answer must still cite both sides of the conflict.
-  const post = async (route, data) => {
-    const response = await fetch(url + "/api/" + route, {
-      method: "POST",
-      headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" },
-      body: JSON.stringify(data),
-    });
-    assert.equal(response.status, 200, route);
-    return response.json();
-  };
   await post("entries", {title: "AlphaRetention", body: "Redis | TTL = 10 min"});
   await post("entries", {title: "BetaRetention", body: "Redis 的 TTL 改为 20 分钟。"});
   for (const mode of [undefined, "basic", "deep", "deep6", "ces"]) {

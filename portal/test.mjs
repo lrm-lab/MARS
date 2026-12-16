@@ -1,14 +1,23 @@
 import assert from 'node:assert/strict'
 import {createRequire} from 'node:module'
-import {readdir} from 'node:fs/promises'
+import {readFile,readdir} from 'node:fs/promises'
+import {createServer} from 'node:http'
+import {once} from 'node:events'
 import {resolve} from 'node:path'
 
 const {chromium} = createRequire(import.meta.url)(process.env.LEDGER_PLAYWRIGHT || 'playwright')
 const browser = await chromium.launch()
-const assets = new Map([['/app/', 'dist/index.html'], ['/', '../web/hosted.html'],
-  ['/coforge/portal.js', '../web/hosted.js'], ['/coforge/portal.css', '../web/hosted.css']])
+const assets = new Map([['/app/', 'dist/index.html']])
 for (const f of await readdir('dist/assets')) assets.set('/app/assets/'+f, 'dist/assets/'+f)
-const site = 'https://mars.test'
+// Playwright routes intercept only the first request in a redirect chain.
+const index = await readFile('dist/index.html')
+const server = createServer((req,res)=>{
+  if (req.url==='/app/') res.writeHead(200,{'Content-Type':'text/html'}).end(index)
+  else res.writeHead(404).end()
+})
+server.listen(0,'127.0.0.1')
+await once(server,'listening')
+const site = 'http://127.0.0.1:'+server.address().port
 const root = '/coforge/personal-spaces'
 const workspace = '40000000-0000-4000-8000-000000000001'
 const member = '30000000-0000-4000-8000-000000000001'
@@ -31,6 +40,11 @@ async function check(width, colorScheme) {
     const req = route.request()
     const {origin, pathname:path} = new URL(req.url())
     if (origin !== site) { errors.push('external request'); return route.abort() }
+    if (path === '/') return route.fulfill({status:302,headers:{location:'/app/'}})
+    if (path === '/coforge/login') {
+      status = 200
+      return route.fulfill({status:303,headers:{location:'/app/'}})
+    }
     if (assets.has(path)) return route.fulfill({path:resolve(assets.get(path))})
     if (path === '/coforge/session') return route.fulfill({status, json:status === 200 ?
       {user:{workspace_id:workspace, sub:user}} : {}})
@@ -79,7 +93,7 @@ async function check(width, colorScheme) {
   await page.goto(deep)
   await show('Sign in to view your spaces')
   assert.equal(await page.locator('main a').getAttribute('href'),'/coforge/login')
-  assert.equal(await page.locator('main a').getAttribute('target'),'_blank')
+  assert.equal(await page.locator('main a').getAttribute('target'),null)
   await checkTargets()
   for (const [code,label] of [[403,'Access denied'],[412,'Account or workspace changed'],[503,'App unavailable']]) {
     status = code
@@ -169,22 +183,40 @@ async function check(width, colorScheme) {
   await show('Sign in to view your spaces')
   await noLeak('Taylor')
 
-  // The old hash is an invitation hint, consumed by hosted.js only after sign-in.
-  await page.goto(site+'/#workspace='+workspace+'&member='+member+'&kind=agent&role=read')
-  await page.locator('#sign-in').waitFor()
-  await page.waitForFunction(()=>!location.hash)
-  assert.equal(await page.locator('#invitation').isVisible(),false)
-  status = 200
+  // A root redirect must preserve the old hash, including across sign-in.
+  const invite = site+'/#workspace='+workspace+'&member='+member+'&kind=agent&role=read'
+  await page.goto(invite+'&space='+group.space+'&name=Unverified')
+  await show('Sign in to view your spaces')
+  await noLeak(member)
+  await page.getByRole('link',{name:'Sign in with CoForge'}).click()
+  await show('Review invitation')
+  await noLeak('Unverified')
   await page.reload()
-  await page.locator('#invitation').waitFor()
-  assert.ok((await page.locator('#invite-identity').textContent()).includes(member))
-  assert.ok(await page.locator('#invite-grant').isDisabled())
-  await page.selectOption('#invite-group',group.space)
-  await page.locator('#invite-grant:enabled').waitFor()
+  const picker = page.getByLabel('Your groups')
+  assert.equal(await picker.inputValue(),'')
+  assert.equal(await picker.locator('option').count(),2)
+  assert.equal(await page.getByText('Review grant').count(),0)
+  await picker.selectOption(group.space)
+  await page.getByRole('button',{name:'Review grant'}).click()
+  await page.locator('dialog').getByText(new RegExp(member)).waitFor()
   assert.deepEqual(writes,[])
-  await page.click('#invite-grant')
-  await page.locator('#invitation').waitFor({state:'hidden'})
+  await page.getByRole('button',{name:'Confirm'}).click()
+  await show('Access saved.')
   assert.deepEqual(writes,[{path:root+'/'+group.space+'/members',data:{member,kind:'agent',role:'read'}}])
+  await page.goto(invite.replace(workspace,member))
+  await show('This link belongs to another workspace')
+  await page.goto(invite.replace('kind=agent','kind=app_agent'))
+  await show('Invalid link')
+  // The new self-service join route also survives a same-tab sign-in.
+  status = 401
+  await page.goto(app+'#/join/'+workspace+'/'+member)
+  await page.reload()
+  await page.getByRole('link',{name:'Sign in with CoForge'}).click()
+  await show('Request group access')
+  assert.equal(await page.getByLabel('Requested access').inputValue(),'read')
+  assert.equal(await page.evaluate(()=>sessionStorage.getItem('mars-portal-return')),null)
+  assert.equal(writes.length,1)
+  await fits()
   assert.deepEqual(errors,[])
   await page.close()
   console.log(width,colorScheme,'navigation, identity reset, legacy invitation passed')
@@ -192,4 +224,4 @@ async function check(width, colorScheme) {
 
 try {
   for (const width of [390,1440]) for (const theme of ['light','dark']) await check(width,theme)
-} finally { await browser.close() }
+} finally { server.close(); await browser.close() }

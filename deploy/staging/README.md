@@ -116,13 +116,16 @@ the candidate SHA and image ID. For an approved main release use the pinned main
 workflow above and the resulting registry digest. Its revision pin is independent
 of this candidate. No running service is updated by a candidate build.
 
-Keep the old homepage and public manifest at their current locations. In registration
-mode only the welcome page and manifest are public entry points. In hosted mode
-verify /app/ and its JS and CSS return 200, unknown assets return 404, and the new
-page asks for sign-in. The CoForge callback remains /coforge/login/callback and
-redirects to /. Switch back to the original tab, refresh the deep link, and verify
-the expected j123 identity. Recheck the classic invitation and confirm a grant
-only after explicitly choosing a group. Use synthetic groups and separate devices.
+Keep the public origin, gateway and manifest unchanged. Registration mode
+serves the welcome page at `/` and its stylesheet. In hosted mode expect
+`GET /` to return 302 with Location `/app/`. Verify that page and its assets
+return 200, and the previous portal script and unknown assets return 404.
+The callback at `/coforge/login/callback` returns 303 to `/app/` after successful
+sign-in. Refresh a deep link and verify the expected workspace and user.
+Check an old `/#workspace=…&member=…&kind=agent&role=read` invitation in a
+signed-out tab. Verify no grant occurs until an owner explicitly selects a group
+and confirms. Also test a new join request with a second synthetic identity.
+Roll back with the previous pinned image and the same volume if necessary.
 
 Approved device trials append `-f clients.yaml` after `-f hosted.yaml` and any
 search override. It only enables the published-client feature. The operator

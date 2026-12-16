@@ -5,7 +5,7 @@ RUN python -m pip install --no-cache-dir --disable-pip-version-check --only-bina
     && python -c "import jieba.posseg, igraph" \
     && install -d -o 10001 -g 10001 -m 0700 /data
 COPY ledger/ ./ledger/
-COPY web/hosted.* ./web/
+COPY web/hosted.welcome.html web/hosted.css ./web/
 COPY portal/dist/index.html ./portal/dist/
 COPY portal/dist/assets/*.js portal/dist/assets/*.css ./portal/dist/assets/
 COPY deploy/hosted.py ./

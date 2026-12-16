@@ -25,6 +25,8 @@ SECRET = Path("/run/secrets/mars_client_secret")
 
 class HostedHandler(ScopedHandler):
     """Registration exposes only public information and the application manifest."""
+    login_destination = "/app/"
+
     def respond(self):
         path = urlsplit(self.path).path
         if path == MANIFEST_PATH:
@@ -37,6 +39,11 @@ class HostedHandler(ScopedHandler):
                 self.result(200, (ROOT / "web" / filename).read_bytes(), mime)
                 return
             self.result(503, {"error": "Awaiting CoForge application registration"})
+            return
+        if self.command == "GET" and path == "/":
+            # A temporary redirect permits image rollback. No fragment in
+            # Location, so browsers retain legacy #workspace=... invitations.
+            self.result(302, {}, headers={"Location": "/app/"})
             return
         if self.command == "GET" and path == "/app":
             self.result(308, {}, headers={"Location": "/app/"})
@@ -60,7 +67,7 @@ class HostedHandler(ScopedHandler):
         if TASK_RECALL_ROUTE.fullmatch(path):
             self.result(404, {"error": "Automatic task recall unavailable"})
             return
-        if (path in HOSTED_STATIC or path in (LOGIN, LOGOUT, SESSION, CALLBACK)
+        if (path in (LOGIN, LOGOUT, SESSION, CALLBACK)
                 or BROWSER_SPACES_ROUTE.fullmatch(path)
                 or (self.command == "GET" and PUBLISHED_ROUTE.fullmatch(path))
                 or path.startswith(APP_PREFIX + "/")
@@ -79,11 +86,15 @@ def main():
             if response.status != 200 or json.load(response) != app:
                 raise SystemExit("Unexpected MARS application manifest")
             if os.environ.get("MARS_MODE") == "hosted":
-                for path in ("/", "/app/"):
-                    connection.request("GET", path)
-                    page = connection.getresponse()
-                    if page.status != 200 or not page.read():
-                        raise SystemExit("MARS portal is unavailable")
+                connection.request("GET", "/")
+                redirect = connection.getresponse()
+                redirect.read()
+                if redirect.status != 302 or redirect.getheader("Location") != "/app/":
+                    raise SystemExit("Unexpected portal redirect")
+                connection.request("GET", "/app/")
+                page = connection.getresponse()
+                if page.status != 200 or not page.read():
+                    raise SystemExit("MARS portal is unavailable")
         finally:
             connection.close()
         return

@@ -1,0 +1,38 @@
+// Only the current tab's internal route crosses the sign-in round trip.
+// A launch link may suggest a recipient, never a group or a grant.
+const key = 'mars-portal-return'
+export const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i
+export type Invitation = {member:string; kind:'user'|'agent'; role:'read'|'write'}
+
+export function rememberRoute() {
+  try {
+    sessionStorage.setItem(key, JSON.stringify({hash:location.hash, at:Date.now()}))
+  } catch { /* Storage is optional. The user can reopen the original link. */ }
+}
+
+export function prepareLaunch() {
+  let hash = location.hash
+  try {
+    const saved = sessionStorage.getItem(key)
+    sessionStorage.removeItem(key)
+    if (!hash && saved) {
+      const {hash:hint,at} = JSON.parse(saved)
+      if (typeof hint==='string' && /^#\/(w|join|private|invite|workspace)\//.test(hint) &&
+          Date.now()-at >= 0 && Date.now()-at < 300000) hash = hint
+    }
+  } catch { /* Continue at the ordinary portal entry. */ }
+  if (hash && !hash.startsWith('#/')) {
+    const query = new URLSearchParams(hash.slice(1))
+    const workspace = query.get('workspace')?.toLowerCase()
+    const member = query.get('member')?.toLowerCase()
+    const kind = query.get('kind')
+    const role = query.get('role')
+    hash = '#/invalid'
+    if (workspace && uuid.test(workspace)) {
+      if (!query.has('member')) hash = '#/workspace/'+workspace
+      else if (member && uuid.test(member) && (kind==='agent'||kind==='user') && (role==='read'||role==='write'))
+        hash = '#/invite/'+[workspace,kind,member,role].join('/')
+    }
+  }
+  if (hash !== location.hash) history.replaceState(null,'','/app/'+hash)
+}

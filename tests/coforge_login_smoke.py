@@ -74,6 +74,7 @@ class BrowserLoginSmoke(unittest.TestCase):
         self.provider = ProviderFixture(signing)
         verifier = CoForgeVerifier(ISSUER, APP, keys=FixtureKeys(signing.public_key()))
         login = BrowserLogin(ORIGIN, verifier, "fixture-app-secret", opener=self.provider)
+        self.login = login
         self.catalog = SpaceCatalog(root, coforge=verifier)
         self.endpoint = resources.enter_context(scoped_server(self.catalog, manifest(ORIGIN), browser_login=login))
         self.opener = build_opener(NoRedirect())
@@ -173,6 +174,19 @@ class BrowserLoginSmoke(unittest.TestCase):
         self.assertEqual(data, {"ok": True})
         self.assertIn("Max-Age=0", headers["Set-Cookie"])
         self.assertEqual(self.fetch(SESSION, cookie=session)[0], 401)
+
+    def test_hosted_container_returns_to_portal_after_sign_in(self):
+        from deploy.hosted import HostedHandler
+        with scoped_server(self.catalog, manifest(ORIGIN), browser_login=self.login, handler=HostedHandler) as endpoint:
+            self.endpoint = endpoint
+            status, headers, _ = self.fetch("/")
+            self.assertEqual((status, headers["Location"]), (302, "/app/"))
+            flow, callback = self.begin()
+            status, headers, _ = self.fetch(callback, cookie=flow)
+            self.assertEqual((status, headers["Location"]), (303, "/app/"))
+            cookie = headers["Set-Cookie"].split(";", 1)[0]
+            self.assertEqual(self.fetch(SESSION, cookie=cookie)[2]["user"]["sub"], "human-a")
+            self.assertEqual(self.fetch("/coforge/portal.js")[0], 404)
 
     def test_hosted_portal_serves_its_own_login_entrypoint(self):
         with self.opener.open(self.endpoint + "/", timeout=5) as response:

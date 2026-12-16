@@ -91,6 +91,20 @@ async function check(width, colorScheme) {
   await confirm()
   await seen('Review completed.')
   await seen('guest-a')
+  // A direct grant must not silently change an existing role.
+  const form = page.locator('.grant-form')
+  await form.locator('input').fill('owner')
+  assert.ok(await button('Review grant').isDisabled())
+  await form.getByLabel('Recipient type').selectOption('agent')
+  await form.locator('input').fill('robot')
+  assert.ok(await button('Review grant').isDisabled())
+  const priorWrites = writes.length
+  await row('Agent · Read and write').getByRole('button',{name:'Make reader'}).click()
+  grants[1].role = 'read'
+  await confirm()
+  await seen('Request changed. Review again.')
+  assert.equal(writes.length,priorWrites)
+  grants[1].role = 'write'
   await row('App reader').getByRole('button').click()
   await confirm()
   await seen('Grant revoked.')

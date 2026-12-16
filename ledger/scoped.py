@@ -350,6 +350,8 @@ def save_memory(store, data):
 
 
 class ScopedHandler(JsonHandler):
+    login_destination = "/"
+
     def read_memory(self):
         size = int(self.headers.get("Content-Length", "0"))
         if size > MAX_BODY:
@@ -683,7 +685,7 @@ class ScopedHandler(JsonHandler):
             if any(len(values) != 1 for values in params.values()):
                 raise LoginDenied("Invalid CoForge callback")
             session = login.finish(cookie, params.get("state", [None])[0], params.get("code", [None])[0])
-            self.result(303, {}, headers={"Location": "/", "Set-Cookie": session})
+            self.result(303, {}, headers={"Location": self.login_destination, "Set-Cookie": session})
         elif self.command == "GET" and path == LOGIN and not raw_query:
             location, state_cookie = login.begin()
             self.result(302, {}, headers={"Location": location, "Set-Cookie": state_cookie})

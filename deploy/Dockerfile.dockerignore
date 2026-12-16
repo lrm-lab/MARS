@@ -4,7 +4,8 @@
 !ledger/
 !ledger/**/*.py
 !web/
-!web/hosted.*
+!web/hosted.welcome.html
+!web/hosted.css
 !deploy/hosted.py
 **/__pycache__
 **/*.pyc

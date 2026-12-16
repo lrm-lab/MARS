@@ -21,3 +21,13 @@
   .management .grant {flex-wrap:wrap}
   .management .grant>div {flex-basis:80%}
 }
+
+.management select {appearance:auto}
+.management form.grant-form {display:grid;grid-template-columns:1fr 2fr 1fr auto;gap:12px}
+.management .grant-form label {min-width:0}
+.management .grant-form button {white-space:nowrap}
+@media(max-width:1000px){
+  .management form.grant-form {grid-template-columns:1fr 1fr}
+  .grant-form label:nth-child(2) {grid-column:1/-1;grid-row:2}
+  .grant-form button {grid-column:1/-1}
+}

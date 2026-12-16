@@ -11,7 +11,9 @@ npm run build
 npm test
 ```
 
-Chromium tests serve the built assets, the existing hosted page and simulated API responses on a single intercepted origin. They cover 390 and 1440 px, keyboard and touch, both themes, old invitations, account changes, late replies and deep links. Set MARS_SHOTS to an existing directory to save screenshots.
+The hosted image redirects the root to `/app/`. Sign-in returns to that path in the same tab. The tab can restore a recent invitation or deep link, always subject to the current identity. A legacy `#workspace=…&member=…&kind=…&role=…` link suggests a user or ordinary Agent only. The owner must choose a group and confirm. App read grants remain separate. New `#/join/…` links let a person ask for owner approval.
+
+Chromium tests exercise the built assets with simulated API responses. A second test runs Python 3 and the hosted handler on loopback with two synthetic identities and a temporary SQLite catalog. It enables published-only device grants in that fixture. They cover 390 and 1440 px, keyboard and touch, both themes, old invitations, account changes, late replies and deep links. Set MARS_SHOTS to an existing directory to save screenshots.
 
 ## Personal Web entry
 

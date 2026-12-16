@@ -49,7 +49,7 @@ file is readable by container UID 10001 under the host's user namespace mapping.
 
 Add `-f deploy/hosted.compose.yaml` after the base file. Validate both files together
 before switching modes. The service refuses to start in hosted mode without the file.
-Verify the manifest, portal, login redirect and a real login in the intended Workspace.
+Verify the manifest, the temporary redirect from `/` to `/app/`, and a real login in the intended Workspace. The successful callback returns to `/app/` in the same tab.
 The standard App needs no MARS-specific settings in CoForge Web or Daemon.
 Installation leaves native memory unchanged. The Agent must choose one permitted Space for each read.
 
@@ -73,7 +73,7 @@ to chat or build logs. After sign-in is enabled, use only synthetic test notes.
 1. Sign in to MARS. Create a personal Space and two collaboration groups A and B.
    Create two personal notes on the same topic. Leave one unpublished. From the other,
    preview and explicitly publish different conclusions to A and B. Verify the recipients.
-2. As the group owner, grant the same Agent **Agent · App 只读** in each group.
+2. As the group owner, grant the same Agent **App 读者** under **成员与权限 → 直接授权** in each group.
    A prior task-recall grant does not enable the App. A separate control Agent has no grant.
 3. Check the following calls in the pilot Workspace. Use the IDs returned by the previous
    calls and repeat for B. A conclusion refers to its group, published entry and revision.

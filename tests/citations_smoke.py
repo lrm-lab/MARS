@@ -41,6 +41,21 @@ class Citations(unittest.TestCase):
         self.model.answer = "证据不足"
         self.assertEqual(self.engine.ask("default", "会议安排")["answer"], self.model.answer)
 
+    def test_literal_brackets_are_preserved(self):
+        self.save("部署说明保留选项 [read-only]。")
+        self.model.answer = "部署时使用 [read-only] 选项。[1] [deadbeef] [x, 1] [2026-01-01]"
+        self.assertEqual(self.engine.ask("default", "部署说明")["answer"], self.model.answer)
+
+    def test_each_clause_uses_its_own_citations(self):
+        ids = [self.save("编号 9，周四复核"), self.save("编号 8，周五复核")]
+        hits = [{**self.store.get(key), "excerpt": self.store.get(key)["body"]} for key in ids]
+        self.model.answer = "编号 8 在周四 [1]，编号 9 在周五 [2]。"
+        result = self.engine.answer_from("周几复核？", hits)
+        self.assertEqual(result["answer"], "编号[?] 在周四 [1]，编号[?] 在周五 [2]。")
+        for text in ("编号 9 在周四 [1]，编号 8 在周五 [2]。", "编号 9、8 [1][2]", "编号 9，8 [1,2]"):
+            self.model.answer = text
+            self.assertEqual(self.engine.answer_from("周几复核？", hits)["answer"], text.replace("[1,2]", "[1][2]"))
+
     def test_two_passages_cannot_share_an_id_citation(self):
         thread = self.store.capture({"source": "pi", "native_id": "discussion", "messages": [
             {"id": "a", "role": "user", "text": "周几？"}, {"id": "b", "role": "assistant", "text": "周四"}]})

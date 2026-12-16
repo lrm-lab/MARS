@@ -11,7 +11,7 @@ def unique_numbers(evidence):
 
 
 BRACKETS = re.compile(r"\[([^\[\]\n]*)\]|【([^【】\n]*)】|［([^［］\n]*)］")
-CITATION_TOKEN = re.compile(r"[-+]?\d+|[0-9a-fA-F]{8,}|[a-zA-Z0-9_]+(?:-[a-zA-Z0-9_]+)+")
+CITATION_TOKEN = re.compile(r"[-+]?\d+|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", re.I)
 SEPARATOR = re.compile(r"[,，、;；]")
 LABELS = re.compile(r"编号\s*([0-9]+(?:\s*[,，、]\s*[0-9]+)*)(?![0-9a-zA-Z_.-])")
 REFERENCE = re.compile(r"\[([0-9]+)\]")
@@ -28,7 +28,7 @@ def normalize_answer(answer, evidence, numbers):
         tokens = [part.strip() for part in SEPARATOR.split(body)]
         # Leave ordinary bracketed prose alone. Never parse a suffix, prefix
         # or substring of a missing ID as a valid evidence number.
-        if not any(token in ids or CITATION_TOKEN.fullmatch(token) for token in tokens):
+        if not all(token in ids or CITATION_TOKEN.fullmatch(token) for token in tokens):
             return match[0]
         result = []
         for token in tokens:
@@ -39,16 +39,15 @@ def normalize_answer(answer, evidence, numbers):
             result.append(f"[{number}]")
         return "".join(result)
 
-    def check_labels(match):
+    def check_labels(clause):
         # An explicit record label in prose is not a citation position.
-        # Check only sentences with labelled excerpts. Do not try to infer
+        # Check only clauses with labelled excerpts. Do not try to infer
         # labels from titles, source order or unrelated numbers in the text.
-        sentence = match[0]
-        if "编号" not in sentence:
-            return sentence
-        cited = [labels[n] for n in REFERENCE.findall(sentence) if n in labels]
+        if "编号" not in clause:
+            return clause
+        cited = [labels[n] for n in REFERENCE.findall(clause) if n in labels]
         if not cited or not all(cited):
-            return sentence
+            return clause
         supported = set().union(*cited)
 
         def verify(claim):
@@ -58,7 +57,10 @@ def normalize_answer(answer, evidence, numbers):
             # still links to the original passage, never to a guessed label.
             return "编号[?]"
 
-        return LABELS.sub(verify, sentence)
+        return LABELS.sub(verify, clause)
 
     normalized = BRACKETS.sub(reference, answer)
-    return re.sub(r"[^。！？\n]+", check_labels, normalized)
+    # A citation followed by a comma ends a claim. Keep commas in label
+    # lists and adjacent citations together, e.g. 编号 9，8 [1][2].
+    clauses = re.split(r"(?<=[。！？；;\n])|(?<=\])(?=\s*[,，])", normalized)
+    return "".join(check_labels(clause) for clause in clauses)

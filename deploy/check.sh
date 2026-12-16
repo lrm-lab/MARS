@@ -47,7 +47,9 @@ if mode=='registration':
  for p in ['/app/','/coforge/session','/coforge/login','/v1/agent-shared-spaces','/coforge/actions/spaces']:
   call(p,[503])
 else:
- for p in ['/','/coforge/portal.css','/coforge/portal.js']:call(p,[200])
+ redirect,_=call('/',[302])
+ assert redirect.getheader("Location")=="/app/"
+ for p in ['/coforge/portal.css','/coforge/portal.js']:call(p,[404])
  redirect,_=call('/app',[308])
  assert redirect.getheader("Location")=="/app/"
  _,page=call('/app/',[200])

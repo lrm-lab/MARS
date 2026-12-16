@@ -1,14 +1,16 @@
 import { useCallback, useEffect, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { HashRouter, Link, NavLink, Navigate, Route, Routes, useNavigate, useParams } from 'react-router'
-import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query'
+import { QueryClient, QueryClientProvider, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Button } from 'react-aria-components'
-import { HardDrive, ArrowUpRight, BookOpen, ChevronDown, CircleAlert, Languages, LogOut, MonitorSmartphone, Moon, Sun, Users } from 'lucide-react'
+import { HardDrive, BookOpen, ChevronDown, CircleAlert, Languages, LogOut, MonitorSmartphone, Moon, Sun, Users } from 'lucide-react'
 import { ApiError, getJSON, spacesPath } from './api'
 import type { User, Space, Translate, PanelProps } from './api'
 import {PrivateSource} from './PrivateSource'
 import Memory from './Memory'
 import Management, {Join} from './Management'
+import CreateSpace from './CreateSpace'
+import {prepareLaunch,rememberRoute,uuid,type Invitation} from './launch'
 import './style.css'
 
 const pages = {
@@ -20,8 +22,8 @@ type Page = keyof typeof pages
 const route = (user: User, space: Space, page: Page) =>
   '/w/' + encodeURIComponent(user.workspace_id) + '/' + encodeURIComponent(space.space) + '/' + page
 
-function Panel({ user, space, t, page, invalidate }: Omit<PanelProps, 'request'> &
-  {page: Page; invalidate: (error: ApiError) => void}) {
+function Panel({ user, space, t, page, invalidate, invite }: Omit<PanelProps, 'request'> &
+  {page: Page; invite?:Invitation; invalidate: (error: ApiError) => void}) {
   const [scope] = useState(() => new AbortController())
   useEffect(() => () => scope.abort(), [scope])
   const request = useCallback<PanelProps['request']>(async <T,>(path: string, init: RequestInit = {}) => {
@@ -36,7 +38,7 @@ function Panel({ user, space, t, page, invalidate }: Omit<PanelProps, 'request'>
     }
   }, [scope, user, invalidate])
   const props = { user, space, request, t }
-  return page === 'memory' ? <Memory {...props}/> : <Management {...props} page={page}/>
+  return page === 'memory' ? <Memory {...props}/> : <Management {...props} page={page} invite={invite}/>
 }
 
 type Identity = {user: User; items: Space[]; teamSources?:boolean}
@@ -48,8 +50,31 @@ async function loadIdentity({signal}: {signal: AbortSignal}): Promise<Identity> 
   return {user, items, teamSources}
 }
 
+function Invite({user,items,t,invite,create,invalidate}: Identity & {
+  t:Translate; invite:Invitation; create:React.ReactNode; invalidate:(e:ApiError)=>void
+}) {
+  const [id,select] = useState('')
+  const groups = items.filter(s=>s.owner && s.kind==='shared')
+  const group = groups.find(s=>s.space===id)
+  return <main className="management">
+    <h1>{t('核对邀请','Review invitation')}</h1>
+    <p>{t('链接只提供待核对的成员信息。请选择你管理的小组。','The link only suggests a recipient. Choose a group you own.')}</p>
+    <p>{invite.kind==='agent'?t('普通 Agent','Agent'):t('真人','Person')} · {invite.member}</p>
+    <p className="meta">{user.sub} · {user.workspace_id}</p>
+    {groups.length ? <label>{t('你管理的小组','Your groups')}
+      <select value={id} onChange={e=>select(e.target.value)}>
+        <option value="">{t('请选择小组','Choose a group')}</option>
+        {groups.map(g=><option key={g.space} value={g.space}>{g.name} · {g.space}</option>)}
+      </select>
+    </label> : <p>{t('请先创建协作小组。','Create a shared group first.')}</p>}
+    {group && <Panel key={group.space} user={user} space={group} page="access" invite={invite} t={t} invalidate={invalidate}/>}
+    <div>{create} <Link to="/" className="legacy">{t('返回空间','Back to spaces')}</Link></div>
+  </main>
+}
+
 function Workspace({t, refresh, join, privateSource}: {t: Translate; refresh: () => void; join?:boolean; privateSource?:boolean}) {
   const params = useParams()
+  const client = useQueryClient()
   const navigate = useNavigate()
   const session = useQuery({queryKey:['identity'], queryFn:loadIdentity, retry:false,
     gcTime:0, refetchOnWindowFocus:false, refetchOnReconnect:false, staleTime:Infinity})
@@ -65,8 +90,7 @@ function Workspace({t, refresh, join, privateSource}: {t: Translate; refresh: ()
       : t('无法加载空间，请检查网络','Unable to load spaces. Check your connection.')
     return <main className="notice" role="alert"><CircleAlert/><h1>{message}</h1>
       {status === 401 ? <>
-        <a className="primary" href="/coforge/login" target="_blank" rel="noopener noreferrer">{t('使用 CoForge 登录','Sign in with CoForge')}</a>
-        <p className="meta">{t('登录将在新标签页打开。进入原版后，请回到此页。','Sign in opens a new tab. Return here once the classic portal appears.')}</p>
+        <a className="primary" href="/coforge/login" onClick={rememberRoute}>{t('使用 CoForge 登录','Sign in with CoForge')}</a>
         <Button onPress={refresh}>{t('已登录，重新加载','Signed in? Reload')}</Button>
       </>
         : <Button className="primary" onPress={refresh}>{t('重新加载','Reload')}</Button>}</main>
@@ -81,14 +105,34 @@ function Workspace({t, refresh, join, privateSource}: {t: Translate; refresh: ()
     <HardDrive size={18} aria-hidden/>{t('Agent 私有记忆','Agent private memory')}</NavLink>
   if (join && params.space) {
     const target = params.space
-    if (!/^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(target))
+    if (!uuid.test(target))
       return <main className="notice" role="alert">{t('链接无效','Invalid link')}{back}</main>
     const existing = items.find(s=>s.space===target)
     if (existing) return <Navigate replace to={route(user,existing,'memory')}/>
     return <Join key={target} user={user} space={target} t={t}/>
   }
+  const signOut = async () => {
+    setLeaving(true)
+    try {
+      await getJSON('/coforge/logout', {method:'POST'}, user)
+      location.replace('/app/')
+    } catch { setFailure(new ApiError(0)) }
+  }
+  const create = <CreateSpace key={JSON.stringify(params)} user={user} items={items} t={t} invalidate={setFailure}
+    created={(items,saved)=>{
+      client.setQueryData(['identity'],{...session.data,items})
+      if (!params.member) navigate(route(user,saved,'memory'))
+    }}/>
+  if (params.member) {
+    const {member,kind,role} = params
+    if (!uuid.test(member) || (kind!=='user' && kind!=='agent') || (role!=='read' && role!=='write'))
+      return <main className="notice" role="alert">{t('链接无效','Invalid link')}{back}</main>
+    return <Invite key={JSON.stringify(params)} user={user} items={items} t={t} create={create}
+      invalidate={setFailure} invite={{member,kind,role}}/>
+  }
   if (!items.length) return <main className="notice"><h1>{t('还没有可用空间','No spaces yet')}</h1>
-    <a href="/" className="primary">{t('在原版中创建空间','Create a space in the classic portal')}</a>{privateLink}</main>
+    <p className="meta">{user.sub} · {user.workspace_id}</p>
+    {create}{privateLink}<Button onPress={signOut}>{t('退出登录','Sign out')}</Button></main>
   if (!params.space) return <Navigate replace to={route(user,items[0],'memory')}/>
   const space = items.find(item => item.space === params.space)
   if (!space || !Object.hasOwn(pages, params.page ?? ''))
@@ -100,17 +144,10 @@ function Workspace({t, refresh, join, privateSource}: {t: Translate; refresh: ()
     if (names.has(item.name)) duplicates.add(item.name)
     names.add(item.name)
   }
-  const signOut = async () => {
-    setLeaving(true)
-    try {
-      await getJSON('/coforge/logout', {method:'POST'}, user)
-      location.replace('/app/')
-    } catch { setFailure(new ApiError(0)) }
-  }
   return <div className="layout">
     <aside>
       <div className="picker">
-        <label htmlFor="space">{t('记忆空间','Space')}</label>
+        <div className="picker-title"><label htmlFor="space">{t('记忆空间','Space')}</label>{create}</div>
         <div className="select-wrap">
           <select id="space" value={space.space} onChange={e => {
             const next = items.find(s => s.space === e.target.value)
@@ -128,6 +165,11 @@ function Workspace({t, refresh, join, privateSource}: {t: Translate; refresh: ()
         })}
         {privateLink}
       </nav>
+      <details className="account-info">
+        <summary>{t('账号信息','Account details')}</summary>
+        <p>{t('工作区','Workspace')} · {user.workspace_id}</p>
+        <p>{t('用户 ID','User ID')} · {user.sub}</p>
+      </details>
       <div className="account"><span>{user.name || user.sub}</span>
         <Button onPress={signOut} aria-label={t('退出登录','Sign out')}><LogOut size={18}/></Button>
       </div>
@@ -162,7 +204,6 @@ function App() {
   },[])
   return <>
     <header><Link to="/" className="brand"><span aria-hidden/>MARS</Link>
-      <a className="classic" href="/">{t('原版','Classic')} <ArrowUpRight size={14}/></a>
       <Button aria-label={t('切换为英文','Switch to Chinese')} onPress={()=>setZh(!zh)}><Languages size={18}/>{zh?'EN':'ZH'}</Button>
       <Button aria-label={dark?t('浅色','Light'):t('深色','Dark')} onPress={()=>setDark(!dark)}>{dark?<Sun size={19}/>:<Moon size={19}/>}</Button>
     </header>
@@ -175,10 +216,14 @@ function Session(props:{t:Translate;refresh:()=>void}) {
   useEffect(()=>()=>client.clear(),[client])
   return <QueryClientProvider client={client}><Routes>
     <Route path="/" element={<Workspace {...props}/>}/>
+    <Route path="/invalid" element={<main className="notice" role="alert"><h1>{props.t('链接无效','Invalid link')}</h1><Link to="/">{props.t('返回空间','Back to spaces')}</Link></main>}/>
+    <Route path="/workspace/:workspace" element={<Workspace {...props}/>}/>
+    <Route path="/invite/:workspace/:kind/:member/:role" element={<Workspace {...props}/>}/>
     <Route path="/private/:workspace" element={<Workspace {...props} privateSource/>}/>
     <Route path="/join/:workspace/:space" element={<Workspace {...props} join/>}/>
     <Route path="/w/:workspace/:space/:page" element={<Workspace {...props}/>}/>
     <Route path="*" element={<Navigate replace to="/"/>}/>
   </Routes></QueryClientProvider>
 }
+prepareLaunch()
 createRoot(document.getElementById('root')!).render(<HashRouter><App/></HashRouter>)

@@ -52,7 +52,12 @@ async function check(width, colorScheme) {
       return send({request:'review-guest-b',action:'approve'})
     }
     if (path===base+'/members') {
-      assert.deepEqual(data,{role:null,member:'robot',kind:'app_agent'})
+      if (data.kind==='agent') {
+        assert.deepEqual(data,{role:'read',member:'robot',kind:'agent',expected_role:'write'})
+        assert.notEqual(data.expected_role,grants[1].role)
+        return send({},409)
+      }
+      assert.deepEqual(data,{role:null,member:'robot',kind:'app_agent',expected_role:'read'})
       grants.shift()
       return send(data)
     }
@@ -86,15 +91,29 @@ async function check(width, colorScheme) {
   assert.equal(writes.length,0)
   await row('guest-b').getByRole('button',{name:'Review'}).click()
   await confirm()
-  await seen('Request changed. Review again.')
+  await seen('Request or access changed. Review again.')
   await row('guest-b').getByRole('button',{name:'Review'}).click()
   await confirm()
   await seen('Review completed.')
   await seen('guest-a')
+  // A direct grant must not silently change an existing role.
+  const form = page.locator('.grant-form')
+  await form.locator('input').fill('owner')
+  assert.ok(await button('Review grant').isDisabled())
+  await form.getByLabel('Recipient type').selectOption('agent')
+  await form.locator('input').fill('robot')
+  assert.ok(await button('Review grant').isDisabled())
+  const priorWrites = writes.length
+  await row('Agent · Read and write').getByRole('button',{name:'Make reader'}).click()
+  grants[1].role = 'read'
+  await confirm()
+  await seen('Request or access changed. Review again.')
+  assert.equal(writes.length,priorWrites+1)
+  await seen('Agent · Read only')
   await row('App reader').getByRole('button').click()
   await confirm()
   await seen('Grant revoked.')
-  await seen('Agent · Read and write')
+  await seen('Agent · Read only')
   assert.equal(grants.length,1)
   available = false
   await button('Refresh').click()

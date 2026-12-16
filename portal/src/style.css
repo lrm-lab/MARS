@@ -44,7 +44,18 @@ header {align-items:center;padding:10px 24px;border-bottom:1px solid var(--line)
 header .brand {padding-inline:0;font-size:17px;letter-spacing:.08em;font-weight:800}
 .brand span {width:20px;height:20px;border-radius:50%;background:linear-gradient(150deg,#ffb242,#ff492b 55%,#a62339);position:relative}
 .brand span:before {content:"";position:absolute;top:0;right:5px;background:#fff6d8;width:5px;height:9px;clip-path:polygon(0 0,100% 0,100% 100%,50% 75%,0 100%)}
-.classic {margin-left:auto;color:var(--muted)}
+header .brand {margin-right:auto}
+.picker-title {display:flex;align-items:center;justify-content:space-between;gap:8px}
+.new-space {color:var(--accent);min-height:44px;padding-inline:6px;white-space:nowrap}
+.notice .new-space {padding-inline:20px;background:var(--primary);color:var(--on-primary)}
+.space-dialog {text-align:left;width:26rem}
+.space-dialog label {display:block;margin-top:16px}
+.space-dialog input,.space-dialog select {display:block;width:100%;background:var(--canvas);color:var(--text);font-size:16px;min-height:44px;margin-top:6px;border:1px solid var(--line);border-radius:8px;padding:8px 12px}
+.space-dialog [role=alert] {margin-top:12px;color:var(--notice)}
+.space-dialog select {appearance:auto}
+.account-info {font-size:.8rem;color:var(--muted);overflow-wrap:anywhere}
+.account-info summary {cursor:pointer;padding-block:8px}
+.account-info p {margin-top:4px}
 .layout {display:grid;grid-template-columns:250px minmax(0,1fr);min-height:calc(100dvh - 61px)}
 aside {background:var(--panel);padding:24px 16px;min-width:0;border-right:1px solid var(--line);flex-direction:column;gap:24px}
 label,.meta,.account {color:var(--muted);font-size:.875rem}
@@ -53,6 +64,7 @@ select {appearance:none;display:block;background:var(--canvas);border:1px solid 
 .select-wrap svg {position:absolute;right:10px;top:12px;pointer-events:none}
 nav {display:grid;gap:5px}
 nav a {justify-content:start;color:var(--muted)}
+nav a.private-nav {margin:0;text-decoration:none;color:var(--muted)}
 nav a.active {background:var(--accent-quiet);color:var(--accent)}
 .account,.heading,.record {display:flex;justify-content:space-between;gap:12px;align-items:center}
 .account {margin-top:auto;border-top:1px solid var(--line);padding-top:12px}
@@ -72,7 +84,11 @@ main {min-width:0;overflow-wrap:anywhere;padding:32px clamp(24px,4vw,56px);width
   header button,header a {padding-inline:8px}
   .layout {display:block}
   aside {display:grid;grid-template-columns:minmax(0,1fr) auto;gap:12px;padding:12px 16px;border:0;border-bottom:1px solid var(--line)}
-  .picker {display:flex;align-items:center;gap:12px}
+  .picker {display:flex;align-items:center;gap:8px}
+  .picker-title > label {position:absolute;clip-path:inset(50%)}
+  .picker-title {order:1}
+  .account-info {grid-column:1/-1;grid-row:3}
+  .account-info summary {padding-block:0}
   .picker label {flex:none}
   .select-wrap {min-width:0;flex:1;margin:0}
   .account {grid-area:1 / 2;border:0;margin:0;padding:0}
@@ -84,7 +100,7 @@ main {min-width:0;overflow-wrap:anywhere;padding:32px clamp(24px,4vw,56px);width
   .heading {padding-bottom:18px;margin-bottom:20px}
   h1 {font-size:1.55rem}
 }
-@media(max-width:365px){nav svg,.classic svg{display:none}}
+@media(max-width:365px){nav svg{display:none}}
 @media (any-pointer:coarse), (max-width:740px) {
   button,select,.primary,header a,nav a,.legacy {min-width:44px;min-height:44px}
   .legacy {display:inline-flex;align-items:center}

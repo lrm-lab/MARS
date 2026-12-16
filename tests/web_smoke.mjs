@@ -187,14 +187,16 @@ try {
     // Hold the first record behind the second one on the same Space.
     const first = Promise.withResolvers(), release = Promise.withResolvers();
     await page.selectOption("#space","default");
-    await page.route("**/api/entries/" + pi.id, async route => {
+    await page.route(u => u.pathname === "/api/entries/" + pi.id &&
+      u.searchParams.get("space") === "default", async route => {
       const response = await route.fetch();
       first.resolve();
       await release.promise;
       await route.fulfill({response});
     }, {times:1});
     await page.evaluate(id => {location.hash = "#/threads/" + id}, pi.id);
-    await first.promise;
+    await Promise.race([first.promise, new Promise((_, reject) =>
+      setTimeout(() => reject(new Error("Expected the first record request in the default space")), 10000).unref())]);
     await page.evaluate(id => {location.hash = "#/threads/" + id}, backend.id);
     await page.locator("#detail").getByText("接入独立数据目录", {exact:true}).waitFor();
     release.resolve();

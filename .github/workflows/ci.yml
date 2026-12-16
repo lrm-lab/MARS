@@ -66,6 +66,7 @@ jobs:
           LEDGER_PLAYWRIGHT="$RUNNER_TEMP/web/node_modules/playwright" npm test
           export MARS_LOCAL_WEB=1 LEDGER_PLAYWRIGHT="$RUNNER_TEMP/web/node_modules/playwright"
           node ../tests/web_smoke.mjs
+          node ../tests/local_sources_web.mjs
           node ../tests/deep_web.mjs
           node graph.test.mjs
           node records.test.mjs

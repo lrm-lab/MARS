@@ -1049,11 +1049,11 @@ function linkEditor(item) {
 }
 
 const sourceStatus = {
-  changed: "文件已变更，请核对后重新关联。", missing: "找不到文件，请检查原文件位置。",
-  denied: "当前未授权，无法读取。", memory_changed: "记忆已修改，请重新核对来源。",
-  reader_missing: "请为本机服务安装 PDF 和表格读取依赖。",
-  invalid_range: "内容为空或过长，请缩小范围。", busy: "读取繁忙，请稍后重试。",
-  unavailable: "无法读取。请检查文件格式、大小和引用范围。",
+  changed: t("文件已变更，请核对后重新关联。", "The file changed. Review it and link it again."), missing: t("找不到文件，请检查原文件位置。", "File not found. Check the original location."),
+  denied: t("当前未授权，无法读取。", "Access to this file is no longer available."), memory_changed: t("记忆已修改，请重新核对来源。", "The memory changed. Check the source again."),
+  reader_missing: t("请为本机服务安装 PDF 和表格读取依赖。", "Install the PDF and spreadsheet readers for this local service."),
+  invalid_range: t("内容为空或过长，请缩小范围。", "The passage is empty or too long. Check the range."), busy: t("读取繁忙，请稍后重试。", "Readers are busy. Try again shortly."),
+  unavailable: t("无法读取。请检查文件格式、大小和引用范围。", "Check the file format, size and selected range."),
 };
 
 function fileSources(item) {
@@ -1062,20 +1062,20 @@ function fileSources(item) {
   const manage = (method, data) => api(base + "?" + params, { method, data });
   const panel = h("section", "subsection file-sources");
   const form = h("div", "");
-  const add = button("关联文件", async () => {
+  const add = button(t("关联文件", "Link a file"), async () => {
     if (form.childElementCount) {
       form.replaceChildren();
-      add.textContent = "关联文件";
+      add.textContent = t("关联文件", "Link a file");
       return;
     }
     const { files, memory_hash } = await manage("GET");
     if (memory_hash !== item.reference_version) {
       await render(true);
-      return toast("记忆已更新，请核对后再关联。");
+      return toast(t("记忆已更新，请核对后再关联。", "The memory changed. Review it before linking."));
     }
-    add.textContent = "取消";
+    add.textContent = t("取消", "Cancel");
     if (!files.length) {
-      form.append(h("p", "description", "此空间没有可用文件，请检查本机服务的文件清单。"));
+      form.append(h("p", "description", t("此空间没有可用文件，请检查本机服务的文件清单。", "No available files in this space. Check the local file list.")));
       return;
     }
     const select = h("select", "", ...files.map(file => h("option", "", file.path)));
@@ -1093,14 +1093,14 @@ function fileSources(item) {
     const layout = () => {
       clear();
       const kind = files[select.selectedIndex].kind;
-      range.replaceChildren(kind === "page" ? field("页码", start) : field("起始行", start));
-      if (kind !== "page") range.append(field("结束行", end));
-      if (kind === "rows") range.prepend(field("工作表名（A–Z 列）", sheet));
+      range.replaceChildren(kind === "page" ? field(t("页码", "Page"), start) : field(t("起始行", "Start"), start));
+      if (kind !== "page") range.append(field(t("结束行", "End"), end));
+      if (kind === "rows") range.prepend(field(t("工作表名（A–Z 列）", "Sheet name (columns A–Z)"), sheet));
     };
     select.onchange = layout;
     for (const input of [start, end, sheet]) input.oninput = clear;
     layout();
-    const check = button("预览片段", async () => {
+    const check = button(t("预览片段", "Preview passage"), async () => {
       clear();
       const run = revision;
       const { file_key, kind } = files[select.selectedIndex];
@@ -1109,44 +1109,44 @@ function fileSources(item) {
       const result = await manage("POST", draft);
       if (run !== revision) return;
       if (result.status !== "available") return preview.replaceChildren(h("p", "error", sourceStatus[result.status]));
-      const save = button("确认关联", async () => {
+      const save = button(t("确认关联", "Confirm link"), async () => {
         const saved = await manage("POST", { ...draft, digest: result.digest });
         if (saved.status !== "linked") return preview.replaceChildren(h("p", "error", sourceStatus[saved.status]));
         if (panel.isConnected) await render(true);
       }, "primary");
       preview.replaceChildren(h("blockquote", "prose", result.text),
-        h("p", "description", (result.next_offset ? "仅预览前 4000 字。 " : "") +
-          "关联后，本机库的客户端可读取整个选定范围。模型可能收到这段内容。"), save);
+        h("p", "description", (result.next_offset ? t("仅预览前 4000 字。 ", "Only the first 4,000 characters are shown. ") : "") +
+          t("关联后，本机库的客户端可读取整个选定范围。模型可能收到这段内容。", "Clients connected to this local library can read the entire selection and may send it to their model.")), save);
     });
-    form.replaceChildren(h("div", "citation", field("选择已授权的本机文件", select), range, check, preview));
+    form.replaceChildren(h("div", "citation", field(t("选择已授权的本机文件", "Select an approved local file"), select), range, check, preview));
   }, "ghost");
-  panel.append(h("div", "panel-head", h("h3", "", "关联资料 · " + item.file_references.length), add),
-    h("p", "description", "按需读取本机原文，每次打开都核对文件版本。"), form);
+  panel.append(h("div", "panel-head", h("h3", "", t("关联资料 · ", "Linked files · ") + item.file_references.length), add),
+    h("p", "description", t("按需读取本机原文，每次打开都核对文件版本。", "The local file version is checked each time you open a passage.")), form);
   for (const ref of item.file_references) {
     const span = ref.start === ref.end ? ref.start : ref.start + "–" + ref.end;
-    const location = ref.kind === "page" ? "第 " + span + " 页" :
-      (ref.sheet ? ref.sheet + " · A–Z 列 · " : "") + "第 " + span + " 行";
-    const info = h("div", "record-meta", ref.path ? location + " · 版本 " + ref.version : "");
+    const location = ref.kind === "page" ? t("第 " + span + " 页", "Page " + span) :
+      (ref.sheet ? ref.sheet + t(" · A–Z 列 · ", " · A–Z · ") : "") + t("第 " + span + " 行", (ref.sheet ? "Rows " : "Lines ") + span);
+    const info = h("div", "record-meta", ref.path ? location + t(" · 版本 ", " · Version ") + ref.version : "");
     const body = h("div", "");
     const controls = h("div", "actions");
-    const remove = button("解除关联", async () => {
-      if (!confirm("解除关联？原文件将保留。")) return;
+    const remove = button(t("解除关联", "Unlink"), async () => {
+      if (!confirm(t("解除关联？原文件将保留。", "Remove this link? The file will stay on disk."))) return;
       await manage("DELETE", { id: ref.id });
       if (panel.isConnected) await render(true);
     }, "ghost");
     const read = async offset => {
       if (!offset) body.replaceChildren();
-      controls.replaceChildren(h("span", "record-meta", "正在核对文件版本…"));
+      controls.replaceChildren(h("span", "record-meta", t("正在核对文件版本…", "Checking file version…")));
       try {
         const result = await api(base + "/" + encodeURIComponent(ref.id) + "?" + params + "&offset=" + offset);
         controls.replaceChildren();
         if (result.status !== "available") {
           body.replaceChildren(h("p", "error", sourceStatus[result.status]));
         } else {
-          if (!offset) body.append(h("div", "record-meta", tag("已核对版本")));
+          if (!offset) body.append(h("div", "record-meta", tag(t("已核对版本", "Version verified"))));
           body.append(h("blockquote", "prose", result.text));
-          if (result.next_offset) controls.append(button("继续读取", () => read(result.next_offset)));
-          controls.append(button("收起", () => { body.replaceChildren(); controls.replaceChildren(open, remove); }));
+          if (result.next_offset) controls.append(button(t("继续读取", "Read more"), () => read(result.next_offset)));
+          controls.append(button(t("收起", "Collapse"), () => { body.replaceChildren(); controls.replaceChildren(open, remove); }));
         }
       } catch (error) {
         controls.replaceChildren();
@@ -1155,11 +1155,11 @@ function fileSources(item) {
       if (!controls.childElementCount) controls.append(open);
       controls.append(remove);
     };
-    const open = button("查看片段", () => read(0));
+    const open = button(t("查看片段", "Read passage"), () => read(0));
     if (ref.status === "unchecked") controls.append(open);
     else body.append(h("p", "error", sourceStatus[ref.status]));
     controls.append(remove);
-    panel.append(h("article", "citation", h("strong", "", ref.path || "未授权资料"), info, body, controls));
+    panel.append(h("article", "citation", h("strong", "", ref.path || t("未授权资料", "File unavailable")), info, body, controls));
   }
   return panel;
 }

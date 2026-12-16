@@ -32,13 +32,13 @@ try {
     assert.equal((await fetch(endpoint, { headers, method })).status, 404);
   }
   browser = await chromium.launch({ executablePath: process.env.LEDGER_CHROMIUM, headless: true });
-  const page = await browser.newPage({ viewport: { width: 1350, height: 960 } });
+  const page = await browser.newPage({ locale: "zh-CN", viewport: { width: 1350, height: 960 } });
   page.setDefaultTimeout(5500);
   const errors = [];
   page.on("pageerror", error => errors.push(error.message));
   const section = page.locator(".file-sources");
   const button = (name, parent = section) => parent.getByRole("button", { name, exact: true });
-  await page.goto(url + "/#memories/" + memory.id);
+  await page.goto(url + (process.env.MARS_LOCAL_WEB ? "/app/local.html#/memories/" : "/#memories/") + memory.id);
   const link = async (index, row) => {
     await button("关联文件").click();
     await section.locator("select").selectOption({ index });

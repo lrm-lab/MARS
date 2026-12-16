@@ -117,7 +117,24 @@ default_tools_approval_mode = "approve"
                     assert "CODEX_SCOPED_VERIFIED" in cli(codex_args + ["CODEX_SCOPED_READ"], env, root)
                     items = exchange(endpoint, url(group), codex_reader["token"])[1]["items"]
                     assert len(items) == 1 and items[0]["excerpt"] == conclusion["body"]
+                # A different opt-in profile connects both installed clients to the published view.
+                catalog.published_clients = True
+                both = {"target": group, "title": "Amber Cerulean",
+                        "body": "Amber approved evidence and Cerulean approved evidence"}
+                preview = publish(alice, inbox, record["id"], both)
+                publish(alice, inbox, record["id"], {**both, "confirmation": preview["confirmation"]})
+                first = alice.issue(group, {"name": "Pi", "role": "published"})
+                second = bob.issue(group, {"name": "Codex", "role": "published"})
+                profile(root, endpoint, "pi", {"project": (first, False)})
+                profile(root, endpoint, "codex", {"project": (second, False)})
+                assert "PI_SCOPED_VERIFIED" in cli(pi_args + ["PI_SCOPED_READ"], env, root)
+                assert "CODEX_SCOPED_VERIFIED" in cli(codex_args + ["CODEX_SCOPED_READ"], env, root)
+                alice.revoke(group, first["credential"])
+                published_path = f"/v1/published/{group}/entries"
+                assert exchange(endpoint, published_path, first["token"])[0] == 403
+                assert exchange(endpoint, published_path, second["token"])[0] == 200
                 alice.grant(group, {"member": "bob", "role": None})
+                assert exchange(endpoint, published_path, second["token"])[0] == 403
                 assert exchange(endpoint, url(group), codex_reader["token"])[0] == 401
                 assert bob.list() == []
         finally:

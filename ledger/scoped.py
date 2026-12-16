@@ -14,8 +14,8 @@ from time import monotonic, time
 from urllib.parse import parse_qs, urlsplit
 import uuid
 
-from . import hosted_search
-from .browser_spaces import BrowserSpaces, PERSONAL_SPACES, SCHEMA as BROWSER_SPACE_SCHEMA
+from . import app_evidence, hosted_search
+from .browser_spaces import ApplicationChanged, BrowserSpaces, PERSONAL_SPACES, SCHEMA as BROWSER_SPACE_SCHEMA
 from .coforge_app import APP_PREFIX, MANIFEST_PATH, manifest
 from .coforge_identity import (
     CoForgeVerifier,
@@ -41,13 +41,14 @@ from .team_mirror import MirrorConflict, SCHEMA as MIRROR_SCHEMA, apply_event, p
 MAX_BODY = 1024 * 1024
 TOKEN = re.compile(r"Bearer (mars_[a-zA-Z0-9_-]{43})")
 TASK_RECALL_ROUTE = re.compile(r"/v1/spaces/([a-f0-9-]{36})/task-recall")
+PUBLISHED_ROUTE = re.compile(r"/v1/published/([a-f0-9-]{36})/entries(?:/([a-f0-9-]{36}))?")
 ENTRY_ROUTE = re.compile(r"/v1/spaces/([a-f0-9-]{36})/entries(?:/([a-f0-9-]{36}))?")
 MIRROR_ROUTE = re.compile(r"/v1/spaces/([a-f0-9-]{36})/mirrors/([a-f0-9-]{36})")
 PRIVATE_ROUTE = re.compile(r"/v1/spaces/([a-f0-9-]{36})/private-memory")
 PRIVATE_MANIFEST_ROUTE = re.compile(r"/v1/spaces/([a-f0-9-]{36})/private-memory/manifest")
 MCP_ROUTE = re.compile(r"/v1/spaces/([a-f0-9-]{36})/mcp")
 BROWSER_SPACES_ROUTE = re.compile(PERSONAL_SPACES
-                                  + r"(?:/([a-f0-9-]{36})/(clients|entries|members|publications)(?:/([a-f0-9-]{36}))?)?")
+                                  + r"(?:/([a-f0-9-]{36})/(clients|entries|members|publications|applications)(?:/([a-f0-9-]{36}))?)?")
 ENTRY_FIELDS = {"title", "body", "kind", "tags", "pinned"}
 SPACE_ROLES = {
     "user": {"read", "write"},
@@ -109,6 +110,7 @@ class SpaceCatalog:
         self.root = Path(directory) / "scoped"
         self.coforge = coforge
         self.group_search = {}
+        self.published_clients = False
         self.preview_key = secrets.token_bytes(32)
         self.root.mkdir(parents=True, exist_ok=True, mode=0o700)
         self.path = self.root / "catalog.sqlite3"
@@ -227,6 +229,28 @@ class SpaceCatalog:
                 visible.append(item)
         return visible
 
+    def published_client(self, authorization, space, event=None):
+        """A separate grant, never a raw Space reader or a CoForge App identity."""
+        match = TOKEN.fullmatch(authorization)
+        if not match or not self.published_clients:
+            raise RequestError(403, "Published client access denied")
+        with closing(self.connect()) as db, db:
+            if event:
+                db.execute("BEGIN IMMEDIATE")
+            row = db.execute("""SELECT c.id, p.issuer FROM credentials c
+                JOIN browser_personal_clients b ON b.credential=c.id
+                JOIN browser_personal_spaces p ON p.space=c.space
+                JOIN spaces s ON s.id=p.space
+                WHERE c.token_digest=? AND c.role='published' AND c.space=? AND s.kind='shared'
+                AND (p.member=c.subject OR EXISTS (SELECT 1 FROM browser_space_members m
+                    WHERE m.space=c.space AND m.member=c.subject))""", (digest(match[1]), space)).fetchone()
+            if not row or (self.coforge and row["issuer"] != self.coforge.issuer):
+                raise RequestError(403, "Published client access denied")
+            if event:
+                db.execute("INSERT INTO published_client_events(space,credential,event) VALUES(?,?,?)",
+                           (space, row["id"], event))
+            return row["id"]
+
     def authorize(self, authorization, space, roles, *, app_only=False):
         bearer = None if app_only else TOKEN.fullmatch(authorization)
         if bearer is None:
@@ -339,7 +363,7 @@ class ScopedHandler(JsonHandler):
             self.respond()
         except LoginDenied as error:
             self.result(401, {"error": str(error)})
-        except (PreviewChanged, MirrorConflict, RevisionConflict, RequestIdConflict) as error:
+        except (ApplicationChanged, PreviewChanged, MirrorConflict, RevisionConflict, RequestIdConflict) as error:
             self.result(409, {"error": str(error)})
         except PrivateWriteFrozen as error:
             self.result(503, {"error": str(error)})
@@ -398,6 +422,19 @@ class ScopedHandler(JsonHandler):
                 result = task_recall(catalog, authorization, recall[1], self.read_memory())
             except InvalidAgentToken:
                 raise RequestError(403, "Task recall denied") from None
+            self.result(200, result)
+            return
+        published = PUBLISHED_ROUTE.fullmatch(path)
+        if published and catalog.published_clients and self.command == "GET":
+            space, entry = published.groups()
+            client = catalog.published_client(authorization, space)
+            store = catalog.store(space)
+            if entry:
+                result = self.read_snapshot(store, space, "publication", entry, url.query)
+            else:
+                result = self.search_publications(store, space, url.query, reader=("client", client))
+            # Recheck membership and the specific device after any slow model call.
+            catalog.published_client(authorization, space, "read" if entry else "search")
             self.result(200, result)
             return
         connector = MCP_ROUTE.fullmatch(path)
@@ -515,6 +552,12 @@ class ScopedHandler(JsonHandler):
             self.result(200, reply)
 
     def read_entries(self, store, space, kind, entry, raw_query, *, app_only=False):
+        version = None
+        if app_only and entry and raw_query:
+            matched = re.fullmatch(r"revision=([1-9][0-9]{0,18})", raw_query)
+            if not matched:
+                raise ValueError("Unexpected reference query")
+            version, raw_query = int(matched[1]), ""
         if app_only and kind == "shared":
             # Only published conclusions, never the private record or its identifiers.
             kind = "publication"
@@ -532,7 +575,22 @@ class ScopedHandler(JsonHandler):
             # roster. Never release a stale body, source, hit count or excerpt.
             if result != self.read_snapshot(store, space, kind, entry, raw_query):
                 raise RequestError(409, "Team memory changed during read")
+        if app_only:
+            self.attach_evidence(store, space, kind, result)
+            if version is not None and result["citation"]["revision"] != version:
+                raise RequestError(409, "Evidence revision changed. Search again.")
         return result
+
+    def attach_evidence(self, store, space, kind, result):
+        app = getattr(self.server, "app_manifest", None)
+        if not app:
+            return
+        catalog = self.server.catalog
+        group = catalog.group_search.get(space) if kind == "publication" else None
+        if not app_evidence.annotate(store, space, kind, result, app["app_origin"],
+                                    leased=kind == "team" and catalog.bound_team(space),
+                                    conflicts=getattr(group, "conflicts", None)):
+            raise RequestError(409, "Evidence changed. Search again.")
 
     def search_publications(self, store, space, raw_query, *, reader=None):
         query = parse_qs(raw_query, max_num_fields=3)
@@ -580,7 +638,12 @@ class ScopedHandler(JsonHandler):
                 item = store.get(entry, connection=db)
                 if item["collection"] != "memories":
                     raise KeyError(entry)
-                return self.entry_view(db, item, space, kind, now, leased)
+                view = self.entry_view(db, item, space, kind, now, leased)
+                # Published-device reads and App reads share the reference.
+                # The link itself always requires an independent App grant.
+                if kind == "publication":
+                    self.attach_evidence(store, space, kind, view)
+                return view
             query = parse_qs(raw_query, max_num_fields=3)
             if query.keys() - {"q", "limit", "offset"} or any(len(values) != 1 for values in query.values()):
                 raise ValueError("Unknown or repeated search parameter")
@@ -646,6 +709,19 @@ class ScopedHandler(JsonHandler):
         member = self.headers.get("X-MARS-Member")
         if member is not None and member != profile["sub"]:
             raise RequestError(412, "The active CoForge member has changed")
+        if space is None and raw_query.startswith("team="):
+            from .team_source import team_request
+            if not expected or not member or self.command not in ("GET", "POST"):
+                raise RequestError(412, "Expected the current user and workspace")
+            body = self.read_memory() if self.command == "POST" else None
+            if self.command == "POST" and not isinstance(body, dict):
+                raise ValueError("Expected a team source choice")
+            try:
+                data = team_request(catalog, login, profile, raw_query, body)
+            except PermissionError:
+                raise RequestError(403, "Unable to verify team source access") from None
+            self.result(200, data)
+            return
         viewer = BrowserSpaces(catalog, login.verifier.issuer, profile)
         if resource == "entries" and self.command == "GET":
             with closing(catalog.connect()) as db:
@@ -655,12 +731,15 @@ class ScopedHandler(JsonHandler):
                                                 reader=("user", *viewer.owner))
                 with closing(catalog.connect()) as db:
                     viewer.require_space(db, space)
+                self.attach_evidence(catalog.store(space), space, "publication", data)
             else:
                 data = self.read_entries(catalog.store(space), space, kind, child, raw_query)
         elif raw_query:
             raise RequestError(404, "Endpoint not found")
         elif space is None and self.command == "GET":
             data = {"items": viewer.list()}
+            if getattr(login, "team_sources", None) is not None:
+                data["teamSources"] = True
             for item in data["items"]:
                 if item["space"] in catalog.group_search:
                     item["published_search"] = True
@@ -679,6 +758,16 @@ class ScopedHandler(JsonHandler):
             data = {"id": save_memory(catalog.store(space), payload)["id"]}
         elif resource == "publications" and child and self.command == "POST":
             data = publish(viewer, space, child, self.read_memory())
+        elif resource == "applications":
+            if not member or not expected:
+                raise RequestError(412, "Confirm the current account and workspace")
+            if not child and self.command == "GET":
+                data = {"items": viewer.applications(space)}
+            elif self.command == "POST":
+                payload = self.read_memory()
+                data = viewer.review(space, child, payload) if child else viewer.apply(space, payload)
+            else:
+                raise RequestError(404, "Endpoint not found")
         elif resource == "clients" and child is None and self.command == "GET":
             data = {"items": viewer.clients(space)}
         elif resource == "clients" and child is None and self.command == "POST":

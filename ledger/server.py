@@ -12,7 +12,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote, urlsplit
 
 from .adapters import normalize
-from .intelligence import Intelligence
+from .intelligence import Intelligence, ModelClient
 from .protocol import DATA, ROOT
 from .local_sources import LocalSources, memory_hash
 from .review import list_drafts, review_draft
@@ -116,6 +116,25 @@ class Handler(JsonHandler):
         try:
             if not self.browser_allowed():
                 return self.result(403, {"error": "Open Memory Ledger using its local address"})
+            if method == "GET" and (path == "/app/local.html" or path.startswith("/app/assets/")):
+                if not self.browser_login():
+                    return self.login_required()
+                folder = ROOT / "portal" / "dist-local"
+                if path == "/app/local.html":
+                    file, mime = folder / "local.html", "text/html; charset=utf-8"
+                else:
+                    name = path.removeprefix("/app/assets/")
+                    file = folder / "assets" / name
+                    mime = {".js": "text/javascript", ".css": "text/css"}.get(file.suffix)
+                    if not mime or file.name != name:
+                        return self.result(404, {"error": "Unknown asset"})
+                if not file.is_file():
+                    return self.result(404, {"error": "Local Web build unavailable"})
+                body = file.read_bytes()
+                if path == "/app/local.html":
+                    browser_token = "" if self.server.web_token else self.server.browser_token
+                    body = body.replace(b"__LEDGER_BROWSER_SESSION__", browser_token.encode())
+                return self.result(200, body, mime)
             if method == "GET" and path in STATIC:
                 if not self.browser_login():
                     return self.login_required()
@@ -228,7 +247,7 @@ class Handler(JsonHandler):
             case "PATCH", ["entries", entry_id]:
                 result = db.save(data, entry_id)
             case "DELETE", ["entries", entry_id]:
-                db.delete(entry_id)
+                db.delete(entry_id, data)
                 result = {"deleted": True}
             case "POST", ["ask"]:
                 result = intelligence.ask(data.get("space", "default"), data.get("question", ""),
@@ -292,6 +311,7 @@ def main():
     parser.add_argument("--data", type=type(DATA), default=DATA)
     parser.add_argument("--source-manifest", type=type(DATA),
                         help="Opt in to local file citations from a per-Space JSON allowlist (loopback only)")
+    parser.add_argument("--ollama", action="store_true", help="Use the local Ollama pair from setup-models")
     parser.add_argument("--verbose", action="store_true")
     args = parser.parse_args()
     try:
@@ -303,6 +323,14 @@ def main():
     if args.source_manifest and (not address.is_loopback or os.name != "posix"):
         parser.error("Local file citations require a loopback listener on a POSIX host")
     logging.basicConfig(level=logging.INFO)
+    model = ModelClient()
+    if args.ollama:
+        from .model_setup import inventory, local_settings
+        if inventory() != []:
+            parser.error("Local Ollama or models unavailable. Run python3 -m ledger setup-models")
+        model = ModelClient(local_settings())
+    if not all(model.configured().values()):
+        logging.info("Six-way search is not configured. Run python3 -m ledger setup-models for a guided check.")
     store = Store(args.data / "ledger.db")
     with ThreadingHTTPServer((args.host, args.port), Handler) as server:
         server.store = store
@@ -311,7 +339,7 @@ def main():
         server.browser_token = secrets.token_urlsafe(32)
         server.web_token = load_token(args.data, "web-access-token") if not (address.is_loopback or args.no_browser_login) else ""
         server.allowed_hosts = {args.host} | ({"localhost", "127.0.0.1", "::1"} if address.is_loopback else set())
-        server.intelligence = Intelligence(store)
+        server.intelligence = Intelligence(store, model)
         server.verbose = args.verbose
         endpoint = f"http://{args.host}:{server.server_port}"
         with tempfile.NamedTemporaryFile(mode="w", dir=args.data, delete=False) as file:

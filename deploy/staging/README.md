@@ -11,11 +11,11 @@ deployment workflow is needed to build or run this image.
 1. Check out a clean, reviewed commit from MARS main with successful CI. Verify the
    full SHA against that run. The build uses only tracked source from that exact
    commit. Run `bash deploy/staging/prepare.sh "$REV"` from the checkout on the
-   deployment host. It builds and tests a local image using temporary storage and
+   build host with Linux amd64, Node 24, npm and Docker. It builds and tests a local image using temporary storage and
    loopback ports. It does not touch the live app, external network or data volume.
    Record the final two lines with the release record. Do not rebuild that tag
    during the rollout. A local image ID is specific to this Docker daemon.
-2. Install `compose.yaml`, `hosted.yaml`, `search.yaml` and `check.sh` from this revision
+2. Install `compose.yaml`, `hosted.yaml`, `search.yaml`, `clients.yaml` and `check.sh` from this revision
    in the independent staging project directory. Use a private directory, for
    example `/home/deploy/mars-staging`. Keep credentials out of the checkout.
    Save only the two non-secret image assignments in `image.env` there. Verify the
@@ -87,3 +87,51 @@ bash deploy/staging/check.sh
 docker image inspect --format 'MARS_IMAGE_ID={{.Id}}' "$MARS_IMAGE"
 printf 'MARS_IMAGE=%s\n' "$MARS_IMAGE"
 ```
+
+## Parallel Web candidate for j123
+
+For an isolated pre-merge check, use a clean archive at the reviewed SHA. Do not
+run the staging Compose project or the publication workflow for this check.
+From the checkout, with Node 24 and Docker, run the following in a Bash shell.
+
+```sh
+set -euo pipefail
+REV=$(git rev-parse HEAD)
+work=$(mktemp -d)
+trap 'rm -rf -- "$work"' EXIT
+git archive "$REV" | tar -xf - -C "$work"
+cd "$work"
+umask 022
+bash deploy/build-web.sh
+image="mars-candidate:git-$REV"
+docker build --label "org.opencontainers.image.revision=$REV" -t "$image" -f deploy/Dockerfile .
+docker image inspect --format '{{.Id}} {{.Os}}/{{.Architecture}}' "$image"
+bash deploy/check.sh "$image"
+bash deploy/staging/check.sh
+```
+
+Set LEDGER_PLAYWRIGHT to the absolute Playwright module path with Chromium installed
+to exercise the built container at 390 and 1440 px. CI runs these checks. Record
+the candidate SHA and image ID. For an approved main release use the pinned main
+workflow above and the resulting registry digest. Its revision pin is independent
+of this candidate. No running service is updated by a candidate build.
+
+Keep the old homepage and public manifest at their current locations. In registration
+mode only the welcome page and manifest are public entry points. In hosted mode
+verify /app/ and its JS and CSS return 200, unknown assets return 404, and the new
+page asks for sign-in. The CoForge callback remains /coforge/login/callback and
+redirects to /. Switch back to the original tab, refresh the deep link, and verify
+the expected j123 identity. Recheck the classic invitation and confirm a grant
+only after explicitly choosing a group. Use synthetic groups and separate devices.
+
+Approved device trials append `-f clients.yaml` after `-f hosted.yaml` and any
+search override. It only enables the published-client feature. The operator
+still needs explicit group permissions and each device needs its own grant.
+Remove the override and recreate the service to disable the feature. Revoke
+test grants before ending a trial. Model search has its own separate approval.
+
+For a failed trial keep / available, stop the candidate alone, and retain the
+volume. Restore the previously recorded image digest and the previous Compose
+files and mode. Verify the original root, manifest, login and existing data.
+If a data restore is needed, reconcile any writes since the quiescent backup
+before restoring. Never mount the same volume in two running instances.

@@ -1,0 +1,23 @@
+.management {max-width:52rem;display:grid;gap:20px}
+.management.notice {display:flex}
+.management section {border-top:1px solid var(--line);padding-top:20px}
+.management label {display:block;min-width:0;flex:1}
+.management input,.management select {margin:6px 0 10px;font:inherit;font-size:16px;display:block;width:100%;padding:8px 12px;color:var(--text);background:var(--canvas);border-radius:8px;border:1px solid var(--line)}
+.management button,.management input,.management select,.review button {min-width:44px;min-height:44px}
+.management .grant,.review-actions,.management form {display:flex;align-items:center;gap:10px;padding:12px 0}
+.management form {align-items:end}
+.management form button {margin-bottom:10px}
+.grant>div {min-width:0;flex:1;overflow-wrap:anywhere}
+.grant svg,.grant p {color:var(--muted);font-size:.875rem}
+.grant+.grant {border-top:1px solid var(--line)}
+.management [role=alert] {color:var(--notice)}
+.management [role=status] {color:var(--success)}
+.review {margin:auto;padding:24px;max-width:min(26rem,90vw);color:var(--text);background:var(--canvas);border-radius:16px;box-shadow:0 8px 32px var(--shadow);overflow-wrap:anywhere}
+.review::backdrop {background:rgb(12 18 26 / 50%)}
+.review .meta {margin-top:12px}
+.review-actions {justify-content:flex-end;padding-bottom:0}
+@media(max-width:540px){
+  .management form {display:block}
+  .management .grant {flex-wrap:wrap}
+  .management .grant>div {flex-basis:80%}
+}

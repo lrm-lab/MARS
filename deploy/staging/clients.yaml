@@ -1,0 +1,5 @@
+# Optional, approved device pilot only. Use after hosted.yaml.
+services:
+  mars:
+    environment:
+      MARS_PUBLISHED_CLIENTS: enabled

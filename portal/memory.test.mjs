@@ -1,0 +1,200 @@
+// Normal requests through the production-built shell, with synthetic responses.
+import assert from 'node:assert/strict'
+import { createRequire } from 'node:module'
+import { resolve } from 'node:path'
+import { readdir } from 'node:fs/promises'
+const { chromium } = createRequire(import.meta.url)(process.env.LEDGER_PLAYWRIGHT || 'playwright')
+const browser = await chromium.launch()
+const assets = new Map([['/app/', 'dist/index.html']])
+for (const f of await readdir('dist/assets')) assets.set('/app/assets/' + f, 'dist/assets/' + f)
+const site = 'https://mars.test'
+const root = '/coforge/personal-spaces'
+const group = { space:'engineering', name:'研发小组', role:'write', owner:true, kind:'shared' }
+const other = { ...group, space:'design', name:'设计小组', role:'read', owner:false }
+const personal = { ...group, space:'mine', name:'个人记录', kind:'user' }
+
+async function check(width, colorScheme) {
+  const mobile = width <= 768
+  const page = await browser.newPage({viewport:{width,height:900}, locale:'zh-CN', colorScheme, hasTouch:mobile})
+  page.setDefaultTimeout(5000)
+  const creates=[]
+  const errors = [], posts = []
+  let member = 'Morgan', revoked = false, revision = 2, pending, original = '个人原文'
+  let status = 200
+  page.on('pageerror', e => errors.push(e.message))
+  // Simulate a transport that finishes even after abort.
+  await page.addInitScript(() => {
+    const send = window.fetch
+    window.fetch = (url,opts) => send(url,{ ...opts, signal:undefined })
+  })
+  await page.route('**/*', async route => {
+    const req = route.request()
+    const {origin, pathname:path, searchParams} = new URL(req.url())
+    if (origin !== site) throw Error('Unexpected host')
+    if (assets.has(path)) return route.fulfill({path:resolve(assets.get(path))})
+    const send = (json, status=200) => route.fulfill({json,status})
+    if (path === '/coforge/session') return send({user:{workspace_id:'ws',sub:member}})
+    assert.equal(req.headers()['x-mars-workspace'],'ws')
+    assert.equal(req.headers()['x-mars-member'],member)
+    if (path === root) return send({items:revoked ? [other,personal] : [group,other,personal]})
+    if (path === root+'/mine/entries' && req.method()==='POST') {
+      const note=req.postDataJSON()
+      assert.deepEqual(Object.keys(note).sort(),['body','request_id','title'])
+      assert.ok(note.request_id && note.title==='私有草稿' && note.body==='测试正文')
+      creates.push(note)
+      if (creates.length===1) return route.abort()
+      assert.deepEqual(creates[0],note)
+      return send({id:'new'})
+    }
+    if (path === root+'/mine/publications/my-note') {
+      const body = req.postDataJSON()
+      posts.push(body)
+      assert.equal(body.target,group.space)
+      assert.ok(!JSON.stringify(body).includes(original))
+      if (body.confirmation === 'first') return send({},409)
+      if (body.confirmation === 'again') return send({published:true,entry:'one',revision:3})
+      const recipients = [{kind:'user',member:'M',role:'write'}]
+      if (posts.length > 1) recipients.push({kind:'app_agent',member:'ReviewApp',role:'read'})
+      return send({...body,revision:2,group:group.name,recipients,confirmation:posts.length === 1?'first':'again'})
+    }
+    const id = path.split('/')[3]
+    if (path.endsWith('/entries') || path.endsWith('/my-note')) {
+      const q = searchParams.get('q')
+      const later = searchParams.get('offset') === '10'
+      const mine = {id:'my-note',title:'仅自己可见',space:id,revision:0,excerpt:original}
+      let data
+      if (id === 'mine') data = path.endsWith('/my-note') ? {...mine,body:original,source:'Notes'} : {items:[mine],next_offset:null}
+      else {
+        assert.ok(req.url().includes('?published=1&'))
+        const item = {id:'one',title:id==='design'?'设计稿':later?'第二页':'周五例会 · '+member,
+          space:id,provenance:{space:id,entry:'one',revision},excerpt:'例会移至周五上午，地点保持不变。'}
+        data = {items:q==='empty'?[]:[item],next_offset:later?null:10}
+      }
+      const delay = pending
+      pending = undefined
+      if (delay) { delay.started.resolve(); await delay.release.promise }
+      return send(data,status)
+    }
+    errors.push(path)
+    return send({},404)
+  })
+  const button = name => page.getByRole('button',{name,exact:true})
+  const input = page.getByRole('searchbox')
+  const select = id => page.selectOption('#space',id)
+  const row = page.locator('.mem-list li button').first()
+  const show = text => page.getByText(text,{exact:true}).first().waitFor()
+  const absent = async text => assert.ok(!(await page.locator('body').textContent()).includes(text),text)
+  const fit = async () => {
+    assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth <= innerWidth))
+    if (mobile) assert.deepEqual(await page.locator('.mem-panel :is(button,input,textarea,select):visible')
+      .evaluateAll(els=>els.filter(e=>e.offsetWidth<44 || e.offsetHeight<44).map(e=>[e.outerHTML,e.offsetWidth,e.offsetHeight])),[])
+  }
+  const search = async q => { await input.fill(q); await input.press('Enter') }
+  const defer = () => pending = {started:Promise.withResolvers(),release:Promise.withResolvers()}
+  const finish = async p => { p.release.resolve(); await page.waitForLoadState('networkidle') }
+  await page.goto(site+'/app/#/w/ws/engineering/memory')
+  await show('周五例会 · Morgan')
+  assert.equal(await button('新建个人记忆').count(),0)
+  await search('empty')
+  await show('未找到相关记忆')
+  await search('例会')
+  await row.waitFor()
+  await button('本页仅标题匹配').click()
+  assert.equal(await button('本页仅标题匹配').getAttribute('aria-pressed'),'true')
+  await button('本页仅标题匹配').click()
+  await button('下一页').click()
+  await show('第二页')
+  await button('上一页').click()
+  await show('周五例会 · Morgan')
+  await row.focus()
+  await page.keyboard.press('Enter')
+  await page.getByText(/以上为发布摘录/).waitFor()
+  original = '编辑后尚未发布的内容'
+  await absent(original)
+  assert.equal(await page.locator('.mem-body').innerText(),'例会移至周五上午，地点保持不变。')
+  await show('小组发布记录')
+  await fit()
+  if (process.env.MARS_SHOTS) await page.screenshot({path:resolve(process.env.MARS_SHOTS,'memory-'+width+'-'+colorScheme+'.png')})
+  if (mobile) {
+    await button('返回列表').click()
+    assert.equal(await input.inputValue(),'例会')
+  }
+  // The private source was edited. Reopen the unchanged publication.
+  await page.waitForLoadState('networkidle')
+  await row.click()
+  await page.locator('.mem-body').waitFor()
+  await absent(original)
+  if (mobile) await button('返回列表').click()
+  // An actual new edition invalidates the old selection.
+  await page.waitForLoadState('networkidle')
+  revision++
+  await row.click()
+  await show('当前版本不可用，请重新查询。')
+  await absent('例会移至')
+  await button('重新查询').click()
+  await row.waitFor()
+  status = 409
+  await button('下一页').click()
+  await show('当前版本不可用，请重新查询。')
+  status = 200
+  await button('重新查询').click()
+  await row.waitFor()
+  const late = defer()
+  await row.click()
+  await late.started.promise
+  revoked = true
+  await page.evaluate(()=>window.dispatchEvent(new Event('focus')))
+  await show('空间不可用或访问权限已变化。')
+  await finish(late)
+  await absent('周五例会')
+  await absent('例会移至')
+  revoked = false
+  await select(other.space)
+  await show('设计稿')
+  const old = defer()
+  await search('late')
+  await old.started.promise
+  member = 'Taylor'
+  await page.evaluate(()=>document.dispatchEvent(new Event('visibilitychange')))
+  await page.locator('.account span').filter({hasText:'Taylor'}).waitFor({state:'attached'})
+  await select(group.space)
+  await show('周五例会 · Taylor')
+  await finish(old)
+  await absent('设计稿')
+  await select('mine')
+  await button('新建个人记忆').click()
+  const note=page.getByRole('dialog')
+  await note.getByLabel('标题').fill('私有草稿')
+  await note.getByLabel('正文').fill('测试正文')
+  await fit()
+  await button('保存').click()
+  await button('重试').click()
+  await note.waitFor({state:'detached'})
+  assert.equal(creates.length,2)
+  await row.click()
+  await show('Notes')
+  await button('向小组发布结论').click()
+  const dialog = page.getByRole('dialog')
+  await dialog.locator('select').selectOption(group.space)
+  await dialog.locator('input').fill('周五安排')
+  await dialog.locator('textarea').fill('获准的小组结论')
+  await fit()
+  await button('预览发布').click()
+  await button('确认发布').click()
+  await show('成员或版本已变化，请重新预览并确认。')
+  assert.equal(posts.length,2)
+  await button('预览发布').click()
+  await dialog.getByText(/ReviewApp/).waitFor()
+  await button('确认发布').click()
+  await show('已发布到 研发小组 · v3')
+  assert.deepEqual(posts.map(p=>p.confirmation),[undefined,'first',undefined,'again'])
+  await page.getByRole('button',{name:'切换为英文'}).click()
+  await show('Publish a conclusion')
+  await fit()
+  assert.deepEqual(errors,[])
+  await page.close()
+  console.log(width,colorScheme,'published version, pagination, revocation, late responses and reconfirmation passed')
+}
+try {
+  for (const width of [390,1440]) for (const theme of ['light','dark']) await check(width,theme)
+} finally { await browser.close() }

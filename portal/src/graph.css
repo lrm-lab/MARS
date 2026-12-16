@@ -1,0 +1,63 @@
+.kg { min-width:0; overflow-wrap:anywhere; color:var(--text); line-height:1.55 }
+.kg :is(button,select,input,summary,textarea) {
+  min-height:44px; min-width:44px; max-width:100%; color:inherit; background:var(--canvas);
+  border:1px solid var(--line); padding:.5rem .75rem; border-radius:.6rem; font:inherit;
+}
+.kg :is(button,summary,select) { cursor:pointer }
+.kg button { display:inline-flex; align-items:center; gap:.45rem; justify-content:center }
+.kg :is(button,summary):hover { border-color:var(--accent) }
+.kg button:disabled { opacity:.6; cursor:default }
+.kg :focus-visible { outline:2px solid var(--accent); outline-offset:2px }
+.kg :is(h2,h3) { font-weight:650; line-height:1.4; margin:.65rem 0; font-size:1.2rem }
+.kg h3 { font-size:1.05rem }
+.kg :is(.kg-caption,small) { color:var(--muted); font-size:.88rem }
+.kg small { display:block }
+.kg .kg-link { background:none; color:var(--accent); border:0; padding:.3rem .45rem; text-align:start; text-decoration:underline; text-underline-offset:3px }
+.kg :is(.kg-body,blockquote) { margin:1rem 0; white-space:pre-wrap; line-height:1.75 }
+.kg blockquote { padding:.8rem; background:var(--panel); border-inline-start:3px solid var(--accent) }
+.kg-tools { display:flex; align-items:center; flex-wrap:wrap; gap:.6rem; margin-block:.7rem }
+.kg-tools input[type=search] { flex:1 0 12rem }
+.kg-fields { display:grid; gap:.7rem; margin:1rem 0; min-width:0 }
+.kg-many { grid-template-columns:minmax(12rem,32%) minmax(0,1fr) }
+.kg-facts { max-height:28rem; padding:4px; overflow:auto }
+.kg .kg-facts button { display:grid; text-align:start; justify-content:start; width:100%; gap:.25rem; margin-bottom:.4rem }
+.kg [aria-pressed=true] { color:var(--accent); background:var(--accent-quiet); border-color:var(--accent) }
+.kg-focus,.kg-map { padding:clamp(.8rem,2vw,1.4rem); border:1px solid var(--line); border-radius:1rem; min-width:0 }
+.kg-focus ol { border-inline-start:2px solid var(--line); margin:1rem .45rem; padding-inline-start:1.2rem; list-style:none }
+.kg-focus li { position:relative; padding-block:.5rem }
+.kg-focus li::before { content:""; width:.7rem; height:.7rem; border-radius:50%; background:var(--success); position:absolute; top:.9rem; inset-inline-start:calc(-1.55rem - 1px) }
+.kg-focus li[data-state=historical]::before { background:var(--muted) }
+.kg-focus li[data-state=disputed]::before { background:var(--accent) }
+.kg summary { font-weight:600; margin-block:.4rem }
+.kg-review { padding:.75rem; background:var(--panel); border-radius:.8rem }
+.kg-map { margin-top:1.5rem }
+.kg-viewport {
+  max-height:32rem; overflow:auto; margin-block:.8rem; border-radius:.7rem;
+  background:radial-gradient(var(--line) 1px,transparent 1px) 0 0/18px 18px var(--panel);
+}
+.kg-viewport svg { display:block; max-width:none; margin:auto }
+.kg-viewport line { stroke:var(--muted); stroke-width:1.25; opacity:.55 }
+.kg-viewport .kg-lit { stroke:var(--accent); opacity:1; stroke-width:2 }
+.kg-viewport g { cursor:pointer }
+.kg-viewport rect { fill:var(--canvas); stroke:var(--muted) }
+.kg-viewport [data-kind=entity] rect { fill:var(--accent-quiet); stroke:var(--accent) }
+.kg-viewport g:is(:hover,:focus) rect { stroke-width:3; stroke:var(--accent) }
+.kg-viewport text { font:13px system-ui; fill:var(--text) }
+.kg-viewport .kg-type { font-size:11px; fill:var(--muted) }
+.kg-dim { opacity:.5 }
+.kg-dialog {
+  background:var(--canvas); color:var(--text); margin:auto; width:min(50rem,94vw); padding:clamp(.85rem,3vw,1.75rem);
+  border:1px solid var(--line); border-radius:1rem; max-height:90dvh; overflow:auto; overscroll-behavior:contain;
+}
+.kg-dialog::backdrop { background:rgb(13 20 32/.5) }
+.kg-dialog>.kg-tools { justify-content:end }
+.kg-record .kg-many { grid-template-columns:minmax(0,1fr) }
+.kg-record .kg-facts { max-height:12rem }
+@media (max-width: 56rem) {
+  .kg-many { grid-template-columns:minmax(0,1fr) }
+  .kg-facts { max-height:13rem }
+  .kg-tools :is(input,select) { width:100%; flex:1 1 11rem }
+}
+.kg .kg-tools input[type=date] { width:auto; min-width:10rem }
+.kg .kg-focus,.kg .kg-map { background:var(--paper) }
+.kg .kg-map select { width:100%; text-overflow:ellipsis }

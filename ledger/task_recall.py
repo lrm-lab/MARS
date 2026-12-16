@@ -56,27 +56,32 @@ def inventory(catalog, authorization, *, after=None, space=None):
         raise InvalidAgentToken("Invalid inventory request")
     with closing(catalog.connect()) as db:
         db.execute("BEGIN")
-        grants = """SELECT p.space, p.name, a.role
-            FROM browser_personal_spaces p JOIN spaces s ON s.id=p.space
-            JOIN browser_space_agents a ON a.space=p.space AND a.member=?
-            LEFT JOIN browser_space_members m ON m.space=p.space AND m.member=?
-            WHERE s.kind='shared' AND p.issuer=? AND p.workspace=?
-            AND (p.member=? OR m.member IS NOT NULL)"""
-        args = (agent, requester, issuer, workspace, requester)
-        if space:
-            row = db.execute(grants + " AND p.space=?", (*args, space)).fetchone()
-            return {"items": [dict(row)] if row else []}
-        if after:
-            cursor = db.execute(grants + " AND p.space=?", (*args, after)).fetchone()
-            if not cursor:
-                raise KeyError(after)
-            grants += " AND (p.name, p.space) > (?, ?)"
-            args += (cursor["name"], after)
-        rows = db.execute(grants + " ORDER BY p.name, p.space LIMIT 201", args).fetchall()
-        result = {"items": [dict(row) for row in rows[:200]]}
-        if len(rows) > 200:
-            result["nextAfter"] = rows[199]["space"]
-        return result
+        return shared_grants(db, issuer, workspace, agent, requester, after=after, space=space)
+
+
+def shared_grants(db, issuer, workspace, agent, requester, *, after=None, space=None):
+    """Ordinary Agent grants intersected with the human's own group access."""
+    grants = """SELECT p.space, p.name, a.role
+        FROM browser_personal_spaces p JOIN spaces s ON s.id=p.space
+        JOIN browser_space_agents a ON a.space=p.space AND a.member=?
+        LEFT JOIN browser_space_members m ON m.space=p.space AND m.member=?
+        WHERE s.kind='shared' AND s.workspace=p.workspace AND p.issuer=? AND p.workspace=?
+        AND (p.member=? OR m.member IS NOT NULL)"""
+    args = (agent, requester, issuer, workspace, requester)
+    if space:
+        row = db.execute(grants + " AND p.space=?", (*args, space)).fetchone()
+        return {"items": [dict(row)] if row else []}
+    if after:
+        cursor = db.execute(grants + " AND p.space=?", (*args, after)).fetchone()
+        if not cursor:
+            raise KeyError(after)
+        grants += " AND (p.name, p.space) > (?, ?)"
+        args += (cursor["name"], after)
+    rows = db.execute(grants + " ORDER BY p.name, p.space LIMIT 201", args).fetchall()
+    result = {"items": [dict(row) for row in rows[:200]]}
+    if len(rows) > 200:
+        result["nextAfter"] = rows[199]["space"]
+    return result
 
 
 def task_recall(catalog, authorization, space, data):

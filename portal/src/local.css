@@ -1,0 +1,44 @@
+:root {
+  --canvas:var(--paper);--surface:var(--ground);--panel:var(--paper);
+  --primary:var(--accent);--accent-quiet:var(--accent-light);--on-primary:white;
+  --success:#146a45;--notice:#785418;--shadow:rgb(16 22 30 / 25%);
+}
+#classic {margin-top:8px;border-top:1px solid var(--line)}
+@media(any-pointer:coarse),(max-width:740px) {
+  button, select, .sidebar nav a {min-height:44px;min-width:44px}
+}
+#create {flex:none}
+/* The classic entry does not load this stylesheet. */
+html:lang(en) .brand {font-size:16px;gap:8px}
+.sidebar {overflow-y:auto}
+@media(max-width:700px) {
+  html:lang(en) .sidebar {grid-template-columns:minmax(0,1fr) minmax(94px,35%)}
+  html:lang(en) .brand {padding:0}
+  html:lang(en) #create {padding-inline:9px}
+  html:lang(en) .actions {flex-wrap:wrap}
+  html:lang(en) .panel-head {flex-wrap:wrap}
+  #classic {margin-top:0;border:0}
+}
+@media(prefers-color-scheme:dark) {
+  html:root {
+    color-scheme:dark;
+    --ground:#10171f;--paper:#192430;--text:#edf3fa;--muted:#b1c2d2;
+    --line:#3c5063;--nav:#101e2b;--nav-muted:#bcd0df;
+    --accent:#72deca;--accent-light:#183e40;--on-primary:#092a29;
+    --success:#8bdfb7;--notice:#ffce85;--shadow:rgb(0 0 0 / 50%);
+  }
+  body :is(dialog,kbd,.metric,.graph) {background:var(--paper);border-color:var(--line)}
+  dialog::backdrop {background:rgb(2 9 17 / 72%)}
+  body .primary {color:var(--on-primary)}
+  body :is(input,textarea)::placeholder {color:var(--muted);opacity:1}
+  body :is(.danger,.error),body .lm .danger {color:#ffaba3}
+  .message.user {background:#213246}
+  body .badge {background:#263c5c;color:#c3daff}
+  body .badge:is(.memories,.pi),body .time-cap {background:var(--accent-light);color:var(--accent);border-color:var(--line)}
+  body .badge.library,body .time-cap.uncertain {background:#453320;color:var(--notice);border-color:var(--line)}
+  body .badge.topics {background:#372c50;color:#e1c7ff}
+  body .badge.entity {background:#213d4b;color:#bcdef5}
+  body .time-pick[aria-pressed=true],body .time-cap strong {color:var(--accent)}
+  body .uncertain strong {color:var(--notice)}
+  body .time-step::before {box-shadow:0 0 0 3px var(--paper)}
+}

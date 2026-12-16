@@ -1,0 +1,16 @@
+.lm-open,.lm-compare {display:grid;grid-template-columns:minmax(15rem,32%) minmax(0,1fr);gap:1rem}
+.lm-compare {grid-template-columns:repeat(2,minmax(0,1fr));margin:.8rem 0}
+.lm-detail,.lm-compare>section {background:var(--paper);padding:clamp(.75rem,2vw,1.5rem);border:1px solid var(--line);border-radius:.85rem}
+.lm :is(.lm-list,.lm-detail,.lm-compare>section) {min-width:0}
+.lm .lm-list>button {display:grid;justify-content:start;width:100%;text-align:left;gap:.25rem;margin-bottom:.5rem}
+.lm-list input {width:8rem;flex:1}
+.lm-list>button span {display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.lm-toggle {margin:1rem 0}
+.lm-compare>section {background:var(--ground)}
+.lm .kg-body {max-height:28rem;overflow:auto}
+.lm .actions {flex-wrap:wrap}
+.lm .danger {color:#b13737}
+@media(max-width:62rem) {
+  .lm-open,.lm-compare {grid-template-columns:minmax(0,1fr)}
+  .lm-open>.lm-list {display:none}
+}

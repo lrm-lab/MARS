@@ -6,7 +6,27 @@
 
 **让一个 Agent 的经验，成为整个团队的起点。**　[▶ 观看 58 秒演示](assets/mars-coforge-v5.mp4?raw=true)
 
+## 自己安装 MARS
+
+在本机准备 Git 和 Python 3.10 以上版本，Python 的 SQLite 需支持 FTS5 与 trigram。打开终端运行：
+
+```bash
+git clone https://github.com/lrm-lab/MARS.git
+cd MARS
+python3 -m ledger.server
+```
+
+保持服务运行，在浏览器打开 [MARS](http://127.0.0.1:14243/)，新建一条记忆后用标题搜索，确认可以读回。记忆默认保存在 `~/.local/share/memory-ledger/`，也可用 `--data` 指定持久目录。要让 Pi 或 Codex 使用同一个本机库，按[接入 Agents](#接入-agents)加载 Pi 扩展或安装 Codex hooks 和 MCP。使用自定义目录时，为客户端设置对应的 `LEDGER_DATA`。
+
+Pi 和 Codex 各用私库并访问同一个共享空间时，按[长期接入](LOCAL_TRIAL.md#长期接入)分别授权和配置。
+
 ## 交给 Agent 安装并验收
+
+### 安装并长期使用
+
+> 请在这台机器上按 https://github.com/lrm-lab/MARS#自己安装-mars 安装 MARS，先按仓库的 LOCAL_TRIAL.md 跑隔离验收，再用持久数据目录启动服务并按「接入 Agents」配置我正在用的 Pi 或 Codex，在一个会话里写入测试记忆并在全新会话里召回，最后告诉我 Web 地址、数据目录和验证结果。
+
+### 临时安装并验收
 
 把下面这段发给测试机上的 Agent 即可。第一轮只用一台 Linux 机器，无需第二台服务器或 CoForge 登录。
 
@@ -264,11 +284,7 @@ python3 -m unittest experiments.test_chat_fusion experiments.test_evidence_pack
 
 需要 Python 3.10 或更新版本，并且 Python 自带的 SQLite 支持 FTS5 与 trigram 分词。网页使用原生 HTML、CSS 和 JavaScript。基础服务使用 Python 标准库，互补深搜另有可选依赖。
 
-```bash
-git clone https://github.com/lrm-lab/MARS.git
-cd MARS
-python3 -m ledger.server
-```
+启动命令见[自己安装 MARS](#自己安装-mars)。
 
 默认监听本机，浏览器打开 [MARS](http://127.0.0.1:14243/)。内网部署时，用 `--host` 传入服务器自己的 IPv4 地址，其他设备从该地址访问 14243 端口。内网访问默认使用用户名 `ledger` 和数据目录中的 `web-access-token` 登录。使用 `--no-browser-login` 时，能够连到该服务的设备可以直接读写网页里的记忆。
 

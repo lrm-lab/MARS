@@ -35,7 +35,7 @@ command -v pi codex
 pi --version | grep -Fw 0.84.3
 codex --version | grep -Fw 0.177.3
 python3 tests/scoped_native_smoke.py </dev/null
-python3 tests/scoped_smoke.py -v
+python3 tests/scoped_smoke.py -v </dev/null
 echo 'MARS local trial PASS'
 CHECK
 )

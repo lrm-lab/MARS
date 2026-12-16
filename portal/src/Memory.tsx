@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { ArrowLeft, ChevronLeft, ChevronRight, FileText, LockKeyhole, RefreshCw, Search, Send, Users } from 'lucide-react'
 import { spacesPath as root, type PanelProps } from './api'
+import {CreateNote} from './CreateNote'
 import Publish from './Publish'
 import './memory.css'
 
@@ -46,6 +47,7 @@ function Results({ space, request, t }: PanelProps) {
   const [selection, setSelection] = useState<Entry>()
   const [detail, setDetail] = useState<Entry>()
   const [error, setError] = useState<'access' | 'changed' | 'network'>()
+  const [creating,setCreating] = useState(false)
   const [publishing, setPublishing] = useState(false)
   const [notice, setNotice] = useState('')
   const heading = useRef<HTMLHeadingElement>(null)
@@ -59,6 +61,7 @@ function Results({ space, request, t }: PanelProps) {
     setSelection(undefined)
     setDetail(undefined)
     setPublishing(false)
+    setCreating(false)
     setNotice('')
   }
 
@@ -129,7 +132,7 @@ function Results({ space, request, t }: PanelProps) {
         const result = await request<{ items: PanelProps['space'][] }>(root, {
           signal: controller.signal, cache: 'no-store',
         })
-        if (!controller.signal.aborted && !result.items.some(s => s.space === space.space && s.role === space.role)) {
+        if (!controller.signal.aborted && !result.items.some(s => s.space === space.space && s.role === space.role && s.owner === space.owner && s.kind === space.kind)) {
           fail({ status: 403 })
         }
       } catch (reason) {
@@ -145,7 +148,7 @@ function Results({ space, request, t }: PanelProps) {
       window.clearInterval(timer)
       window.removeEventListener('focus', check)
     }
-  }, [request, space.space, space.role, error])
+  }, [request, space.space, space.role, space.owner, space.kind, error])
 
   useEffect(() => {
     if (selection) heading.current?.focus()
@@ -164,6 +167,11 @@ function Results({ space, request, t }: PanelProps) {
         placeholder={hint} onChange={event => setInput(event.target.value)} /></label>
       <button className="mem-primary">{t('搜索', 'Search')}</button>
     </form>
+    {!error && page && space.kind==='user' && space.owner && space.role==='write' && <>
+      <button type="button" onClick={()=>setCreating(true)}>{t('新建个人记忆','New private memory')}</button>
+      {creating && <CreateNote path={path} t={t} request={request} space={space} denied={fail}
+        close={()=>setCreating(false)} saved={()=>{setInput('');setTitlesOnly(false);search('')}}/>}
+    </>}
     {error ? <div className="mem-message" role="alert">
       <p>{error === 'access' ? t('空间不可用或访问权限已变化。', 'Space unavailable or access changed.')
         : error === 'changed' ? t('当前版本不可用，请重新查询。', 'This version is unavailable. Search again.')

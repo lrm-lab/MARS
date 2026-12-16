@@ -1,5 +1,7 @@
 # MARS Web
 
+The signed-in owner of a writable user space can create private notes. An ambiguous save retries the identical request ID. Group publication stays a separate preview and confirmation. The hosted API has no browser endpoints for editing, deleting or restoring private versions, or reading the full body of a specific publication. The portal never substitutes a local record or mutable group detail.
+
 This is the static workspace UI. Build with Node 24 and Bun 1.4.5 from this directory.
 
 ```sh

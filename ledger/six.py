@@ -30,7 +30,7 @@ def history(store, space, collection, source, base):
                    t.state AS topic_state,
                    (SELECT count(*) FROM topic_sources s WHERE s.topic=e.id) AS topic_source_count
             FROM entries e LEFT JOIN topic_reviews t ON t.topic=e.id
-            WHERE e.space=? AND (?='' OR e.collection=?) AND (?='' OR e.source=?)
+            WHERE e.collection!='withdrawn' AND e.space=? AND (?='' OR e.collection=?) AND (?='' OR e.source=?)
               AND (t.state IS NULL OR t.state!='dismissed')
               AND NOT EXISTS (SELECT 1 FROM consolidated_memories d WHERE d.duplicate=e.id)
             ORDER BY e.updated_at DESC, e.id LIMIT ?""",

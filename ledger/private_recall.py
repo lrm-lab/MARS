@@ -16,6 +16,7 @@ from .private_owner import briefing
 from .private_records import decode_document
 from .private_startup import selected, selection
 from .store import Store, string
+from .revisions import history_hits, revision_input
 
 
 def scope_of(conversations):
@@ -43,13 +44,20 @@ def capture(client, session, cwd, transcript, reply=""):
             return result
 
 
+def sample(entry, space, links):
+    origin = links.get((entry["key"], entry["revision"]))
+    row = dict(source="private", title=entry["title"], body=entry["content"],
+               key=entry["key"], revision=entry["revision"], provenance=entry["source"])
+    if origin and origin["scope"] == entry.get("conversationId"):
+        row.update(session=origin["session"], message_id=origin["message"],
+                   time=origin["sent"], signal=origin["signal"], client=origin["client"])
+    key = sha256(json.dumps([space, entry["key"], row], sort_keys=True).encode()).hexdigest()
+    return dict(id=key, space=space, **row)
+
+
 def samples(records, space, scope):
     """Read only active structured heads before tokenizing or embedding."""
     result = {}
-    def add(origin, **row):
-        key = sha256(json.dumps([space, origin, row], sort_keys=True).encode()).hexdigest()
-        result[key] = dict(id=key, space=space, **row)
-
     with records.store.connect() as db:
         db.execute("BEGIN")
         records.require_writes(db)
@@ -61,13 +69,8 @@ def samples(records, space, scope):
             entry, _ = decode_document(r["document"])
             if entry.get("conversationId") not in (None, scope) or entry["status"] != "active":
                 raise PermissionError("Private head changed")
-            origin = links.get((entry["key"], entry["revision"]))
-            meta = {}
-            if origin and origin["scope"] == entry.get("conversationId"):
-                meta = dict(session=origin["session"], message_id=origin["message"],
-                            time=origin["sent"], signal=origin["signal"], client=origin["client"])
-            add(entry["key"], source="private", title=entry["title"], body=entry["content"],
-                key=entry["key"], revision=entry["revision"], provenance=entry["source"], **meta)
+            row = sample(entry, space, links)
+            result[row["id"]] = row
     return result
 
 
@@ -191,6 +194,42 @@ def rank(rows, query, model):
         return dict(mode=mode, signal_counts=counts, selection=selection, fallback=fallback, items=items)
 
 
+def private_history(records, space, scope, args):
+    """A history handle is not an active hit or a grant to read original messages."""
+    with records.store.connect() as db:
+        db.execute("BEGIN")
+        records.require_writes(db)
+        links = origins(db, scope)
+
+        def versions():
+            for row in db.execute("""SELECT r.document,h.revision AS head,c.state AS head_state,
+                    lead(r.document) OVER (PARTITION BY r.key ORDER BY r.updated_at,r.revision) AS following
+                FROM private_revisions r JOIN private_heads h ON r.key=h.key
+                JOIN private_revisions c ON (h.key,h.revision)=(c.key,c.revision)
+                WHERE (r.conversation IS NULL OR r.conversation=?)
+                AND c.conversation IS r.conversation""", (scope,)):
+                entry, _ = decode_document(row["document"])
+                if entry.get("conversationId") not in (None, scope):
+                    raise PermissionError("Private history changed")
+                if entry["status"] != "active":
+                    continue
+                following = decode_document(row["following"])[0] if row["following"] else {}
+                yield dict(sample(entry, space, links), recorded_until=following.get("updatedAt"),
+                           ended_by=following.get("memoryChange"),
+                           version=entry["revision"], updated_at=entry["updatedAt"],
+                           state="current" if row["head"] == entry["revision"] else "historical",
+                           head_state="current" if row["head_state"] == "active" else "withdrawn",
+                           head_version=row["head"], provenance=entry["source"], change=entry.get("memoryChange"))
+        if "version" in args:
+            if args.keys() != {"id", "version"}:
+                raise ValueError("Use only id and version for a historical read")
+            for item in versions():
+                if item["id"] == args["id"] and item["version"] == args["version"]:
+                    return item
+            raise KeyError("Unknown memory version")
+        return history_hits(versions(), args["query"])
+
+
 def tool(client, session, cwd, name, args):
     """Do not accept a binding, conversation, model or path from tool arguments."""
     path = Path(os.environ["MARS_PRIVATE_STARTUP"])
@@ -208,7 +247,33 @@ def tool(client, session, cwd, name, args):
             return records.execute(dict(operation="save", key="note-" + uuid4().hex,
                                         revision="new", conversationId=scope, title=args["title"],
                                         content=args["body"], kind=args.get("kind", "fact"), source=client, applicability=""))
+        audit = (name == "ledger_search" and args.get("include_history") is True
+                 or name == "ledger_read" and "version" in args)
+        if audit or name == "ledger_revise":
+            if cfg["runtime"].get("revisions") is not True:
+                raise PermissionError("Private revisions disabled")
+            if audit:
+                return private_history(records, cfg["space"], scope, args)
         rows = samples(records, cfg["space"], scope)
+        if name == "ledger_revise":
+            if not session and cfg["sessions"].get(client):
+                raise PermissionError("Session required")
+            row = rows[args["id"]]
+            if args.get("expected_version") != row["revision"]:
+                raise ValueError("Private memory changed")
+            _, event, edit = revision_input({k: v for k, v in args.items() if k != "id"}, private=True)
+            current = records.get(row["key"], conversation=scope)
+            # Scoped instructions must never replace a global preference.
+            if current.get("conversationId") != scope:
+                raise PermissionError("Revise in the original scope")
+            if edit and current["title"] == current["content"]:
+                edit.setdefault("title", edit["body"][:100])
+            changed = records.save(
+                row["key"], row["revision"], archive=not edit, conversation=scope,
+                fields={**current, "title": edit.get("title", current["title"]),
+                        "content": edit.get("body", ""), "source": client},
+                change={**event, "client": client})
+            return {"key": row["key"], "version": changed["revision"], "state": changed["status"]}
         if name == "ledger_read":
             row = rows[args["id"]]
             if args.get("message_id") and args["message_id"] != row.get("message_id"):
@@ -220,7 +285,7 @@ def tool(client, session, cwd, name, args):
                 if selection(path) != cfg or row != samples(records, cfg["space"], scope).get(row["id"]):
                     raise PermissionError("Source access changed")
                 return result
-            return row
+            return {**row, "version": row["revision"]}
         if name != "ledger_search":
             raise ValueError("Unavailable in private memory")
         query = string(args["query"], "query", 400, True)

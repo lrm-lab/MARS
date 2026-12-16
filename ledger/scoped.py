@@ -14,7 +14,7 @@ from time import monotonic, time
 from urllib.parse import parse_qs, urlsplit
 import uuid
 
-from . import app_evidence, hosted_search
+from . import app_evidence, hosted_search, revisions
 from .browser_spaces import ApplicationChanged, BrowserSpaces, PERSONAL_SPACES, SCHEMA as BROWSER_SPACE_SCHEMA
 from .coforge_app import APP_PREFIX, MANIFEST_PATH, manifest
 from .coforge_identity import (
@@ -378,7 +378,7 @@ class ScopedHandler(JsonHandler):
             self.respond()
         except LoginDenied as error:
             self.result(401, {"error": str(error)})
-        except (ApplicationChanged, PreviewChanged, MirrorConflict, RevisionConflict, RequestIdConflict) as error:
+        except (revisions.Conflict, ApplicationChanged, PreviewChanged, MirrorConflict, RevisionConflict, RequestIdConflict) as error:
             self.result(409, {"error": str(error)})
         except PrivateWriteFrozen as error:
             self.result(503, {"error": str(error)})
@@ -508,6 +508,13 @@ class ScopedHandler(JsonHandler):
                 result = status(store, source)
             self.result(200, result)
             return
+        if not app_only and self.command == "POST" and path.endswith("/revise"):
+            target = ENTRY_ROUTE.fullmatch(path.removesuffix("/revise"))
+            if target and target[2] and not url.query:
+                space, key = target.groups()
+                kind = catalog.authorize(authorization, space, {"write"})
+                self.result(200, self.revise(catalog.store(space), space, kind, key, self.read_memory()))
+                return
         match = ENTRY_ROUTE.fullmatch(path)
         write = self.command == "POST"
         if match is None or (write and match[2]) or self.command not in {"GET", "POST"}:
@@ -523,8 +530,52 @@ class ScopedHandler(JsonHandler):
             item["space"] = space
             self.result(200, item)
         else:
+            if not app_only and kind in ("user", "agent") and url.query:
+                query = parse_qs(url.query, max_num_fields=4)
+                if query.keys() & {"version", "include_history"}:
+                    catalog.authorize(authorization, space, {"write"})
+                    result = self.audit(store, space, entry, query)
+                    catalog.authorize(authorization, space, {"write"})
+                    self.result(200, result)
+                    return
             result = self.read_entries(store, space, kind, entry, url.query, app_only=app_only)
             self.result(200, result)
+
+    @staticmethod
+    def audit(store, space, entry, query):
+        if any(len(v) != 1 for v in query.values()):
+            raise ValueError("Repeated history parameters")
+        if entry and set(query) == {"version"}:
+            return {**revisions.read_version(store, "default", entry, query["version"][0]), "space": space}
+        if (not entry and query.get("include_history") == ["1"]
+                and not query.keys() - {"q", "include_history", "limit", "offset"}):
+            result = revisions.search_history(store, "default", query["q"][0],
+                                               limit=query.get("limit",[12])[0], offset=query.get("offset",[0])[0])
+            for hit in result["items"]:
+                hit["space"] = space
+            return result
+        raise ValueError("Invalid history query")
+
+    @staticmethod
+    def revise(store, space, kind, key, data):
+        if kind == "shared":
+            expected, event, edit = revisions.revision_input(data)
+            with store.connect() as db:
+                current = db.execute("""SELECT e.title,p.revision FROM publications p JOIN entries e ON p.entry=e.id
+                    WHERE p.entry=? AND e.collection='memories'""", (key,)).fetchone()
+            if current is None:
+                raise ValueError("Only a published conclusion can be proposed for revision")
+            if current["revision"] != expected:
+                raise revisions.Conflict("Read the latest published version")
+            if edit:
+                edit.setdefault("title", current["title"])
+                string(edit["title"], "title", 200, True)
+                string(edit["body"], "body", 4000, True)
+            return {"published": False, "requires_publisher_confirmation": True,
+                    "proposal": {"target": space, "entry": key, "expected_version": expected, **event, **edit}}
+        if kind not in ("user", "agent"):
+            raise ValueError("Revision unavailable")
+        return {**revisions.revise(store, "default", key, data, client="space", scoped=True), "space": space}
 
     def respond_mcp(self, authorization, space, raw_query, app):
         origin = self.headers.get("Origin")
@@ -559,8 +610,18 @@ class ScopedHandler(JsonHandler):
                               "error": {"code": -32600, "message": "Invalid MCP request"}})
             return
         store = self.server.catalog.store(space)
-        reply = mcp_reply(request, space=space,
-                          read=lambda entry, query: self.read_entries(store, space, kind, entry, query),
+        def read(entry, query):
+            params = parse_qs(query)
+            if params.keys() & {"version", "include_history"}:
+                if not writable or kind not in ("user", "agent"):
+                    raise ValueError("History not available in this Space")
+                page = self.audit(store, space, entry, params)
+                self.server.catalog.authorize(authorization, space, {"write"})
+                return page
+            return self.read_entries(store, space, kind, entry, query)
+
+        reply = mcp_reply(request, space=space, read=read,
+                          revise=lambda key, data: self.revise(store, space, kind, key, data),
                           write=(lambda data: {**save_memory(store, data), "space": space}) if writable else None)
         if reply is None:
             self.result(202, b"")

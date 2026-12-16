@@ -1317,8 +1317,11 @@ async function showDetail(id, messageId = "") {
         const versions = await api("entries/" + encodeURIComponent(id) + "/versions");
         versionsList.replaceChildren(...(versions.length ? versions.map(version => {
           const panel = h("details", "subsection");
-          panel.append(h("summary", "", timestamp(version.change_time) + " · " + version.snapshot.title),
+          panel.append(h("summary", "", "v" + version.revision + " · " + timestamp(version.change_time) + " · " + version.snapshot.title),
             h("p", "prose", version.snapshot.body));
+          if (version.snapshot._change?.reason) {
+            panel.append(h("p", "meta", t("变更原因 · ", "Reason · ") + version.snapshot._change.reason));
+          }
           if (item.collection === "topics") {
             const sources = version.snapshot.sources || [];
             if (sources.length) panel.append(h("div", "actions", ...sources.map(source =>

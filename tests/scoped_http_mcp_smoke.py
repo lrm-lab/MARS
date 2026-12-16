@@ -59,6 +59,32 @@ class ScopedHttpMcpSmoke(unittest.TestCase):
     def tool_content(result):
         return json.loads(result["content"][0]["text"])
 
+    def test_revision_scopes_and_read_grant(self):
+        self.space = self.catalog.create_space("testing", "user", "individual")["space"]
+        write = self.catalog.issue(self.space, "individual", "write")
+        read = self.catalog.issue(self.space, "individual", "read")
+        saved = self.tool_content(self.call(write, "mars_remember", {"title":"weekly","body":"Monday"}))
+        key = saved["id"]
+        args = dict(id=key, expected_version=saved["version"], action="correct", reason="rescheduled", body="Friday")
+        self.assertTrue(self.call(read, "mars_revise", args)["isError"])
+        self.assertEqual(self.tool_content(self.call(write, "mars_revise", args))["version"],2)
+        self.assertTrue(self.call(write, "mars_revise", args)["isError"])
+        past = dict(q="Monday", include_history=True)
+        self.assertTrue(self.call(read,"mars_search",past)["isError"])
+        self.assertTrue(self.call(read,"mars_read",dict(id=key,version=1))["isError"])
+        self.assertFalse(self.tool_content(self.call(read,"mars_search",dict(q="Monday")))["items"])
+        self.assertEqual(self.tool_content(self.call(write,"mars_search",past))["items"][0]["version"],1)
+        cfg = profile(self.root,self.url,"owner",{"me":(write,True)})
+        tools, (old, receipt, history) = call_tools(cfg, [
+            ("mars_read", dict(space="me",id=key,version=1)),
+            ("mars_revise", dict(space="me",id=key,expected_version=2,action="withdraw",reason="cancelled")),
+            ("mars_search", dict(space="me",q="weekly",include_history=True))])
+        self.assertIn("mars_revise",tools)
+        self.assertEqual(old["body"], "Monday")
+        self.assertEqual(receipt["state"],"withdrawn")
+        self.assertEqual(len(history["items"]),2)
+        self.assertTrue(self.call(read,"mars_read",dict(id=key))["isError"])
+
     def test_remote_handoff_reuses_existing_receipts_and_space_permissions(self):
         status, reply = self.request(self.space, self.reader, "initialize", params={"protocolVersion": "2025-11-25"})
         self.assertEqual((status, reply["id"], reply["result"]["protocolVersion"]), (200, 17, "2025-11-25"))

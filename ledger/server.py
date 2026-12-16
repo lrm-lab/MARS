@@ -11,6 +11,7 @@ import tempfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote, urlsplit
 
+from . import revisions
 from .adapters import normalize
 from .intelligence import Intelligence, ModelClient
 from .protocol import DATA, ROOT
@@ -155,6 +156,8 @@ class Handler(JsonHandler):
             data = self.read_data() if method in ("POST", "PATCH", "DELETE") else {}
             response, headers = self.route(method, resource, query, data)
             return self.result(200, response, headers=headers)
+        except revisions.Conflict as error:
+            return self.result(409, {"error": str(error)})
         except KeyError as error:
             return self.result(404, {"error": str(error.args[0])})
         except (ValueError, TypeError, sqlite3.IntegrityError) as error:
@@ -203,6 +206,18 @@ class Handler(JsonHandler):
                 result = knowledge.timeline(space, entry=query.get("entry", ""), axis=query.get("axis", "event"),
                                             until=query.get("until", ""), query=query.get("q", ""),
                                             offset=query.get("offset", 0))
+            case "GET", ["search"] if query.get("include_history") in ("true", "1"):
+                if query.get("collection") not in (None, "", "memories"):
+                    raise ValueError("Version search is for memories only")
+                result = revisions.search_history(db, space, query.get("q", ""), source=query.get("source", ""),
+                                                  limit=query.get("limit", 12), offset=query.get("offset", 0))
+            case "GET", ["entries", entry_id] if "version" in query:
+                result = revisions.read_version(db, space, entry_id, query["version"])
+            case "POST", ["entries", entry_id, "revise"]:
+                client = query.get("client", "local")
+                if client not in ("local", "pi", "codex"):
+                    raise ValueError("Unknown client")
+                result = revisions.revise(db, space, entry_id, data, client=client)
             case "GET", ["search"]:
                 result = intelligence.search(space, query.get("collection", ""), query.get("q", ""),
                                    query.get("source", ""), query.get("limit", 50), query.get("offset", 0), query.get("mode", ""))

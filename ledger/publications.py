@@ -3,6 +3,7 @@ from contextlib import closing
 from hashlib import sha256
 import hmac
 import json
+from . import revisions
 from .store import string
 
 SCHEMA = """
@@ -34,12 +35,22 @@ def recipients(db, target):
 
 
 def publish(viewer, source, entry, data):
-    if not isinstance(data, dict) or set(data) not in (
-            {"target", "title", "body"}, {"target", "title", "body", "confirmation"}):
+    if not isinstance(data, dict):
         raise ValueError("Expected a destination and a manual conclusion")
-    target = string(data["target"], "target", 36, True)
-    title = string(data["title"], "title", 200, True)
-    body = string(data["body"], "body", 4000, True)
+    target = string(data.get("target"), "target", 36, True)
+    history = set(data) == {"target", "history"} and data["history"] is True
+    action = data.get("action")
+    withdrawal = action == "withdraw"
+    fields = {"target", "entry", "action", "expected_version", "reason"} if action else {"target"}
+    if not withdrawal:
+        fields.update(("title", "body"))
+    if not history and set(data) - {"confirmation"} != fields:
+        raise ValueError("Expected a conclusion or a revision proposal")
+    if action:
+        expected_version, event, _ = revisions.revision_input(
+            {k:v for k,v in data.items() if k not in ("target", "entry", "confirmation")})
+    title = "" if history or withdrawal else string(data["title"], "title", 200, True)
+    body = "" if history or withdrawal else string(data["body"], "body", 4000, True)
     confirmation = data.get("confirmation")
     if "confirmation" in data and (not isinstance(confirmation, str) or not confirmation.isascii()):
         raise ValueError("Invalid confirmation")
@@ -63,6 +74,27 @@ def publish(viewer, source, entry, data):
             revision = row["revision"] if row else 0
             preview = {"title": title, "body": body, "group": group["name"],
                        "recipients": audience, "revision": revision}
+            if history:
+                if not row:
+                    return {"items": []}
+                current = shared.need_entry(db, row["entry"])
+                items = []
+                if current["collection"] == "memories":
+                    items.append({"version": revision, "state": "current", "title": current["title"],
+                                  "body": current["body"], "recorded_from": current["updated_at"]})
+                for past in db.execute("""SELECT * FROM versions WHERE entry=?
+                        ORDER BY revision DESC LIMIT 100""", (row["entry"],)):
+                    old = json.loads(past["snapshot"])
+                    if old["collection"] == "memories" and old["body"]:
+                        items.append({"version": past["revision"], "state": "historical",
+                                      "title": old["title"], "body": old["body"],
+                                      "recorded_from": old["updated_at"], "recorded_until": past["change_time"],
+                                      "ended_by": old.get("_change")})
+                return {"entry": row["entry"], "version": revision, "items": items}
+            if action:
+                if not row or row["entry"] != data["entry"]:
+                    raise PreviewChanged("Choose the original publication")
+                preview.update(event, entry=row["entry"], expected_version=expected_version)
             stamp = sha256(canonical(dict(record))).hexdigest()
 
             def sign(number):
@@ -70,16 +102,33 @@ def publish(viewer, source, entry, data):
                 return hmac.new(catalog.preview_key, payload, sha256).hexdigest()
 
             expected = sign(revision)
+            if (confirmation is not None and row and hmac.compare_digest(confirmation, row["confirmation"])
+                    and hmac.compare_digest(confirmation, sign(revision - 1))):
+                return receipt(row["entry"], revision, withdrawal)
+            if action and (revision != expected_version or shared.need_entry(db, row["entry"])["collection"] != "memories"):
+                raise PreviewChanged("Publication changed. Preview again.")
             if confirmation is None:
                 return {**preview, "confirmation": expected}
-            if (row and hmac.compare_digest(confirmation, row["confirmation"])
-                    and hmac.compare_digest(confirmation, sign(revision - 1))):
-                return {"published": True, "revision": revision, "entry": row["entry"]}
             if not hmac.compare_digest(expected, confirmation):
                 raise PreviewChanged("Publication changed. Preview again.")
-            published = shared.save_entry(db, {"title": title, "body": body},
-                                          row["entry"] if row else None)
+            if action:
+                published = row["entry"]
+                revisions.change(db, shared, published, {"title": title, "body": body},
+                                 {**event, "client": "publisher"})
+            else:
+                if row:
+                    # A fresh, independently confirmed publication after a withdrawal.
+                    db.execute("UPDATE entries SET collection='memories' WHERE id=? AND collection='withdrawn'",
+                               (row["entry"],))
+                published = shared.save_entry(db, {"title": title, "body": body},
+                                              row["entry"] if row else None)
             db.execute("""INSERT INTO publications VALUES (?, ?, ?, ?)
                 ON CONFLICT(binding) DO UPDATE SET revision=excluded.revision,
                 confirmation=excluded.confirmation""", (binding, published, revision + 1, expected))
-            return {"published": True, "revision": revision + 1, "entry": published}
+            return receipt(published, revision + 1, withdrawal)
+
+
+def receipt(entry, revision, withdrawal):
+    if withdrawal:
+        return {"published": False, "withdrawn": True, "entry": entry, "revision": revision}
+    return {"published": True, "entry": entry, "revision": revision}

@@ -38,8 +38,8 @@ def selection(path):
     } or type(profile["version"]) is not int or profile["version"] != 1:
         raise ValueError("Invalid startup profile")
     runtime = profile.get("runtime", {})
-    if (not isinstance(runtime, dict) or runtime.keys() - {"capture", "tools", "sessionsRoot", "model", "sourceSessions", "backupSessions"}
-            or not all(type(runtime.get(flag, False)) is bool for flag in ("capture", "tools"))
+    if (not isinstance(runtime, dict) or runtime.keys() - {"capture", "tools", "revisions", "sessionsRoot", "model", "sourceSessions", "backupSessions"}
+            or not all(type(runtime.get(flag, False)) is bool for flag in ("capture", "tools", "revisions"))
             or not isinstance(runtime.get("sessionsRoot", {}), dict)
             or not isinstance(runtime.get("model", {}), dict)
             or not all(isinstance(v, str) for v in runtime.get("model", {}).values())):

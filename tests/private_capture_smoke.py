@@ -53,6 +53,32 @@ class Retention(OwnerFixture):
     def backup(self, session):
         return capture.backup_snapshot(self.profile, "codex", session, str(self.root))
 
+    def test_explicit_revision_grant_and_private_history(self):
+        self.tool("remember", title="客户周报", body="周一提交")
+        first = self.hit()
+        old = self.tool("read", id=first["id"])
+        args = dict(id=old["id"], expected_version=old["version"], action="correct", reason="新决定", body="周五提交")
+        with self.assertRaises(PermissionError):
+            self.tool("revise", **args)
+        self.runtime["revisions"] = True
+        save(self.profile, self.cfg)
+        receipt = self.tool("revise", **args)
+        second = self.tool("read", id=self.hit()["id"])
+        self.assertEqual((second["version"], second["body"]), (receipt["version"], "周五提交"))
+        with self.assertRaises(KeyError):
+            self.tool("revise", **args)
+        self.tool("revise", id=second["id"], expected_version=second["version"], action="withdraw", reason="撤回")
+        self.assertFalse(self.tool("search", query="周报")["items"])
+        past = self.tool("search", query="周一", include_history=True)["items"][0]
+        self.assertEqual(past["head_state"], "withdrawn")
+        self.assertEqual(self.tool("read", id=past["id"], version=past["version"])["body"], "周一提交")
+        with self.assertRaises(ValueError):
+            self.tool("read", id=past["id"], version=past["version"], original=True)
+        self.runtime["revisions"] = False
+        save(self.profile, self.cfg)
+        with self.assertRaises(PermissionError):
+            self.tool("search", query="周报", include_history=True)
+
     def test_only_selected_conversation(self):
         logs = StringIO()
         with redirect_stderr(logs), redirect_stdout(logs):

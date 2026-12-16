@@ -374,7 +374,7 @@ pi --no-extensions -e "$PWD/connectors/pi.ts"
 
 要与已有的 Pi 扩展一起加载，去掉 `--no-extensions`。长期使用可以把扩展文件链接到当前 Pi 的扩展目录。沿用两套带自动保存的插件时，两边会各自保存对话。
 
-打开新 Pi 会话时读取启动简报、置顶记忆和当前项目的近期决策。回合结束时同步当前分支里用户和助手的文字，也会在切换、压缩或关闭前补同步。连续回合使用服务端确认过的增量，检查点冲突时重试完整快照。Pi 提供 `ledger_search`、`ledger_read`、`ledger_remember`、`ledger_working_memory` 和 `ledger_synthesize` 工具。
+打开新 Pi 会话时读取启动简报、置顶记忆和当前项目的近期决策。回合结束时同步当前分支里用户和助手的文字，也会在切换、压缩或关闭前补同步。连续回合使用服务端确认过的增量，检查点冲突时重试完整快照。Pi 提供 `ledger_search`、`ledger_read`、`ledger_remember`、`ledger_revise`、`ledger_working_memory` 和 `ledger_synthesize` 工具。
 
 ### Codex
 
@@ -385,7 +385,7 @@ python3 -m ledger codex-hooks
 codex mcp add memory-ledger -- python3 "$PWD/connectors/codex_mcp.py"
 ```
 
-使用 `python3 -m ledger codex-hooks --home /path/to/codex-home` 可以生成隔离配置。重启 Codex，在 `/hooks` 审核 MARS 的命令。记忆库运行时，`SessionStart` 注入简报，`UserPromptSubmit` 根据续接语句提示去查历史，`Stop` 和 `SessionEnd` 更新同一个会话记录。MCP 和 Pi 使用相同的工具名：`ledger_search`、`ledger_read`、`ledger_remember`、`ledger_working_memory` 和 `ledger_synthesize`。原先的 MCP 短名仍可调用。
+使用 `python3 -m ledger codex-hooks --home /path/to/codex-home` 可以生成隔离配置。重启 Codex，在 `/hooks` 审核 MARS 的命令。记忆库运行时，`SessionStart` 注入简报，`UserPromptSubmit` 根据续接语句提示去查历史，`Stop` 和 `SessionEnd` 更新同一个会话记录。MCP 和 Pi 使用相同的工具名：`ledger_search`、`ledger_read`、`ledger_remember`、`ledger_revise`、`ledger_working_memory` 和 `ledger_synthesize`。原先的 MCP 短名仍可调用。
 
 Codex 的 `[mcp_servers.memory-ledger]` 支持 `default_tools_approval_mode = "writes"`，允许搜索和读取直通，并保留对显式写记忆工具的审核。Hooks 有独立的信任设置。配置项见 [Codex 配置参考](https://learn.chatgpt.com/docs/config-file/config-reference)。
 
@@ -401,6 +401,23 @@ python3 -m ledger import-history codex --limit 20 --apply
 ```
 
 网页的「连接与备份」也接受一个 Pi 或 Codex JSONL 文件，先预览再导入。会话以来源和原生会话 ID 去重，文件修改时间用于判断版本。命令行导入与实时采集共用一套索引。删除会话后，该会话的标记会阻止运行中的连接器重新导入。不同编辑器的会话格式由各自适配器解析。
+
+### 更正、撤回和查旧版本（主干源码）
+
+问“周报现在周几交”时，默认查询当前记忆。问“原来周一交，后来怎么改了”时，指定历史检索。已经安装的旧发行包需要升级到含此改动的版本，服务与连接器需配套更新。
+
+| 用途 | Pi 和 Codex 本机工具 | 参数示例 |
+|---|---|---|
+| 读当前版 | `ledger_read` | `{"id":"记忆ID"}`，取返回的 `version` |
+| 更正 | `ledger_revise` | `{"id":"记忆ID","expected_version":1,"action":"correct","title":"周报时间","body":"周五交","reason":"评审会改期"}` |
+| 用旧文字查找 | `ledger_search` | `{"query":"周一","include_history":true}` |
+| 按版回读 | `ledger_read` | `{"id":"命中ID","version":1}` |
+| 撤回 | `ledger_revise` | `{"id":"记忆ID","expected_version":2,"action":"withdraw","reason":"停止收集周报"}` |
+
+- 只在用户明确更正或撤回时写入。更正要提交完整新正文，旧标题含过时信息时也要更新标题。可附同一空间的新 `origin` 和 `origin_message`。未给新依据时，旧引用留在旧版。版号冲突时先重读并核对，不能盲重试。客户端可能要求批准写入。
+- 本机 HTTP 对应 `POST /api/entries/{id}/revise?space=default`、`GET /api/search?q=周一&include_history=1` 和 `GET /api/entries/{id}?version=1`。历史模式只搜索记忆标题和正文，按完整词、中文相邻字对、当前状态和时间排序。显式审计在授权空间内扫描，不把历史送入向量模型。结果给出命中版本、最新版本和撤回状态。记录时间表示入库时间，不等同于事实发生时间。
+- 撤回保留历史，不自动恢复前版。旧对话、独立笔记、手写简报或旧专题里可能仍有原话。删除与撤回不同，删除会连同版本记录一起移除。单独绑定的 Agent 私库要在已有 `runtime.tools` 基础上开启 `runtime.revisions`，版本为内容摘要，使用搜索返回的 ID 和对应版本。历史权限不包含原始消息或会话备份权限。
+- 独立 Space 的工具名为 `mars_search`（关键词参数 `q`）、`mars_read`、`mars_revise`。可写个人或 Agent 空间支持对本空间写入的记忆修订。小组写入端对已发布结论只能生成提议，返回的 `proposal` 不会自动送达或生效。将其交给原发布者，核对组、共享 ID 和版号，在新版网页从原个人记录进入“向小组发布结论”，选择目标组后点“查看发布历史与撤回”。原发布者可查最近 100 个旧版本，选择更正或撤回，填写原因并预览确认。也可由原发布者通过原发布接口提交提议，再带确认值提交。受众或版号变化需重新核对。只读客户端和标准 App 不能据此读取旧正文或私有出处。普通小组笔记与上游团队镜像不走这个更正入口。
 
 ## 日常使用
 

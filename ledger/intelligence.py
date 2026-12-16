@@ -180,7 +180,7 @@ class Intelligence:
         with self.store.connect() as db:
             pending = list(db.execute("""SELECT e.id, c.vectors FROM entries e
                 LEFT JOIN embedding_cache c ON c.entry=e.id AND c.model=?
-                WHERE (c.stamp IS NULL OR c.stamp!=e.updated_at)
+                WHERE e.collection!='withdrawn' AND (c.stamp IS NULL OR c.stamp!=e.updated_at)
                 AND (?=0 OR (e.collection='memories' AND e.source='publication'))
                 ORDER BY e.updated_at LIMIT 6""",
                 (self.model.index_key, publications_only)))
@@ -597,7 +597,7 @@ class Intelligence:
         for row in db.execute("""SELECT e.*, c.vectors, r.state AS topic_state FROM embedding_cache c
             JOIN entries e ON c.entry=e.id AND c.stamp=e.updated_at
             LEFT JOIN topic_reviews r ON r.topic=e.id
-            WHERE c.model=? AND e.space=? AND (?='' OR e.collection=?) AND (?='' OR e.source=?)
+            WHERE e.collection!='withdrawn' AND c.model=? AND e.space=? AND (?='' OR e.collection=?) AND (?='' OR e.source=?)
             AND NOT EXISTS (SELECT 1 FROM topic_reviews r WHERE r.topic=e.id AND r.state='dismissed')
             AND NOT EXISTS (SELECT 1 FROM consolidated_memories d WHERE d.duplicate=e.id)""",
             (self.model.index_key, space, collection, collection, source, source)):

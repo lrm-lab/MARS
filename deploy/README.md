@@ -4,6 +4,8 @@ This container serves the MARS portal, its collaboration spaces and the CoForge 
 It does not publish the local Ledger interface, administrative operations, raw Space API,
 personal Agent transfers or MCP. The local command keeps its loopback listener.
 
+For the optional PostgreSQL backend, see [offline migration and rollback](postgres.md).
+
 For the existing staging gateway and volume, use the [independent staging procedure](staging/README.md).
 
 ## Prepare the application

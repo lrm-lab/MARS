@@ -659,8 +659,12 @@ class Store:
             db.execute("""INSERT OR IGNORE INTO suppressed_crystals(space,cluster)
                 SELECT space,cluster FROM topic_reviews WHERE topic=?""", (entry_id,))
         db.execute("UPDATE entries SET origin_message=NULL WHERE origin=?", (entry_id,))
-        db.execute("DELETE FROM entry_fts WHERE id=?", (entry_id,))
+        self.unindex(db, entry_id)
         db.execute("DELETE FROM entries WHERE id=?", (entry_id,))
+
+    @staticmethod
+    def unindex(db, entry_id):
+        db.execute("DELETE FROM entry_fts WHERE id=?", (entry_id,))
 
     def versions(self, entry_id):
         with self.connect() as db:

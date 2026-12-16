@@ -13,7 +13,7 @@ trap 'test -n "$work" && rm -r -- "$work"' EXIT
 # The temporary root stays private. Copied application code must be readable by UID 10001.
 umask 022
 git archive "$rev" -- deploy ledger portal web tests/hosted_mount.mjs \
-  requirements-coforge.txt requirements-deep6.txt | tar -xf - -C "$work"
+  requirements-coforge.txt requirements-deep6.txt requirements-postgres.txt | tar -xf - -C "$work"
 cd "$work"
 bash deploy/build-web.sh
 umask 077

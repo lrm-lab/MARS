@@ -61,12 +61,12 @@ def refresh(catalog, config, *, read_roster=source_roster):
             raise ValueError("Expected an Agent allowlist")
         allowed = {uuid_argument(agent, "approved Agent ID") for agent in allowed}
     with closing(catalog.connect()) as db, db:
-        db.execute("BEGIN IMMEDIATE")
+        catalog.begin_write(db, space)
         generation = reserve_channel_refresh(db, issuer, workspace, space, channel)
 
     agents = roster_agents(read_roster(target), workspace, channel)
     with closing(catalog.connect()) as db, db:
-        db.execute("BEGIN IMMEDIATE")
+        catalog.begin_write(db, space)
         result = replace_channel_grants(db, issuer, workspace, space, generation,
                                         agents if allowed is None else agents & allowed, seconds)
         if not result.get("superseded"):

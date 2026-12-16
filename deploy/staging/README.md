@@ -15,7 +15,7 @@ deployment workflow is needed to build or run this image.
    loopback ports. It does not touch the live app, external network or data volume.
    Record the final two lines with the release record. Do not rebuild that tag
    during the rollout. A local image ID is specific to this Docker daemon.
-2. Install `compose.yaml`, `hosted.yaml`, `search.yaml`, `clients.yaml` and `check.sh` from this revision
+2. Install `compose.yaml`, `hosted.yaml`, `search.yaml`, `clients.yaml`, `postgres.yaml` and `check.sh` from this revision
    in the independent staging project directory. Use a private directory, for
    example `/home/deploy/mars-staging`. Keep credentials out of the checkout.
    Save only the two non-secret image assignments in `image.env` there. Verify the
@@ -125,7 +125,9 @@ sign-in. Refresh a deep link and verify the expected workspace and user.
 Check an old `/#workspace=…&member=…&kind=agent&role=read` invitation in a
 signed-out tab. Verify no grant occurs until an owner explicitly selects a group
 and confirms. Also test a new join request with a second synthetic identity.
-Roll back with the previous pinned image and the same volume if necessary.
+For SQLite image rollback, keep the previous pinned image and volume.
+For a database switch, follow the [offline PostgreSQL procedure](../postgres.md).
+After PostgreSQL writes, export and verify a fresh volume before resuming SQLite.
 
 Approved device trials append `-f clients.yaml` after `-f hosted.yaml` and any
 search override. It only enables the published-client feature. The operator

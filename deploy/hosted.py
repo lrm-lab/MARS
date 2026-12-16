@@ -76,6 +76,19 @@ class HostedHandler(ScopedHandler):
         self.result(404, {"error": "Endpoint not found"})
 
 
+def open_catalog(directory, verifier):
+    storage = os.environ.get("MARS_STORAGE", "sqlite")
+    if storage == "sqlite":
+        return SpaceCatalog(directory, coforge=verifier)
+    if storage != "postgres" or os.environ.get("MARS_MODE") != "hosted":
+        raise SystemExit("Unsupported hosted storage configuration")
+    from ledger.postgres import PostgresCatalog, read_config
+    try:
+        return PostgresCatalog(directory, read_config(), coforge=verifier)
+    except Exception:
+        raise SystemExit("Hosted PostgreSQL unavailable or not initialized") from None
+
+
 def main():
     app = manifest(os.environ["APP_ORIGIN"])
     if sys.argv[1:] == ["check"]:
@@ -95,6 +108,9 @@ def main():
                 page = connection.getresponse()
                 if page.status != 200 or not page.read():
                     raise SystemExit("MARS portal is unavailable")
+                if os.environ.get("MARS_STORAGE") == "postgres":
+                    from ledger.postgres import health_check
+                    health_check()
         finally:
             connection.close()
         return
@@ -107,7 +123,7 @@ def main():
     else:
         raise SystemExit("Expected hosted or registration mode")
     os.umask(0o077)
-    catalog = SpaceCatalog("/data", coforge=verifier)
+    catalog = open_catalog("/data", verifier)
     catalog.published_clients = bool(login) and os.environ.get("MARS_PUBLISHED_CLIENTS") == "enabled"
     stop = threading.Event()
     if os.environ.get("MARS_SEARCH") == "enabled":
@@ -124,6 +140,8 @@ def main():
             server.serve_forever()
         finally:
             stop.set()
+            if hasattr(catalog, "close"):
+                catalog.close()
 
 
 if __name__ == "__main__":

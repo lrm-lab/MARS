@@ -3,10 +3,11 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 export MARS_IMAGE=${MARS_IMAGE:-mars-staging:fixture}
-for mode in registration hosted search clients search-clients; do
+for mode in registration hosted search clients search-clients postgres postgres-search-clients; do
   files=(-f compose.yaml)
   if [[ "$mode" != registration ]]; then files+=(-f hosted.yaml); fi
-  if [[ "$mode" == search* ]]; then files+=(-f search.yaml); fi
+  if [[ "$mode" == postgres* ]]; then files+=(-f postgres.yaml); fi
+  if [[ "$mode" == *search* ]]; then files+=(-f search.yaml); fi
   if [[ "$mode" == *clients ]]; then files+=(-f clients.yaml); fi
   docker compose "${files[@]}" config --format json | python3 -c '
 import json,sys
@@ -28,11 +29,13 @@ assert env["COFORGE_ISSUER"]=="https://staging.coforge.cn/oidc"
 assert env["APP_ORIGIN"]=="https://mars-staging.coforge.cn"
 assert env["COFORGE_CLIENT_ID"]=="mars-staging"
 assert env["MARS_MODE"]==("registration" if mode=="registration" else "hosted")
-assert env["MARS_SEARCH"]==("enabled" if mode.startswith("search") else "disabled")
+assert env["MARS_SEARCH"]==("enabled" if "search" in mode else "disabled")
 assert env.get("MARS_PUBLISHED_CLIENTS") == ("enabled" if mode.endswith("clients") else None)
 required=[] if mode=="registration" else ["mars_client_secret"]
-if mode.startswith("search"): required.append("mars_search")
-assert sorted(s["source"] for s in app.get("secrets",[]))==required
+if "search" in mode: required.append("mars_search")
+assert env.get("MARS_STORAGE","sqlite")==("postgres" if mode.startswith("postgres") else "sqlite")
+if mode.startswith("postgres"): required.append("mars_postgres")
+assert sorted(s["source"] for s in app.get("secrets",[]))==sorted(required)
 for key in required:
     assert config["secrets"][key]["file"].endswith("/secrets/"+key)
 print(mode, "configuration passed")

@@ -63,6 +63,12 @@ jobs:
         run: |
           bash ../deploy/build-web.sh
           LEDGER_PLAYWRIGHT="$RUNNER_TEMP/web/node_modules/playwright" npm test
+          export MARS_LOCAL_WEB=1 LEDGER_PLAYWRIGHT="$RUNNER_TEMP/web/node_modules/playwright"
+          node ../tests/web_smoke.mjs
+          node ../tests/deep_web.mjs
+          node graph.test.mjs
+          node records.test.mjs
+          node locale.test.mjs
       - name: Test Pi and Codex with local inference fixtures
         run: |
           npm install --prefix "$RUNNER_TEMP/clients" --ignore-scripts --no-audit --no-fund \

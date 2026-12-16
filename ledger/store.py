@@ -541,9 +541,16 @@ class Store:
             saved_id = self.save_entry(db, data, entry_id)
         return self.get(saved_id)
 
+    @staticmethod
+    def check_edit(old, data):
+        if (("expected_space" in data and old.get("space") != data["expected_space"]) or
+                ("expected_updated_at" in data and old.get("updated_at") != data["expected_updated_at"])):
+            raise ValueError("记录已变化，请刷新后重新核对。")
+
     def save_entry(self, db, data, entry_id=None):
         timestamp = now()
         old = self.unpack(self.need_entry(db, entry_id)) if entry_id else {}
+        self.check_edit(old, data)
         def val(key, default=""):
             return data.get(key, old.get(key, default))
         collection = old.get("collection") or data.get("collection", "memories")
@@ -638,8 +645,10 @@ class Store:
             (entry_id, stamp, json.dumps({**profile, "recorded_at": now()}, ensure_ascii=False)))
         Knowledge(self).prune_reviews(db, entry_id)
 
-    def delete(self, entry_id):
+    def delete(self, entry_id, expected=None):
         with self.connect(write=True) as db:
+            if expected:
+                self.check_edit(dict(self.need_entry(db, entry_id)), expected)
             self.delete_entry(db, entry_id)
 
     def delete_entry(self, db, entry_id):

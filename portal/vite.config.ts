@@ -1,3 +1,8 @@
 import { defineConfig } from 'vite'
 import tailwindcss from '@tailwindcss/vite'
-export default defineConfig({ base: '/app/', plugins: [tailwindcss()] })
+import { buildLocal } from './build-local.mjs'
+
+export default defineConfig({
+  base: '/app/',
+  plugins: [tailwindcss(), { name: 'personal-web', apply: 'build', writeBundle: buildLocal }],
+})

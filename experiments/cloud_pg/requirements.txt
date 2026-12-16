@@ -1,0 +1,5 @@
+-r ../../requirements-coforge.txt
+-r ../../requirements-deep6.txt
+cryptography==51.0.1
+psycopg[binary]==3.3.10
+psycopg-pool==3.3.4

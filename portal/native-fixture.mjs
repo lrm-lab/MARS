@@ -10,8 +10,10 @@ import assert from 'node:assert/strict'
 export async function nativeTest(test) {
   const {chromium} = createRequire(import.meta.url)(process.env.LEDGER_PLAYWRIGHT || 'playwright')
   const data = await mkdtemp(join(tmpdir(),'mars-local-web-'))
-  const app = spawn('python3',['-m','ledger.server','--port','0','--data',data],{
-    cwd:resolve(import.meta.dirname,'..'),stdio:['ignore','pipe','inherit'],
+  const installed = process.env.MARS_TEST_BIN
+  const app = spawn(installed || 'python3',[...(installed ? ['serve'] : ['-m','ledger.server']),
+    '--port','0','--data',data],{
+    cwd:installed ? data : resolve(import.meta.dirname,'..'),stdio:['ignore','pipe','inherit'],
     env:{...process.env, LEDGER_AUTO_CRYSTAL:'0', LEDGER_AUTO_KNOWLEDGE:'0', LEDGER_AUTO_DISTILL:'0',
       LEDGER_CHAT_MODEL:'', LEDGER_EMBED_MODEL:''}
   })
@@ -19,7 +21,7 @@ export async function nativeTest(test) {
   try {
     const [line] = await once(createInterface({input:app.stdout}),'line')
     const origin = line.split(' ').at(-1)
-    browser = await chromium.launch()
+    browser = await chromium.launch({executablePath:process.env.LEDGER_CHROMIUM})
     const base = await browser.newPage({locale:'zh-CN'})
     await base.goto(origin)
     const api = (path,data,method=data?'POST':'GET')=>base.evaluate(async ({path,method,data})=>{

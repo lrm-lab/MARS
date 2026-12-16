@@ -13,9 +13,11 @@ const root = path.resolve(import.meta.dirname, "..");
 const data = await mkdtemp(path.join(tmpdir(), "ledger-web-test-"));
 const testHost = process.env.LEDGER_TEST_HOST || "127.0.0.1";
 const noLogin = process.env.LEDGER_TEST_NO_BROWSER_LOGIN === "1";
-const app = spawn("python3", ["-m", "ledger.server", "--host", testHost, "--port", "0", "--data", data,
+const installed = process.env.MARS_TEST_BIN;
+const app = spawn(installed || "python3", [...(installed ? ["serve"] : ["-m", "ledger.server"]),
+  "--host", testHost, "--port", "0", "--data", data,
   ...(noLogin ? ["--no-browser-login"] : [])], {
-  cwd: root, stdio: ["ignore", "pipe", "inherit"],
+  cwd: installed ? data : root, stdio: ["ignore", "pipe", "inherit"],
 });
 let browser;
 try {

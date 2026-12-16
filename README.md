@@ -297,6 +297,23 @@ PDF 和 XLSX 需给服务使用的 Python 环境安装 `python3 -m pip install -
 
 **Pi 和 Codex。** 调用 `ledger_search` 后，使用 `ledger_read(id)` 取得 `file_references`，再用 `ledger_read(id, reference_id)` 读取所需片段。续读传入上一页的 `next_offset` 作为 `offset`。只有 `available` 带正文。引用状态可区分未核对、已变更、缺失、撤权和读取失败。客户端无需提供本机路径。引用表只存定位信息和版本指纹。模型、客户端会话或已开启的对话采集可能保留用户或工具已引用的内容，解除关联无法撤回这些副本。
 
+### 首次设置模型
+
+如需向量和六路检索，在仓库根目录、同一 Python 环境中运行以下命令。普通启动不会下载模型。
+
+```bash
+python3 -m pip install -r requirements-deep6.txt
+python3 -m ledger setup-models
+```
+
+引导仅监听本机临时端口。没有桌面的内网服务器可运行 `python3 -m ledger setup-models --terminal`。退出用 Ctrl+C。它不修改系统配置、现有记忆、Agent 绑定或团队权限。
+
+- **使用本机模型**。先[安装并启动 Ollama](https://ollama.com/download)。引导会[检查本机清单](https://docs.ollama.com/api/tags)，列出缺少的 [Qwen3 Embedding 0.6B](https://ollama.com/library/qwen3-embedding:0.6b) 和 [Qwen2.5 3B](https://ollama.com/library/qwen2.5:3b)，确认后才[下载](https://docs.ollama.com/api/pull)。两者合计约 2.54 GB，实际以仓库版本为准。请核对 Ollama 所在卷的可用空间。取消时等待当前请求或进度更新，已下载文件保留。断网后重新检测，已安装的模型会跳过。离线环境可先在 Ollama 导入同名模型。
+- **使用已有内网或云端服务**。按[模型配置](#语义检索和知识问答)设置环境变量，再选择验证已有服务。此路径不下载模型。验证会向指定服务发送合成样本，可能计费。只在允许该服务处理实际记忆时才启动正式服务。
+- **核对结果**。临时库写入 12 条样本，实际生成向量、查询、排序并核对 10 条原文。各路计数可能为零。没有向量命中或只运行了基础检索时不会报六路通过。CES 单列选择状态。测试反映当前连接和流程，不衡量模型质量，也不会切换 Pi、Codex 或 CoForge Agent 的来源。
+
+验证后按页面给出的命令启动。使用本机组合时运行 `python3 -m ledger.server --ollama`，它只用上述两个本机模型，不复用远端模型密钥。使用已有服务时在同一环境中运行 `python3 -m ledger.server`。在网页搜索中选择六路或互补深搜。运行时的模型故障仍可能导致某次检索降级。
+
 ## 接入 Agents
 
 ### Pi

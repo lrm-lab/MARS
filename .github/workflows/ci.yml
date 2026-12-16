@@ -58,6 +58,7 @@ jobs:
           LEDGER_PLAYWRIGHT="$RUNNER_TEMP/web/node_modules/playwright" node tests/local_sources_web.mjs
           LEDGER_PLAYWRIGHT="$RUNNER_TEMP/web/node_modules/playwright" node tests/deep_web.mjs
           LEDGER_PLAYWRIGHT="$RUNNER_TEMP/web/node_modules/playwright" node tests/hosted_app.mjs
+          LEDGER_PLAYWRIGHT="$RUNNER_TEMP/web/node_modules/playwright" node tests/setup_web.mjs
       - name: Build and exercise the MARS Web portal
         working-directory: portal
         run: |

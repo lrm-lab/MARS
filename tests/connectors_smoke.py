@@ -120,7 +120,9 @@ class InferenceFixture(BaseHTTPRequestHandler):
             scoped_save = "PI_SCOPED_SAVE" in prompts
             scoped_read = "PI_SCOPED_READ" in prompts
             space = scoped_space(prompts)
-            if "VERIFY_FILE_LINK" in prompts:
+            if "PRIVATE_WEEKLY_TRACE" in prompts:
+                call = None if outputs else ("ledger_search", {"query": "周报"})
+            elif "VERIFY_FILE_LINK" in prompts:
                 call = file_recall(self.server, outputs)
             elif scoped_save:
                 call = None if outputs else ("mars_remember", {"space": space, "title": "Amber note",
@@ -163,7 +165,9 @@ class InferenceFixture(BaseHTTPRequestHandler):
             space = scoped_space(prompts)
             cross = "CODEX_RECALL_PI" in prompts or raw or explicit
             query = "Copper rehearsal" if explicit else "PI_LEDGER_TEST_REPLY"
-            if "VERIFY_FILE_LINK" in prompts:
+            if "PRIVATE_WEEKLY_TRACE" in prompts:
+                call = None if outputs else ("ledger_search", {"query": "周报"})
+            elif "VERIFY_FILE_LINK" in prompts:
                 call = file_recall(self.server, outputs)
             elif "CODEX_PRIVATE_PROBE" in prompts:
                 if not outputs:

@@ -9,11 +9,11 @@ import threading
 from unittest.mock import patch
 from uuid import uuid4
 
-from connectors_smoke import ROOT, InferenceFixture, configure_codex, cli
+from connectors_smoke import ROOT, InferenceFixture, configure_codex, cli, search_results
 from private_startup_smoke import OwnerFixture, FIELDS, setup_profile, save
 
 
-def exercise(owner, provider):
+def clients(owner, provider):
     cfg = setup_profile(owner)
     root = owner.root
     profile = root / "startup.json"
@@ -54,6 +54,13 @@ stream_max_retries = 0
           "--provider", "ledger-fixture", "--model", "ledger-fixture", "-p"]
     codex = ["codex", "exec", "--skip-git-repo-check", "--dangerously-bypass-hook-trust",
              "--sandbox", "read-only", "--color", "never"]
+    return cfg, profile, env, pi, codex
+
+
+def exercise(owner, provider):
+    root = owner.root
+    cfg, profile, env, pi, codex = clients(owner, provider)
+
     def run(command):
         first = len(provider.requests)
         cli([*command, "Check fixture"], env, root)
@@ -129,7 +136,67 @@ stream_max_retries = 0
     print("Stopped clients omit private history. No native capture.")
 
 
-if __name__ == "__main__":
+def exercise_changes(owner, provider, client):
+    """Only CLI prompts write memory. Inspect cold requests and actual tool responses."""
+    root = owner.root
+    cfg, profile, env, pi, codex = clients(owner, provider)
+    command = pi if client == "pi" else codex
+    sessions = root / client / "sessions"
+    cfg["runtime"] = dict(tools=True, capture=True, sessionsRoot={client: str(sessions)})
+    save(profile, cfg)
+    if client == "codex":
+        with (root / "codex/config.toml").open("a") as config:
+            config.write(f"""
+[mcp_servers.memory-ledger]
+command = {json.dumps(sys.executable)}
+args = [{json.dumps(str(ROOT / "connectors/codex_mcp.py"))}, "--private"]
+startup_timeout_sec = 10
+default_tools_approval_mode = "writes"
+[mcp_servers.memory-ledger.env]
+MARS_PRIVATE_STARTUP = {json.dumps(str(profile))}
+PYTHONPATH = {json.dumps(env["PYTHONPATH"])}
+""")
+
+    old, new, other = "以后周报用中文", "以后周报改为法文", "以后邮件用日语"
+
+    def check(stage, expected, keep_other):
+        first = len(provider.requests)
+        cli([*command, "PRIVATE_WEEKLY_TRACE"], env, root)
+        requests = provider.requests[first:]
+        brief = json.dumps(requests[0], ensure_ascii=False)
+        outputs = [m for m in requests[-1].get("messages", []) if m["role"] == "tool"]
+        outputs += [m for m in requests[-1].get("input", []) if m.get("type") == "function_call_output"]
+        results = list(search_results(outputs))
+        assert len(results) == 1, (client, stage, outputs)
+        hits = [hit["title"] for hit in results[0]]
+        visible = [rule for rule in (old, new) if rule in brief]
+        print(json.dumps(dict(client=client, cold_start=stage, brief=visible, email=other in brief,
+                              ledger_search=hits), ensure_ascii=False), flush=True)
+        assert visible == hits == expected and (other in brief) == keep_other
+        for rule in (old, new):
+            if rule not in expected:
+                assert rule not in json.dumps(results, ensure_ascii=False)
+
+    cli([*command, old], env, root)
+    transcript = next(sessions.rglob("*.jsonl"))
+    if client == "pi":
+        resume = [*pi, "--session", str(transcript)]
+    else:
+        session = json.loads(transcript.read_text().splitlines()[0])["payload"]["id"]
+        resume = [*codex, "resume", session]
+    check("original", [old], False)
+    for prompt in (other, "今天午饭吃面", "更正：" + new):
+        cli([*resume, prompt], env, root)
+    check("corrected", [new], True)
+    withdrawal = "撤回周报用法文的要求" if client == "codex" else "撤回上一条周报语言偏好"
+    for prompt in ("你好", "多谢", withdrawal):
+        cli([*resume, prompt], env, root)
+    check("withdrawn", [], True)
+    assert len(owner.memory("list", archived=True)["entries"]) == 2
+    assert not (root / "ledger").exists()
+
+
+def run_fixture(test, *args):
     owner = OwnerFixture()
     owner.setUp()
     try:
@@ -137,8 +204,14 @@ if __name__ == "__main__":
             provider.requests = []
             threading.Thread(target=provider.serve_forever, daemon=True).start()
             try:
-                exercise(owner, provider)
+                test(owner, provider, *args)
             finally:
                 provider.shutdown()
     finally:
         owner.doCleanups()
+
+
+if __name__ == "__main__":
+    run_fixture(exercise)
+    for name in ("pi", "codex"):
+        run_fixture(exercise_changes, name)

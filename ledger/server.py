@@ -14,6 +14,7 @@ from urllib.parse import parse_qs, unquote, urlsplit
 from .adapters import normalize
 from .intelligence import Intelligence
 from .protocol import DATA, ROOT
+from .local_sources import LocalSources, memory_hash
 from .review import list_drafts, review_draft
 from .store import Store
 
@@ -149,7 +150,21 @@ class Handler(JsonHandler):
         knowledge = intelligence.knowledge
         space = query.get("space", "default")
         headers = None
+        sources = getattr(self.server, "local_sources", None)
         match method, resource:
+            case "GET", ["entries", entry_id, "references", ref] if sources:
+                result = sources.passage(entry_id, space, reference=ref, offset=int(query.get("offset", "0")))
+            case "GET" | "POST" | "DELETE", ["entries", entry_id, "references"] if sources:
+                # Connectors can follow a linked citation, never browse or expand the allowlist.
+                session = self.headers.get("X-Ledger-Session", "")
+                if not session or not hmac.compare_digest(session.encode(), self.server.browser_token.encode()):
+                    raise KeyError("Open the local web page to manage sources")
+                if method == "GET":
+                    result = sources.listing(entry_id, space, owner=True)
+                elif method == "DELETE":
+                    result = sources.remove(entry_id, space, data["id"])
+                else:
+                    result = sources.passage(entry_id, space, draft=data)
             case "GET", ["health"]:
                 result = {"status": "ok", "models": intelligence.model.configured(), "auto_distill": intelligence.auto_distill,
                           "auto_knowledge": intelligence.auto_knowledge, "auto_crystal": intelligence.auto_crystal,
@@ -188,6 +203,9 @@ class Handler(JsonHandler):
                         if points:
                             result["summaries"].append(points)
                 if result["collection"] == "memories":
+                    if sources and result["space"] == space:
+                        result["file_references"] = sources.listing(entry_id, space)["references"]
+                        result["reference_version"] = memory_hash(result)
                     items, _, _, _, _, claims = knowledge.read(result["space"], active_only=True)
                     pairs = knowledge.conflicts(result["space"], items, claims)
                     evolution = knowledge.evolution(items, claims, pairs)
@@ -272,6 +290,8 @@ def main():
     parser.add_argument("--host", default="127.0.0.1", help="IPv4 address to listen on")
     parser.add_argument("--no-browser-login", action="store_true", help="Let browsers on the listening network open the web interface directly")
     parser.add_argument("--data", type=type(DATA), default=DATA)
+    parser.add_argument("--source-manifest", type=type(DATA),
+                        help="Opt in to local file citations from a per-Space JSON allowlist (loopback only)")
     parser.add_argument("--verbose", action="store_true")
     args = parser.parse_args()
     try:
@@ -280,10 +300,13 @@ def main():
             raise ValueError
     except ValueError:
         parser.error("--host must be a specific IPv4 address")
+    if args.source_manifest and (not address.is_loopback or os.name != "posix"):
+        parser.error("Local file citations require a loopback listener on a POSIX host")
     logging.basicConfig(level=logging.INFO)
     store = Store(args.data / "ledger.db")
     with ThreadingHTTPServer((args.host, args.port), Handler) as server:
         server.store = store
+        server.local_sources = LocalSources(store, args.source_manifest) if args.source_manifest else None
         server.token = load_token(args.data)
         server.browser_token = secrets.token_urlsafe(32)
         server.web_token = load_token(args.data, "web-access-token") if not (address.is_loopback or args.no_browser_login) else ""

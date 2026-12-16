@@ -39,6 +39,7 @@ jobs:
       - name: Test Spaces, CoForge identity, transfers and MCP
         run: |
           python3 -m pip install -r requirements-coforge.txt -r requirements-deep6.txt
+          python3 -m pip install -r requirements-sources.txt reportlab==4.5.1
           python3 -c "from ledger.six import tokenizer; tokenizer()"
           for test in tests/*_smoke.py; do
             case "$test" in
@@ -54,6 +55,7 @@ jobs:
           npm install --prefix "$RUNNER_TEMP/web" --ignore-scripts --no-audit --no-fund playwright@1.58.2
           "$RUNNER_TEMP/web/node_modules/.bin/playwright" install --with-deps --only-shell chromium
           LEDGER_PLAYWRIGHT="$RUNNER_TEMP/web/node_modules/playwright" node tests/web_smoke.mjs
+          LEDGER_PLAYWRIGHT="$RUNNER_TEMP/web/node_modules/playwright" node tests/local_sources_web.mjs
           LEDGER_PLAYWRIGHT="$RUNNER_TEMP/web/node_modules/playwright" node tests/deep_web.mjs
           LEDGER_PLAYWRIGHT="$RUNNER_TEMP/web/node_modules/playwright" node tests/hosted_app.mjs
       - name: Test Pi and Codex with local inference fixtures

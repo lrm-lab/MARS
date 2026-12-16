@@ -105,9 +105,12 @@ class CoForgeVerifier:
 def set_modes(db, issuer, workspace, agent, *, personal=None, team=None):
     if personal is None and team is None:
         raise ValueError("Supply a personal or team setting")
+    # Both databases store these optional switches as integer flags.
+    personal = None if personal is None else int(personal)
+    team = None if team is None else int(team)
     db.execute("""INSERT INTO coforge_agent_settings VALUES (?, ?, ?, coalesce(?, 0), coalesce(?, 0))
         ON CONFLICT(issuer, workspace, agent) DO UPDATE SET
-            personal=coalesce(?, personal), team=coalesce(?, team)""",
+            personal=coalesce(?, coforge_agent_settings.personal), team=coalesce(?, coforge_agent_settings.team)""",
                (issuer, workspace, agent, personal, team, personal, team))
     row = db.execute("""SELECT personal, team FROM coforge_agent_settings
         WHERE issuer=? AND workspace=? AND agent=?""", (issuer, workspace, agent)).fetchone()
@@ -140,7 +143,7 @@ def reserve_channel_refresh(db, issuer, workspace, space, channel):
                   (space, channel, issuer, workspace)).fetchone() is None:
         raise ValueError("Space is not bound to the specified CoForge channel")
     row = db.execute("""INSERT INTO coforge_roster_generations (space, generation) VALUES (?, 1)
-        ON CONFLICT(space) DO UPDATE SET generation=generation+1 RETURNING generation""", (space,)).fetchone()
+        ON CONFLICT(space) DO UPDATE SET generation=coforge_roster_generations.generation+1 RETURNING generation""", (space,)).fetchone()
     return row["generation"]
 
 

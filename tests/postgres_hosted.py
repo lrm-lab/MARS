@@ -1,5 +1,5 @@
 """Run the same signed-login and published-only contracts against disposable PostgreSQL."""
-from contextlib import contextmanager
+from contextlib import closing, contextmanager, ExitStack
 import os
 import unittest
 from unittest.mock import patch
@@ -8,6 +8,8 @@ from uuid import uuid4
 import psycopg
 from psycopg import sql
 
+import coforge_access_sync_smoke as access
+import coforge_identity_smoke as identity
 import coforge_login_smoke as login
 import hosted_search_smoke
 import team_source_smoke
@@ -41,26 +43,32 @@ class Contracts(unittest.TestCase):
         with database() as dsn:
             with psycopg.connect(dsn) as conn:
                 pg_schema.create(conn, pg_schema.CATALOG)
-            catalogs = []
+            with ExitStack() as stack:
+                def factory(root, **kwargs):
+                    return stack.enter_context(closing(PostgresCatalog(root, dsn, **kwargs)))
 
-            def factory(root, **kwargs):
-                catalog = PostgresCatalog(root, dsn, **kwargs)
-                catalogs.append(catalog)
-                return catalog
-
-            try:
-                with patch.object(login, "SpaceCatalog", factory), patch.object(team_source_smoke, "SpaceCatalog", factory):
-                    case.debug()
-            finally:
-                for catalog in catalogs:
-                    catalog.close()
+                for module in (login, identity, access, team_source_smoke):
+                    stack.enter_context(patch.object(module, "SpaceCatalog", factory))
+                stack.callback(case.doCleanups)
+                case.debug()
 
 
-for suite in (login.BrowserLoginSmoke, hosted_search_smoke.HostedSearch, published_clients_smoke.PublishedClients, team_source_smoke.Choice):
-    for method in unittest.defaultTestLoader.getTestCaseNames(suite):
-        setattr(Contracts, method, lambda self, cls=suite, name=method: self.run_contract(cls(name)))
+def add_contracts():
+    for suite in (login.BrowserLoginSmoke, hosted_search_smoke.HostedSearch,
+                  published_clients_smoke.PublishedClients, team_source_smoke.Choice, access.AccessSyncSmoke):
+        for method in unittest.defaultTestLoader.getTestCaseNames(suite):
+            setattr(Contracts, method, lambda self, cls=suite, name=method: self.run_contract(cls(name)))
+    # No local Agent-private transfer or private store activation in the hosted API.
+    for method in ("test_standard_hosted_dispatch_never_injects_task_recall",
+                   "test_hosted_app_lists_only_authorized_spaces_and_uses_signed_identity",
+                   "test_overlapping_groups_revoke_independently",
+                   "test_signed_identity_and_independent_switches",
+                   "test_wrong_tokens_fail_closed",
+                   "test_inventory_paginates_tied_names_and_rechecks_both_grants_by_id"):
+        setattr(Contracts, method, lambda self, name=method: self.run_contract(identity.IdentitySmoke(name)))
 
-del suite
+
+add_contracts()
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

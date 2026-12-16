@@ -44,3 +44,18 @@ Group owners can review human applications and separately revoke member, ordinar
 The Clients tab lists the current user's own connections. Each new Pi or Codex grant requests only published conclusions in the selected shared group, using #16 with its explicit server opt-in. If unavailable there is no fallback to broader access. Store the one-time value before switching tabs. Hidden or unmounted panels discard it. Revoking one device uses its grant ID. Legacy grants keep their original access.
 
 Run node management.test.mjs from this directory after building, or use npm test to include navigation, legacy invitations and search. These Chromium tests use simulated API results.
+
+### Team source adapter
+
+The portal defaults to native team memory. A saved preference never authorizes access, changes a private preference or proves that the host has applied the choice. The deployed browser login currently has no Agent session adapter. Without one the control stays unavailable.
+
+A trusted server adapter on `browser_login.team_sources` provides four operations.
+
+- `candidates(issuer, workspace, owner)` lists candidate Agent IDs and labels from server-held sessions. Labels are for display only.
+- `live_userinfo(binding)` reads fresh information for the bound Agent, including its human owner. Each list, read, preview and confirmation verifies ownership. A stale identity snapshot cannot authorize a switch.
+- `restart_required(binding, source, space)` returns the host's decision before confirmation. An unknown decision prevents saving.
+- `receipt(binding, revision)` supplies authenticated team status. Only a matching receipt can confirm activation.
+
+The group must be available to both the human and the ordinary Agent. App reader grants alone do not qualify. Selecting a source never triggers automatic recall. Keep using explicit Space queries for published content when the full audience cannot be verified. Runtime readers must recheck authorization for each query.
+
+After building the portal, run `python3 tests/team_source_smoke.py` and `python3 tests/team_source_browser.py` from the repository root. Set LEDGER_PLAYWRIGHT to the installed Playwright module path. These tests use synthetic identities, temporary SQLite databases and loopback HTTP.

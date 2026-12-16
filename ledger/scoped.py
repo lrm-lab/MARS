@@ -709,6 +709,19 @@ class ScopedHandler(JsonHandler):
         member = self.headers.get("X-MARS-Member")
         if member is not None and member != profile["sub"]:
             raise RequestError(412, "The active CoForge member has changed")
+        if space is None and raw_query.startswith("team="):
+            from .team_source import team_request
+            if not expected or not member or self.command not in ("GET", "POST"):
+                raise RequestError(412, "Expected the current user and workspace")
+            body = self.read_memory() if self.command == "POST" else None
+            if self.command == "POST" and not isinstance(body, dict):
+                raise ValueError("Expected a team source choice")
+            try:
+                data = team_request(catalog, login, profile, raw_query, body)
+            except PermissionError:
+                raise RequestError(403, "Unable to verify team source access") from None
+            self.result(200, data)
+            return
         viewer = BrowserSpaces(catalog, login.verifier.issuer, profile)
         if resource == "entries" and self.command == "GET":
             with closing(catalog.connect()) as db:
@@ -725,6 +738,8 @@ class ScopedHandler(JsonHandler):
             raise RequestError(404, "Endpoint not found")
         elif space is None and self.command == "GET":
             data = {"items": viewer.list()}
+            if getattr(login, "team_sources", None) is not None:
+                data["teamSources"] = True
             for item in data["items"]:
                 if item["space"] in catalog.group_search:
                     item["published_search"] = True

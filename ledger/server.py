@@ -303,7 +303,7 @@ class Handler(JsonHandler):
     do_GET = do_POST = do_PATCH = do_DELETE = dispatch
 
 
-def main():
+def main(*, model_help="Run python3 -m ledger setup-models for a guided check."):
     parser = argparse.ArgumentParser(description="Run the local Memory Ledger server")
     parser.add_argument("--port", type=int, default=14243)
     parser.add_argument("--host", default="127.0.0.1", help="IPv4 address to listen on")
@@ -327,10 +327,10 @@ def main():
     if args.ollama:
         from .model_setup import inventory, local_settings
         if inventory() != []:
-            parser.error("Local Ollama or models unavailable. Run python3 -m ledger setup-models")
+            parser.error(f"Local Ollama or models unavailable. {model_help}")
         model = ModelClient(local_settings())
     if not all(model.configured().values()):
-        logging.info("Six-way search is not configured. Run python3 -m ledger setup-models for a guided check.")
+        logging.info("Six-way search is not configured. %s", model_help)
     store = Store(args.data / "ledger.db")
     with ThreadingHTTPServer((args.host, args.port), Handler) as server:
         server.store = store

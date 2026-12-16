@@ -11,18 +11,28 @@ from .adapters import session_files, snapshot
 from .protocol import ROOT, SPACE, call
 
 
-def configure_codex(home):
-    home.mkdir(parents=True, exist_ok=True)
+def configure_codex(home, *, base=None, remove=False):
     hooks_file = home / "hooks.json"
+    if remove and not hooks_file.exists():
+        return hooks_file
+    home.mkdir(parents=True, exist_ok=True)
     hooks = json.loads(hooks_file.read_text()) if hooks_file.exists() else {}
     if not isinstance(hooks, dict) or not isinstance(hooks.setdefault("hooks", {}), dict):
         raise ValueError("Unsupported hooks.json format")
-    base = shlex.join([sys.executable, str(ROOT / "connectors/codex_hook.py")])
+    base = base or shlex.join([sys.executable, str(ROOT / "connectors/codex_hook.py")])
     for name, timeout in (("SessionStart", 4), ("UserPromptSubmit", 3), ("Stop", 10), ("SessionEnd", 3)):
         command = f"{base} {name}"
+        entry = {"hooks": [{"type": "command", "command": command, "timeout": timeout}]}
+        if remove:
+            group = hooks["hooks"].get(name, [])
+            if entry in group:
+                group.remove(entry)
+                if not group:
+                    del hooks["hooks"][name]
+            continue
         group = hooks["hooks"].setdefault(name, [])
         if not any(handler.get("command") == command for item in group for handler in item["hooks"]):
-            group.append({"hooks": [{"type": "command", "command": command, "timeout": timeout}]})
+            group.append(entry)
     new = json.dumps(hooks, indent=2, ensure_ascii=False) + "\n"
     if hooks_file.exists():
         old = hooks_file.read_text()

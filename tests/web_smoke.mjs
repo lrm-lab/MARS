@@ -13,9 +13,11 @@ const root = path.resolve(import.meta.dirname, "..");
 const data = await mkdtemp(path.join(tmpdir(), "ledger-web-test-"));
 const testHost = process.env.LEDGER_TEST_HOST || "127.0.0.1";
 const noLogin = process.env.LEDGER_TEST_NO_BROWSER_LOGIN === "1";
-const app = spawn("python3", ["-m", "ledger.server", "--host", testHost, "--port", "0", "--data", data,
+const installed = process.env.MARS_TEST_BIN;
+const app = spawn(installed || "python3", [...(installed ? ["serve"] : ["-m", "ledger.server"]),
+  "--host", testHost, "--port", "0", "--data", data,
   ...(noLogin ? ["--no-browser-login"] : [])], {
-  cwd: root, stdio: ["ignore", "pipe", "inherit"],
+  cwd: installed ? data : root, stdio: ["ignore", "pipe", "inherit"],
 });
 let browser;
 try {
@@ -117,6 +119,11 @@ try {
   await page.getByRole("heading", { name: "存储决策", exact: true }).waitFor();
   if (nativeGraph) await page.getByRole("button",{name:"关闭详情"}).click();
   await page.getByRole("link", { name: "连接与备份" }).click();
+  if (installed) {
+    await page.getByText("~/.local/bin/mars pi", { exact: true }).waitFor();
+    await page.getByText("~/.local/bin/mars codex", { exact: true }).waitFor();
+    assert.doesNotMatch(await page.locator("#content").innerText(), /python3 -m ledger|\.\/connectors/);
+  }
   const [download] = await Promise.all([page.waitForEvent("download"), page.getByRole("button", { name: "导出备份" }).click()]);
   assert.equal(download.suggestedFilename(), "memory-ledger-backup.json");
   const backup = await api("export");

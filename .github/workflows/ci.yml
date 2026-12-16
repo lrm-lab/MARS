@@ -81,6 +81,18 @@ jobs:
           python3 tests/private_clients.py
           python3 tests/private_isolation.py
           python3 tests/scoped_native_smoke.py
+      - name: Verify Linux release, browser, real clients and retained local libraries
+        run: |
+          export PATH="$RUNNER_TEMP/clients/node_modules/.bin:$PATH"
+          export LEDGER_PLAYWRIGHT="$RUNNER_TEMP/web/node_modules/playwright"
+          bash release/check.sh "$RUNNER_TEMP/mars-linux"
+      - name: Keep verified release candidates for review
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: mars-linux-${{ github.sha }}
+          path: ${{ runner.temp }}/mars-linux/mars-*-linux.pyz*
+          if-no-files-found: error
+          retention-days: 7
       - name: Validate the same-origin hosted image on loopback
         run: |
           docker build -f deploy/Dockerfile -t mars-hosted:ci .

@@ -1,0 +1,4 @@
+# Optional document readers for local source links. Plain UTF-8 text uses the standard library.
+pypdf==6.21.4
+openpyxl==3.1.5
+defusedxml==0.7.1

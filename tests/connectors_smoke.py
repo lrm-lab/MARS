@@ -49,6 +49,19 @@ def recall_action(tool_outputs, source, query, collection="memories"):
     return None
 
 
+def file_recall(server, outputs):
+    if not outputs:
+        return "ledger_search", {"query": "CITATION_FIXTURE", "collection": "memories"}
+    if len(outputs) == 1:
+        assert find_hits(outputs[0])[0]["id"] == server.citation_entry
+        return "ledger_read", {"id": server.citation_entry}
+    if len(outputs) == 2:
+        assert server.citation_id in json.dumps(outputs[-1]) and "CITED_PASSAGE" not in json.dumps(outputs)
+        return "ledger_read", {"id": server.citation_entry, "reference_id": server.citation_id}
+    assert "CITED_PASSAGE" in json.dumps(outputs[-1]) and "OUTSIDE_RANGE" not in json.dumps(outputs)
+    return None
+
+
 def scoped_recall(outputs, term, space):
     if not outputs:
         return "mars_search", {"space": space, "q": term}
@@ -107,7 +120,9 @@ class InferenceFixture(BaseHTTPRequestHandler):
             scoped_save = "PI_SCOPED_SAVE" in prompts
             scoped_read = "PI_SCOPED_READ" in prompts
             space = scoped_space(prompts)
-            if scoped_save:
+            if "VERIFY_FILE_LINK" in prompts:
+                call = file_recall(self.server, outputs)
+            elif scoped_save:
                 call = None if outputs else ("mars_remember", {"space": space, "title": "Amber note",
                                                               "body": "Amber approved evidence"})
             elif scoped_read:
@@ -148,7 +163,9 @@ class InferenceFixture(BaseHTTPRequestHandler):
             space = scoped_space(prompts)
             cross = "CODEX_RECALL_PI" in prompts or raw or explicit
             query = "Copper rehearsal" if explicit else "PI_LEDGER_TEST_REPLY"
-            if "CODEX_PRIVATE_PROBE" in prompts:
+            if "VERIFY_FILE_LINK" in prompts:
+                call = file_recall(self.server, outputs)
+            elif "CODEX_PRIVATE_PROBE" in prompts:
                 if not outputs:
                     call = "ledger_search", {"query": "PROJECTDAY"}
                 elif len(outputs) == 1:
@@ -262,7 +279,10 @@ def main(which):
         env = {**os.environ, "LEDGER_DATA": str(root / "data"), "PI_CODING_AGENT_DIR": str(root / "pi"),
                "CODEX_HOME": str(root / "codex"), "LEDGER_FIXTURE_KEY": "local-test", "LEDGER_AUTO_DISTILL": "0" if offline else "1",
                "LEDGER_AI_URL": model_url, "LEDGER_CHAT_MODEL": "" if offline else "ledger-fixture", "LEDGER_EMBED_MODEL": ""}
-        app = subprocess.Popen([sys.executable, "-m", "ledger.server", "--port", "0"], cwd=ROOT, env=env,
+        manifest = root / "sources.json"
+        manifest.write_text(json.dumps({"default": ["minutes.md"]}))
+        app = subprocess.Popen([sys.executable, "-m", "ledger.server", "--port", "0",
+                               "--source-manifest", str(manifest)], cwd=ROOT, env=env,
                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         try:
             app_url = app.stdout.readline().strip().split()[-1]
@@ -369,6 +389,24 @@ LEDGER_DATA = {json.dumps(env["LEDGER_DATA"])}
                     assert "Retain calibration at 48000 Hz" not in json.dumps(provider.requests[first])
                     assert "Retain calibration at 48000 Hz" in json.dumps(provider.requests[-1])
                     print("Pi → fresh Codex, another project: value recovered via common Space search", flush=True)
+                if which == "all":
+                    from ledger.local_sources import LocalSources
+                    from ledger.store import Store
+                    (root / "minutes.md").write_text("OUTSIDE_RANGE\nCITED_PASSAGE\nOUTSIDE_RANGE")
+                    service = LocalSources(Store(root / "data/ledger.db"), manifest)
+                    entry = endpoint(app_url, token, "entries", {"title": "CITATION_FIXTURE", "body": "Review postponed."})["id"]
+                    state = service.listing(entry, "default", owner=True)
+                    draft = dict(memory_hash=state["memory_hash"], file_key=state["files"][0]["file_key"], start=2, end=2)
+                    draft["digest"] = service.passage(entry, "default", draft=draft)["digest"]
+                    provider.citation_id = service.passage(entry, "default", draft=draft)["id"]
+                    provider.citation_entry = entry
+                    for client in (pi_args, codex_args):
+                        first = len(provider.requests)
+                        cli([*client, "VERIFY_FILE_LINK"], {**env, "LEDGER_CAPTURE": "0"}, root)
+                        assert "CITED_PASSAGE" not in json.dumps(provider.requests[first])
+                        assert "CITED_PASSAGE" in json.dumps(provider.requests[-1])
+                        assert "OUTSIDE_RANGE" not in json.dumps(provider.requests[first:])
+                        print(client[0], "search → record → linked passage passed", flush=True)
                 if offline:
                     assert "PI_EXPLICIT_SAVED" in cli([*pi_args, "PI_EXPLICIT_SAVE Please remember the rehearsal gap."], env, root)
                     memories = endpoint(app_url, token, "search?collection=memories&source=pi&q=Copper%20rehearsal")["items"]

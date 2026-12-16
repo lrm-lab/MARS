@@ -1007,6 +1007,122 @@ function linkEditor(item) {
   search.dispatchEvent(new Event("input"));
 }
 
+const sourceStatus = {
+  changed: "文件已变更，请核对后重新关联。", missing: "找不到文件，请检查原文件位置。",
+  denied: "当前未授权，无法读取。", memory_changed: "记忆已修改，请重新核对来源。",
+  reader_missing: "请为本机服务安装 PDF 和表格读取依赖。",
+  invalid_range: "内容为空或过长，请缩小范围。", busy: "读取繁忙，请稍后重试。",
+  unavailable: "无法读取。请检查文件格式、大小和引用范围。",
+};
+
+function fileSources(item) {
+  const base = "entries/" + encodeURIComponent(item.id) + "/references";
+  const params = new URLSearchParams({ space: item.space });
+  const manage = (method, data) => api(base + "?" + params, { method, data });
+  const panel = h("section", "subsection file-sources");
+  const form = h("div", "");
+  const add = button("关联文件", async () => {
+    if (form.childElementCount) {
+      form.replaceChildren();
+      add.textContent = "关联文件";
+      return;
+    }
+    const { files, memory_hash } = await manage("GET");
+    if (memory_hash !== item.reference_version) {
+      await showDetail(item.id);
+      return toast("记忆已更新，请核对后再关联。");
+    }
+    add.textContent = "取消";
+    if (!files.length) {
+      form.append(h("p", "description", "此空间没有可用文件，请检查本机服务的文件清单。"));
+      return;
+    }
+    const select = h("select", "", ...files.map(file => h("option", "", file.path)));
+    const field = (name, input) => h("label", "field", name, input);
+    const start = h("input"), end = h("input"), sheet = h("input");
+    for (const number of [start, end]) {
+      number.type = "number";
+      number.min = "1";
+      number.value = "1";
+    }
+    const range = h("div", "citation-range");
+    const preview = h("div", "");
+    let revision = 0;
+    const clear = () => { revision++; preview.replaceChildren(); };
+    const layout = () => {
+      clear();
+      const kind = files[select.selectedIndex].kind;
+      range.replaceChildren(kind === "page" ? field("页码", start) : field("起始行", start));
+      if (kind !== "page") range.append(field("结束行", end));
+      if (kind === "rows") range.prepend(field("工作表名（A–Z 列）", sheet));
+    };
+    select.onchange = layout;
+    for (const input of [start, end, sheet]) input.oninput = clear;
+    layout();
+    const check = button("预览片段", async () => {
+      clear();
+      const run = revision;
+      const { file_key, kind } = files[select.selectedIndex];
+      const draft = { memory_hash, file_key, start: Number(start.value),
+        end: Number(kind === "page" ? start.value : end.value), sheet: kind === "rows" ? sheet.value : "" };
+      const result = await manage("POST", draft);
+      if (run !== revision) return;
+      if (result.status !== "available") return preview.replaceChildren(h("p", "error", sourceStatus[result.status]));
+      const save = button("确认关联", async () => {
+        const saved = await manage("POST", { ...draft, digest: result.digest });
+        if (saved.status !== "linked") return preview.replaceChildren(h("p", "error", sourceStatus[saved.status]));
+        if (panel.isConnected) await showDetail(item.id);
+      }, "primary");
+      preview.replaceChildren(h("blockquote", "prose", result.text),
+        h("p", "description", (result.next_offset ? "仅预览前 4000 字。 " : "") +
+          "关联后，本机库的客户端可读取整个选定范围。模型可能收到这段内容。"), save);
+    });
+    form.replaceChildren(h("div", "citation", field("选择已授权的本机文件", select), range, check, preview));
+  }, "ghost");
+  panel.append(h("div", "panel-head", h("h3", "", "关联资料 · " + item.file_references.length), add),
+    h("p", "description", "按需读取本机原文，每次打开都核对文件版本。"), form);
+  for (const ref of item.file_references) {
+    const span = ref.start === ref.end ? ref.start : ref.start + "–" + ref.end;
+    const location = ref.kind === "page" ? "第 " + span + " 页" :
+      (ref.sheet ? ref.sheet + " · A–Z 列 · " : "") + "第 " + span + " 行";
+    const info = h("div", "record-meta", ref.path ? location + " · 版本 " + ref.version : "");
+    const body = h("div", "");
+    const controls = h("div", "actions");
+    const remove = button("解除关联", async () => {
+      if (!confirm("解除关联？原文件将保留。")) return;
+      await manage("DELETE", { id: ref.id });
+      if (panel.isConnected) await showDetail(item.id);
+    }, "ghost");
+    const read = async offset => {
+      if (!offset) body.replaceChildren();
+      controls.replaceChildren(h("span", "record-meta", "正在核对文件版本…"));
+      try {
+        const result = await api(base + "/" + encodeURIComponent(ref.id) + "?" + params + "&offset=" + offset);
+        controls.replaceChildren();
+        if (result.status !== "available") {
+          body.replaceChildren(h("p", "error", sourceStatus[result.status]));
+        } else {
+          if (!offset) body.append(h("div", "record-meta", tag("已核对版本")));
+          body.append(h("blockquote", "prose", result.text));
+          if (result.next_offset) controls.append(button("继续读取", () => read(result.next_offset)));
+          controls.append(button("收起", () => { body.replaceChildren(); controls.replaceChildren(open, remove); }));
+        }
+      } catch (error) {
+        controls.replaceChildren();
+        body.replaceChildren(h("p", "error", error.message));
+      }
+      if (!controls.childElementCount) controls.append(open);
+      controls.append(remove);
+    };
+    const open = button("查看片段", () => read(0));
+    if (ref.status === "unchecked") controls.append(open);
+    else body.append(h("p", "error", sourceStatus[ref.status]));
+    controls.append(remove);
+    panel.append(h("article", "citation", h("strong", "", ref.path || "未授权资料"), info, body, controls));
+  }
+  return panel;
+}
+
 async function showDetail(id, messageId = "") {
   const run = ++detailGeneration;
   if (!id) {
@@ -1020,7 +1136,7 @@ async function showDetail(id, messageId = "") {
   close.setAttribute("aria-label", "关闭详情");
   detail.replaceChildren(h("div", "panel-head", h("h2", "", "加载详情"), close));
   try {
-    const item = await api("entries/" + encodeURIComponent(id));
+    const item = await request("entries/" + encodeURIComponent(id));
     if (run !== detailGeneration) return;
     if (item.space !== space) throw new Error("这条记录属于其他工作空间");
     const details = h("div", "", h("div", "panel-head", h("h2", "", item.title), close),
@@ -1097,12 +1213,13 @@ async function showDetail(id, messageId = "") {
       details.append(list, pagination);
     } else if (item.collection === "topics") details.append(topicContent(item));
     else details.append(h("p", "prose", item.body));
+    if (item.file_references) details.append(fileSources(item));
     if (item.evolution?.length) {
       details.append(h("section", "subsection", h("h3", "", "知识演进"), ...item.evolution.map(evolutionRow)));
     }
     if (item.evidence_status) {
       const status = item.evidence_status;
-      details.append(h("div", "record-meta", tag(`${status.source_count} 条独立支持来源`),
+      details.append(h("div", "record-meta", tag(`${status.source_count} 条独立支持来源${item.file_references?.length ? "（不含关联资料）" : ""}`),
         timestamp(status.evidence_time), status.superseded ? tag("含已被替代的内容", "library") : null,
         status.disputed ? tag("存在待核对分歧", "library") : null));
     }

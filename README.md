@@ -6,6 +6,14 @@
 
 **让一个 Agent 的经验，成为整个团队的起点。**　[▶ 观看 58 秒演示](assets/mars-coforge-v5.mp4?raw=true)
 
+## 交给 Agent 安装并验收
+
+把下面这段发给测试机上的 Agent 即可。第一轮只用一台 Linux 机器，无需第二台服务器或 CoForge 登录。
+
+> 请在本机读取 https://github.com/lrm-lab/MARS/blob/main/LOCAL_TRIAL.md ，按「单机验收」在临时目录安装并执行。先验 Pi 和 Codex 各自的私有记忆，再验共享空间双向读写、发布与撤权。只用模拟模型和合成数据，保留我的日常配置。回报主机、提交、版本、退出码和逐项证据。遇到失败说明卡在哪一步。
+
+[单机验收与复跑命令](LOCAL_TRIAL.md)使用真实 Pi 和 Codex 客户端。测试结束后临时库和连接配置自动清理。要继续使用，请看[长期接入](LOCAL_TRIAL.md#长期接入)。
+
 ## CoForge × MARS 统一记忆架构
 
 ![CoForge × MARS 记忆生命周期。Pi 和 Codex 保存会话，用户或 Agent 可写入长期记忆，也可启用模型提炼。图中列出个人记忆的增查改删、版本管理、知识整理、团队发布与本地检索。](assets/mars-architecture.png)

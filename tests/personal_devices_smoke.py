@@ -36,7 +36,7 @@ class PersonalDevices(TestCase):
         self.clients = f"/{self.space}/clients"
         self.route = "/v1/personal" + self.path
         self.root = Path(self.enterContext(TemporaryDirectory()))
-        self.catalog.personal_clients = True
+        self.catalog.personal_accounts = {("workspace-a","alice"),("workspace-a","bob")}
 
     def device(self, name, space=None):
         target = self.root / name
@@ -49,10 +49,10 @@ class PersonalDevices(TestCase):
 
     def test_gate_and_account(self):
         data, token, _ = self.device("Pi")
-        self.catalog.personal_clients = False
+        self.catalog.personal_accounts = frozenset()
         self.alice(self.clients, data, expected=404)
         self.assertEqual(exchange(self.host, self.route, token)[0], 404)
-        self.catalog.personal_clients = True
+        self.catalog.personal_accounts = {("workspace-a","alice"),("workspace-a","bob")}
         self.alice(self.clients, data, member="bob", expected=412)
         self.alice(self.clients, dict(data, code="bad"), expected=400)
         self.alice(f"/{self.group}/clients", data, expected=404)
@@ -73,7 +73,7 @@ class PersonalDevices(TestCase):
             self.assertIn(exchange(self.host, path, token)[0], (401,403,404))
         self.assertEqual(exchange(self.host, self.route, token, {"body":"no"})[0],404)
         self.assertEqual(exchange(self.host, self.route+"?include_history=1", token)[0],400)
-        self.catalog.personal_clients = False
+        self.catalog.personal_accounts = frozenset()
         self.assertEqual(exchange(self.host, self.route, token)[0],404)
 
     def test_same_id_and_independent_devices(self):
@@ -123,6 +123,69 @@ class PersonalDevices(TestCase):
         self.alice(path,dict(action="withdraw",expected_version=2,reason="cancel"))
         self.assertEqual(exchange(self.host,route,second)[0],404)
         self.assertEqual(exchange(self.host,self.route,second)[1]["items"],[])
+
+    def test_limited_accounts_and_reapproval(self):
+        workspace, member = str(uuid4()), str(uuid4())
+        pair = workspace + ":" + member
+        app = manifest("https://mars-staging.coforge.cn")
+        env = dict(MARS_MODE="hosted", COFORGE_ISSUER="https://staging.coforge.cn/oidc",
+                   COFORGE_CLIENT_ID="mars-staging", MARS_PERSONAL_CLIENTS="enabled",
+                   MARS_PERSONAL_ACCOUNTS=pair)
+        self.assertEqual(personal_devices.configure({}, app), frozenset())
+        self.assertEqual(personal_devices.configure(env, app), {(workspace,member)})
+        for value in ("", "*", workspace, pair+","+pair, pair+",", workspace+":*"):
+            with self.assertRaises(ValueError):
+                personal_devices.configure(dict(env,MARS_PERSONAL_ACCOUNTS=value), app)
+        with self.assertRaises(ValueError):
+            personal_devices.configure(env,manifest("https://mars.test"))
+        data, token, _ = self.device("Pi")
+        key = self.alice(self.path,dict(title="Weekly",body="Schedule",request_id=str(uuid4())))["id"]
+        grant = self.alice(self.clients,data)
+        self.catalog.personal_accounts = {("workspace-a","bob"),("workspace-b","alice")}
+        self.assertNotIn("personal_clients",next(s for s in self.alice()["items"] if s["space"]==self.space))
+        self.alice(self.clients,data,expected=404)
+        self.alice(self.path+"/"+key,dict(action="withdraw",expected_version=1,reason="test"),expected=404)
+        self.assertEqual(exchange(self.host,self.route,token)[0],403)
+        self.assertEqual(exchange(self.host,self.route+"/"+key,token)[0],403)
+        self.catalog.personal_accounts = {("workspace-a","alice")}
+        self.assertTrue(self.owner.revoke(self.space,grant["credential"])["revoked"])
+        self.assertEqual(exchange(self.host,self.route,token)[0],403)
+        # Explicit reapproval creates a new grant for the same device secret.
+        reapproved=self.alice(self.clients,data)
+        self.assertNotEqual(reapproved["credential"],grant["credential"])
+        self.assertEqual(exchange(self.host,self.route+"/"+key,token)[1]["id"],key)
+
+    def test_revocation_beats_content_change_and_missing_record(self):
+        data, token, _ = self.device("Pi")
+        key = self.alice(self.path,dict(title="Weekly",body="Monday",request_id=str(uuid4())))["id"]
+        original=personal_devices.snapshot
+        for version,action in enumerate(("correct","withdraw"),1):
+            grant = self.alice(self.clients,data)
+            change=dict(action=action, expected_version=version,reason="test")
+            if action=="correct":
+                change["body"]="Friday"
+            events=[]
+            def change_then_revoke(*args):
+                result=original(*args)
+                if not events:
+                    self.alice(self.path+"/"+key,change)
+                    events.append(self.owner.revoke(self.space,grant["credential"])["revoked"])
+                return result
+            with patch.object(personal_devices,"snapshot",change_then_revoke):
+                response=exchange(self.host,self.route+"/"+key,token)
+            self.assertEqual(events,[True])
+            self.assertEqual(response,(403,{"error":"Personal device denied"}))
+
+    def test_long_body_correction(self):
+        body="周报🚀"*4100
+        key=self.alice(self.path,dict(title="Weekly",body=body,request_id=str(uuid4())))["id"]
+        change=dict(action="correct",expected_version=1,body="Friday",reason="shorten")
+        path=self.path+"/"+key
+        self.alice(path,change,expected=409)
+        self.alice(path,dict(change,expected_body_length=len(body)-1),expected=409)
+        complete=dict(change,expected_body_length=len(body))
+        self.assertEqual(self.alice(path,complete),dict(id=key,version=2,state="current"))
+        self.alice(path,complete,expected=409)
 
     def test_trial_notes_excluded(self):
         data, token, _ = self.device("Pi")

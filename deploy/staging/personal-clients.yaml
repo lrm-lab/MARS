@@ -3,3 +3,4 @@ services:
   mars:
     environment:
       MARS_PERSONAL_CLIENTS: enabled
+      MARS_PERSONAL_ACCOUNTS: ${MARS_PERSONAL_ACCOUNTS:?Supply approved staging workspace and user pairs}

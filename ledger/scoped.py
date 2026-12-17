@@ -107,7 +107,7 @@ def digest(value):
 
 
 class SpaceCatalog:
-    personal_clients = False
+    personal_accounts = frozenset()
 
     def __init__(self, directory, *, coforge=None):
         self.root = Path(directory) / "scoped"
@@ -450,18 +450,21 @@ class ScopedHandler(JsonHandler):
             self.result(200, result)
             return
         device = personal_devices.ROUTE.fullmatch(path)
-        if device and catalog.personal_clients and self.command == "GET":
+        if device and catalog.personal_accounts and self.command == "GET":
             space, key = device.groups()
             bearer = TOKEN.fullmatch(authorization)
             grant = bearer and personal_devices.authorized(catalog, space, bearer[1])
             if not grant:
                 raise RequestError(403, "Personal device denied")
-            store = catalog.store(space)
-            result = personal_devices.snapshot(store, space, key, url.query)
-            if result != personal_devices.snapshot(store, space, key, url.query):
-                raise revisions.Conflict("Personal memory changed during read")
-            if grant != personal_devices.authorized(catalog, space, bearer[1]):
-                raise RequestError(403, "Personal device denied")
+            try:
+                store = catalog.store(space)
+                result = personal_devices.snapshot(store, space, key, url.query)
+                if result != personal_devices.snapshot(store, space, key, url.query):
+                    raise revisions.Conflict("Personal memory changed during read")
+            finally:
+                # Loss of this exact grant takes precedence even over conflict or missing data.
+                if grant != personal_devices.authorized(catalog, space, bearer[1]):
+                    raise RequestError(403, "Personal device denied") from None
             self.result(200, result)
             return
         published = PUBLISHED_ROUTE.fullmatch(path)
@@ -872,7 +875,7 @@ class ScopedHandler(JsonHandler):
             if getattr(login, "team_sources", None) is not None:
                 data["teamSources"] = True
             for item in data["items"]:
-                if item["kind"] == "user" and item["owner"] and catalog.personal_clients:
+                if item["kind"] == "user" and item["owner"] and viewer.owner[1:] in catalog.personal_accounts:
                     item["personal_clients"] = True
                 if item["kind"] == "shared" and item["space"] in getattr(catalog, "graph_groups", ()):
                     item["graph"] = True
@@ -891,7 +894,7 @@ class ScopedHandler(JsonHandler):
             if not isinstance(payload, dict) or payload.keys() != {"request_id", "title", "body"}:
                 raise ValueError("Expected private note title and body")
             data = {"id": save_memory(catalog.store(space), payload)["id"]}
-        elif resource == "entries" and child and self.command == "POST" and catalog.personal_clients:
+        elif resource == "entries" and child and self.command == "POST" and viewer.owner[1:] in catalog.personal_accounts:
             if not expected or not member:
                 raise RequestError(412, "Confirm the current account and workspace")
             with closing(catalog.connect()) as db:

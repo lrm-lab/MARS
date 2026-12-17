@@ -3,11 +3,25 @@ from contextlib import closing
 from hashlib import sha256
 import re
 from urllib.parse import parse_qs
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from . import revisions
 
 ROUTE = re.compile(r"/v1/personal/([a-f0-9-]{36})/entries(?:/([a-f0-9-]{36}))?")
+
+
+def configure(env, app):
+    if "MARS_PERSONAL_CLIENTS" not in env and "MARS_PERSONAL_ACCOUNTS" not in env:
+        return frozenset()
+    pairs = [tuple(item.split(":")) for item in env.get("MARS_PERSONAL_ACCOUNTS", "").split(",")]
+    if (env.get("MARS_PERSONAL_CLIENTS") != "enabled" or env.get("MARS_MODE") != "hosted"
+            or env.get("COFORGE_ISSUER") != "https://staging.coforge.cn/oidc"
+            or env.get("COFORGE_CLIENT_ID") != "mars-staging"
+            or app["app_origin"] != "https://mars-staging.coforge.cn"
+            or not 1 <= len(pairs) <= 8 or len(set(pairs)) != len(pairs)
+            or any(len(pair) != 2 or any(str(UUID(key)) != key for key in pair) for pair in pairs)):
+        raise ValueError("Expected explicit staging workspace and owner pairs")
+    return frozenset(pairs)
 
 
 def pairing_code(space, token):
@@ -34,14 +48,16 @@ def register(db, owner, space, code):
 
 def authorized(catalog, space, token):
     with closing(catalog.connect()) as db:
-        row = db.execute("""SELECT c.id FROM credentials c
+        row = db.execute("""SELECT c.id, p.workspace, p.member FROM credentials c
             JOIN browser_personal_clients b ON b.credential=c.id
             JOIN browser_personal_spaces p ON p.space=c.space
             JOIN spaces s ON s.id=c.space AND s.workspace=p.workspace
             WHERE c.token_digest=? AND c.role='personal' AND c.space=?
               AND c.subject=s.owner AND s.kind='user' AND p.issuer=?""",
                          (fingerprint(pairing_code(space, token)), space, catalog.coforge.issuer)).fetchone()
-        return row["id"] if row else None
+        if row and (row["workspace"], row["member"]) in catalog.personal_accounts:
+            return row["id"]
+        return None
 
 
 def snapshot(store, space, key, query):

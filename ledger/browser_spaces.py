@@ -165,7 +165,7 @@ class BrowserSpaces:
             if count >= MAX_CLIENTS:
                 raise ValueError("Connector limit reached")
             if device:
-                if not self.catalog.personal_clients or access["kind"] != "user" or not access["owns"]:
+                if self.owner[1:] not in self.catalog.personal_accounts or access["kind"] != "user" or not access["owns"]:
                     raise KeyError(space)
                 credential = personal_devices.register(db, subject, space, data["code"])
             else:

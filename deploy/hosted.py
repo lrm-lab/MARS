@@ -97,6 +97,7 @@ def open_catalog(directory, verifier):
 def main():
     app = manifest(os.environ["APP_ORIGIN"])
     trial = staging_private.configure(os.environ, app)
+    personal_accounts = personal_devices.configure(os.environ, app)
     graph_groups = hosted_graph.configure(os.environ, app)
     if sys.argv[1:] == ["check"]:
         connection = HTTPConnection("127.0.0.1", PORT, timeout=3)
@@ -132,7 +133,7 @@ def main():
     os.umask(0o077)
     catalog = open_catalog("/data", verifier)
     catalog.private_trial = trial
-    catalog.personal_clients = bool(login) and os.environ.get("MARS_PERSONAL_CLIENTS") == "enabled"
+    catalog.personal_accounts = personal_accounts
     catalog.published_clients = bool(login) and os.environ.get("MARS_PUBLISHED_CLIENTS") == "enabled"
     catalog.graph_groups = graph_groups
     stop = threading.Event()

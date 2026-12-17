@@ -27,7 +27,8 @@ export function CreateNote({previous,path,space,t,request,close,saved,denied}:Pr
     try {
       const result=await request<{id:string}>(path,{method:'POST',
         body:JSON.stringify({title:title.trim(),body:body.trim(),...(previous
-          ? {action:'correct',expected_version:previous.version,reason:'Owner correction'}
+          ? {action:'correct',expected_version:previous.version,
+            expected_body_length:Array.from(previous.body).length,reason:'Owner correction'}
           : {request_id:id})})})
       if (!result.id) throw Error()
       saved()

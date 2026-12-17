@@ -4,6 +4,7 @@ set -euo pipefail
 cd "$(dirname "$0")"
 export MARS_IMAGE=${MARS_IMAGE:-mars-staging:fixture}
 export MARS_GRAPH_GROUPS=10000000-0000-4000-8000-000000000001
+export MARS_PERSONAL_ACCOUNTS=10000000-0000-4000-8000-000000000001:10000000-0000-4000-8000-000000000002
 for mode in registration hosted search clients search-clients postgres postgres-search-clients postgres-private postgres-private-tools postgres-graph postgres-graph-private postgres-graph-private-tools postgres-personal postgres-personal-clients; do
   files=(-f compose.yaml)
   if [[ "$mode" != registration ]]; then files+=(-f hosted.yaml); fi
@@ -36,6 +37,7 @@ assert env["COFORGE_CLIENT_ID"]=="mars-staging"
 assert env["MARS_MODE"]==("registration" if mode=="registration" else "hosted")
 assert env["MARS_SEARCH"]==("enabled" if "search" in mode else "disabled")
 assert env.get("MARS_PUBLISHED_CLIENTS") == ("enabled" if mode.endswith("clients") else None)
+assert env.get("MARS_PERSONAL_ACCOUNTS") == (os.environ["MARS_PERSONAL_ACCOUNTS"] if "personal" in mode else None)
 assert env.get("MARS_PERSONAL_CLIENTS") == ("enabled" if "personal" in mode else None)
 required=[] if mode=="registration" else ["mars_client_secret"]
 if "search" in mode: required.append("mars_search")

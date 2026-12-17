@@ -67,7 +67,9 @@ def publish(viewer, source, entry, data):
             raise KeyError(target)
         audience = recipients(acl, target)
         with catalog.publication_records(acl, source, target, entry) as (record, shared, db):
-            if record["collection"] != "memories":
+            # A private withdrawal must not strand a separately confirmed publication.
+            if record["collection"] != "memories" and not (
+                    record["collection"] == "withdrawn" and (history or withdrawal)):
                 raise KeyError(entry)
             binding = sha256(canonical([*viewer.owner, source, entry, target])).hexdigest()
             row = db.execute("SELECT * FROM publications WHERE binding=?", (binding,)).fetchone()

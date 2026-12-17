@@ -9,8 +9,7 @@ from http.server import ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from ledger import hosted_search
-from ledger import hosted_graph
+from ledger import hosted_graph, hosted_search, staging_private
 from ledger.protocol import ROOT
 from ledger.coforge_app import APP_PREFIX, MANIFEST_PATH, manifest
 from ledger.coforge_identity import CoForgeVerifier
@@ -64,6 +63,10 @@ class HostedHandler(ScopedHandler):
                 return
             self.result(200, filename.read_bytes(), mime)
             return
+        if path.startswith(staging_private.PREFIX) and getattr(self.server.catalog, "private_trial", None):
+            result = staging_private.invoke(self, path[len(staging_private.PREFIX):], urlsplit(self.path).query)
+            self.result(200, result)
+            return
         # Standard App identities cannot attest the complete task audience.
         if TASK_RECALL_ROUTE.fullmatch(path):
             self.result(404, {"error": "Automatic task recall unavailable"})
@@ -92,6 +95,7 @@ def open_catalog(directory, verifier):
 
 def main():
     app = manifest(os.environ["APP_ORIGIN"])
+    trial = staging_private.configure(os.environ, app)
     graph_groups = hosted_graph.configure(os.environ, app)
     if sys.argv[1:] == ["check"]:
         connection = HTTPConnection("127.0.0.1", PORT, timeout=3)
@@ -126,6 +130,7 @@ def main():
         raise SystemExit("Expected hosted or registration mode")
     os.umask(0o077)
     catalog = open_catalog("/data", verifier)
+    catalog.private_trial = trial
     catalog.published_clients = bool(login) and os.environ.get("MARS_PUBLISHED_CLIENTS") == "enabled"
     catalog.graph_groups = graph_groups
     stop = threading.Event()

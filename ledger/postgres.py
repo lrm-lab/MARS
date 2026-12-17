@@ -184,6 +184,14 @@ class PostgresCatalog(SpaceCatalog):
         return SpaceStore(self, space)
 
     @contextmanager
+    def locked_records(self, acl, space):
+        # Reuse the ACL transaction instead of waiting for a second pool slot.
+        lock(acl.conn, space)
+        with database_errors():
+            layout.select_schema(acl.conn, layout.schema(space))
+        yield acl
+
+    @contextmanager
     def publication_records(self, acl, source, target, entry):
         # Same transaction as the roster check. Prevent a private edit until
         # the public revision and its original create receipt have committed.

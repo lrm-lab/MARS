@@ -3,12 +3,13 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 export MARS_IMAGE=${MARS_IMAGE:-mars-staging:fixture}
-for mode in registration hosted search clients search-clients postgres postgres-search-clients; do
+for mode in registration hosted search clients search-clients postgres postgres-search-clients postgres-private; do
   files=(-f compose.yaml)
   if [[ "$mode" != registration ]]; then files+=(-f hosted.yaml); fi
   if [[ "$mode" == postgres* ]]; then files+=(-f postgres.yaml); fi
   if [[ "$mode" == *search* ]]; then files+=(-f search.yaml); fi
   if [[ "$mode" == *clients ]]; then files+=(-f clients.yaml); fi
+  if [[ "$mode" == *private ]]; then files+=(-f private-trial.yaml); fi
   docker compose "${files[@]}" config --format json | python3 -c '
 import json,sys
 config=json.load(sys.stdin)
@@ -35,6 +36,8 @@ required=[] if mode=="registration" else ["mars_client_secret"]
 if "search" in mode: required.append("mars_search")
 assert env.get("MARS_STORAGE","sqlite")==("postgres" if mode.startswith("postgres") else "sqlite")
 if mode.startswith("postgres"): required.append("mars_postgres")
+assert env.get("MARS_PRIVATE_TRIAL") == ("enabled" if mode.endswith("private") else None)
+if mode.endswith("private"): required.append("mars_private_trial")
 assert sorted(s["source"] for s in app.get("secrets",[]))==sorted(required)
 for key in required:
     assert config["secrets"][key]["file"].endswith("/secrets/"+key)

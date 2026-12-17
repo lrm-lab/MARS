@@ -1,18 +1,18 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1600" height="1092" viewBox="0 0 1600 1092" role="img" aria-labelledby="title desc">
-<title id="title">CoForge × MARS 统一记忆架构</title>
+<title id="title">MARS 独立服务的任务召回与本地检索</title>
 <desc id="desc">从个人空间发布结论到小组。任务在读取前后校验权限，仅从小组检索。下方是独立的本地检索模式。</desc>
 <style>text{font-family:"Segoe UI","PingFang SC","Microsoft YaHei","Noto Sans CJK SC","WenQuanYi Zen Hei",sans-serif}.mono{font-family:"SFMono-Regular",Consolas,"Liberation Mono",monospace}</style>
 <rect x="0" y="0" width="1600" height="1092" rx="0" fill="#fafcfd" stroke="none" stroke-width="2"/>
 <rect x="0" y="0" width="1600" height="9" rx="0" fill="#15283d" stroke="none" stroke-width="2"/>
 <text x="44" y="73" fill="#15283d" font-size="48" font-weight="700" text-anchor="start">CoForge × MARS</text>
 <path d="M472 34L472 78" stroke="#bdcbd5" stroke-width="2" fill="none" />
-<text x="502" y="73" fill="#15283d" font-size="41" font-weight="700" text-anchor="start">统一记忆技术架构</text>
-<text x="1556" y="66" fill="#405772" font-size="25" font-weight="400" text-anchor="end">存储边界、检索路径与权限校验</text>
+<text x="502" y="73" fill="#15283d" font-size="41" font-weight="700" text-anchor="start">独立服务与本地检索</text>
+<text x="1556" y="66" fill="#405772" font-size="25" font-weight="400" text-anchor="end">旧版任务召回 · 标准托管 App 不提供此接口</text>
 <path d="M44 102L1556 102" stroke="#15283d" stroke-width="2" fill="none" />
 <g id="write-and-publish">
 <text x="44" y="150" fill="#194bb4" font-size="25" font-weight="700" text-anchor="start" class="mono">01</text>
-<text x="103" y="150" fill="#15283d" font-size="30" font-weight="700" text-anchor="start">个人写入与跨空间发布</text>
-<text x="1554" y="150" fill="#194bb4" font-size="23" font-weight="600" text-anchor="end">个人原文和来源标识留在原库</text>
+<text x="103" y="150" fill="#15283d" font-size="30" font-weight="700" text-anchor="start">个人记录与小组结论</text>
+<text x="1554" y="150" fill="#194bb4" font-size="23" font-weight="600" text-anchor="end">个人原文留在原库 · 无自动同步</text>
 <rect x="44" y="181" width="249" height="89" rx="4" fill="#ffffff" stroke="#bdcbd5" stroke-width="2"/>
 <text x="62" y="216" fill="#15283d" font-size="26" font-weight="700" text-anchor="start">Pi 扩展</text>
 <text x="62" y="250" fill="#405772" font-size="22" font-weight="400" text-anchor="start">会话增量同步</text>

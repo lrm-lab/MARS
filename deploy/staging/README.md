@@ -15,8 +15,10 @@ deployment workflow is needed to build or run this image.
    loopback ports. It does not touch the live app, external network or data volume.
    Record the final two lines with the release record. Do not rebuild that tag
    during the rollout. A local image ID is specific to this Docker daemon.
-2. Install `compose.yaml`, `hosted.yaml`, `search.yaml`, `clients.yaml`, `postgres.yaml` and `check.sh` from this revision
-   in the independent staging project directory. Use a private directory, for
+2. Install `compose.yaml`, `hosted.yaml`, `search.yaml`, `clients.yaml`, `postgres.yaml`,
+   `private-trial.yaml`, `private-tools.yaml`, `graph.yaml` and `check.sh` from this revision
+   in the independent staging project directory. `check.sh` resolves every variant.
+   Installing the files does not enable any overlay. Use a private directory, for
    example `/home/deploy/mars-staging`. Keep credentials out of the checkout.
    Save only the two non-secret image assignments in `image.env` there. Verify the
    project name, gateway network and external volume against the active host.
@@ -65,8 +67,10 @@ credentials or user data.
 
 Run the manual **MARS staging image** workflow on main after review and successful
 CI for both the workflow and its pinned main revision. This is an alternative to
-step 1 above. It runs the same isolated build and tests on Linux amd64 before
-pushing to the MARS repository's GHCR package. It neither changes package
+step 1 above. Check the workflow’s `REV` against the approved commit first.
+A build pinned before [PostgreSQL support](https://github.com/lrm-lab/MARS/pull/43)
+does not implement `MARS_STORAGE=postgres`. The workflow runs the isolated build
+and tests on Linux amd64 before pushing to the MARS repository's GHCR package. It neither changes package
 visibility nor connects to staging. Use the full registry digest from the
 successful job summary. A mutable tag or a local build ID is insufficient.
 

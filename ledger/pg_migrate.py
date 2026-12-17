@@ -102,7 +102,8 @@ def compare(pg, local, schema, *, load=False, export=False):
             raise Mismatch("Data mismatch in " + table)
         report[table] = left
     if export and not catalog:
-        for entry, title, body, tags, kind in local.execute("SELECT id,title,body,tags,collection FROM entries"):
+        for entry, title, body, tags, kind in local.execute(
+                "SELECT id,title,body,tags,collection FROM entries WHERE collection!='withdrawn'"):
             if kind == "threads":
                 body = "\n".join(m["text"] for m in Store.messages(local, entry))
             Store.index(local, entry, title, body, json.loads(tags), replace=False)

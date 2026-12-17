@@ -1,0 +1,55 @@
+# 安装与升级
+
+[返回 MARS 首页](../README.md)
+
+## 自己安装 MARS
+
+**Linux x86-64 正式版 0.1.0**。需要 Python 3.10+（SQLite 支持 FTS5 和 trigram）、Bash、GNU coreutils 和 curl。网页已打包，基础记忆和关键词搜索无需 Git、Node、pip 或模型服务。Pi 和 Codex 只在使用对应连接器时需要另装，已测 Pi 0.84.3 和 Codex 0.177.3。
+
+**下载安装**　[GitHub Release](https://github.com/lrm-lab/MARS/releases/tag/v0.1.0) 已提供安装包和校验文件。以下命令校验通过后会在前台启动。
+
+```bash
+(set -eu; d=$(mktemp -d); trap 'rm -rf -- "$d"' EXIT; cd "$d"; v=0.1.0; f=mars-$v-linux.pyz; u=https://github.com/lrm-lab/MARS/releases/download/v$v; for p in "$f" "$f.sha256"; do curl -fsSL --proto '=https' "$u/$p" -o "$p"; done; sha256sum -c "$f.sha256"; python3 -I "$f" --start)
+```
+
+**离线安装**　从同一次 [MARS CI](https://github.com/lrm-lab/MARS/actions/workflows/ci.yml) 下载并解压 `mars-linux-<提交号>`，或从 Release 下载同版的两个文件，在两者所在目录执行。
+
+```bash
+(f=mars-0.1.0-linux.pyz; sha256sum -c "$f.sha256" && python3 -I "$f" --start)
+```
+
+保持终端打开，访问 [本机工作台](http://127.0.0.1:14243/app/local.html) 或[经典页](http://127.0.0.1:14243/)，新建一条记忆后用标题搜索。按 Ctrl+C 停止，下次运行 `~/.local/bin/mars serve`。端口冲突时可加 `--port 14245`。默认沿用 `~/.local/share/memory-ledger/`，旧库用其他目录时，启动前在服务和对应客户端终端都执行 `export LEDGER_DATA="/绝对路径"`。
+
+**接入客户端**　在另一个终端按需运行 `~/.local/bin/mars pi` 或 `~/.local/bin/mars codex`。前者为本次 Pi 加载扩展，后者为本次 Codex 加载名为 `mars_local` 的 MCP。两者默认连接同一个人的本机库，保留已有设置，按客户端提示审批工具调用。Pi 会读取启动简报，默认不自动保存对话。仅在愿意同步该会话时运行 `LEDGER_CAPTURE=1 ~/.local/bin/mars pi`。需要隔离的库应分别启动服务，指定不同目录、端口并让每个客户端使用各自的目录。独立私库加授权共享空间见[长期接入](../LOCAL_TRIAL.md#长期接入)。
+
+可选的 `~/.local/bin/mars codex-hooks install` 会向当前 `CODEX_HOME`（默认 `~/.codex`）合并四个 hooks，影响该配置下今后启动的 Codex。重启后用 `/hooks` 检查命令再信任。启用后会注入简报、提示查找历史并自动采集会话。撤销用 `~/.local/bin/mars codex-hooks remove`，仅移除本安装器生成且未改动的条目。已通过源码接入的客户端请避免重复加载。
+
+**升级与卸载**　先停服务和客户端，备份整个数据目录。用新版发布页给出的固定版本命令安装，再重启客户端。重复安装同一版本会核对已有文件。运行 `~/.local/bin/mars --version` 查看版本，搜索一条旧记忆确认升级成功。卸载前若启用过 hooks，先在对应配置下撤销。用 `readlink ~/.local/bin/mars` 确认指向 `~/.local/opt/mars/<版本>/mars` 后，删除该软链接和程序版本目录即可。保留记忆目录和客户端配置。
+
+## 交给 Agent 安装并验收
+
+给 Agent 这一行命令，下载并校验同一版本，只安装并报告版本号。也可用上面的离线命令，去掉 `--start`。
+
+```bash
+(set -eu; d=$(mktemp -d); trap 'rm -rf -- "$d"' EXIT; cd "$d"; v=0.1.0; f=mars-$v-linux.pyz; u=https://github.com/lrm-lab/MARS/releases/download/v$v; for p in "$f" "$f.sha256"; do curl -fsSL --proto '=https' "$u/$p" -o "$p"; done; sha256sum -c "$f.sha256"; python3 -I "$f"; "$HOME/.local/bin/mars" --version)
+```
+
+> 请先核对版本，在临时数据目录和隔离的 Pi、Codex 配置下运行 `~/.local/bin/mars serve --port 0`。用合成数据打开网页，在客户端保存一条测试记忆，再在新会话中搜索并读回。报告版本、网址、数据目录及实测结果，保留我的日常配置，未经同意不要启用 hooks 或自动采集。
+
+### 源码开发入口
+
+```bash
+git clone https://github.com/lrm-lab/MARS.git
+cd MARS
+python3 -m ledger.server
+```
+
+源码直接启动提供[经典页](http://127.0.0.1:14243/)。新版工作台先用 Node 24 执行 `bash deploy/build-web.sh`。详见[发版与复验](../release/README.md)及[接入 Agents](local.md#接入-agents)。
+
+### 临时安装并验收
+
+把下面这段发给测试机上的 Agent 即可。第一轮只用一台 Linux 机器，无需第二台服务器或 CoForge 登录。
+
+> 请在本机读取 https://github.com/lrm-lab/MARS/blob/main/LOCAL_TRIAL.md ，按「单机验收」在临时目录安装并执行。先验 Pi 和 Codex 各自的私有记忆，再验共享空间双向读写、发布与撤权。只用模拟模型和合成数据，保留我的日常配置。回报主机、提交、版本、退出码和逐项证据。遇到失败说明卡在哪一步。
+
+[单机验收与复跑命令](../LOCAL_TRIAL.md)使用真实 Pi 和 Codex 客户端。测试结束后临时库和连接配置自动清理。要继续使用，请看[长期接入](../LOCAL_TRIAL.md#长期接入)。

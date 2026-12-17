@@ -59,6 +59,48 @@ class ScopedHttpMcpSmoke(unittest.TestCase):
     def tool_content(result):
         return json.loads(result["content"][0]["text"])
 
+    def test_long_memory_across_transports_and_versions(self):
+        self.space = self.catalog.create_space("testing", "user", "owner")["space"]
+        writer = self.catalog.issue(self.space, "owner", "write")
+        config = profile(self.root, self.url, "long", {"me": (writer, True)})
+        text = "原" * 11999 + "🌏" + "保留尾部"
+        key = self.tool_content(self.call(writer, "mars_remember", dict(title="long", body=text)))["id"]
+        first = self.tool_content(self.call(writer, "mars_read", dict(id=key)))
+        self.assertTrue(first["truncated"])
+        self.assertEqual((first["next_body_offset"], first["body_length"]), (12000, len(text)))
+        for offset in (-1, True, len(text)):
+            self.assertTrue(self.call(writer, "mars_read", dict(id=key, body_offset=offset))["isError"])
+        edit = dict(id=key, expected_version=1, action="correct", reason="change first character",
+                    body="新" + first["body"][1:])
+        self.assertTrue(self.call(writer, "mars_revise", edit)["isError"])
+        self.assertTrue(self.call(writer, "mars_revise", dict(edit, expected_body_length=12000))["isError"])
+        self.assertEqual(self.catalog.store(self.space).get(key)["body"], text)
+        _, (tail,) = call_tools(config, [
+            ("mars_read", dict(space="me", id=key, body_offset=first["next_body_offset"]))])
+        self.assertIsNone(tail["next_body_offset"])
+        self.assertEqual(first["version"], tail["version"])
+        self.assertEqual(first["body"] + tail["body"], text)
+        short = dict(edit, body="Explicit replacement", expected_body_length=len(text))
+        self.assertEqual(self.tool_content(self.call(writer, "mars_revise", short))["version"], 2)
+        history = self.tool_content(self.call(writer, "mars_read", dict(id=key, version=1, body_offset=12000)))
+        self.assertEqual(history["body"], "保留尾部")
+        self.assertTrue(self.call(writer, "mars_revise", short)["isError"])
+
+    def test_withdrawn_receipt_cannot_resurrect_or_mask_an_explicit_new_create(self):
+        self.space = self.catalog.create_space("testing", "user", "owner")["space"]
+        writer = self.catalog.issue(self.space, "owner", "write")
+        args = dict(title="Delivery", body="Tuesday")
+        old = self.tool_content(self.call(writer, "mars_remember", args))["id"]
+        self.call(writer, "mars_revise", dict(id=old, action="withdraw", expected_version=1, reason="cancel"))
+        replay = self.call(writer, "mars_remember", args)
+        self.assertTrue(replay["isError"])
+        self.assertIn("new request_id", replay["content"][0]["text"])
+        self.assertFalse(self.catalog.store(self.space).search(query="Tuesday")["items"])
+        fresh = dict(args, request_id=str(uuid4()))
+        new = self.tool_content(self.call(writer, "mars_remember", fresh))["id"]
+        self.assertNotEqual(old, new)
+        self.assertEqual(self.tool_content(self.call(writer, "mars_remember", fresh))["id"], new)
+
     def test_revision_scopes_and_read_grant(self):
         self.space = self.catalog.create_space("testing", "user", "individual")["space"]
         write = self.catalog.issue(self.space, "individual", "write")

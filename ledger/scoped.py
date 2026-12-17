@@ -11,7 +11,7 @@ import re
 import secrets
 import sqlite3
 from time import monotonic, time
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, urlencode, urlsplit
 import uuid
 
 from . import app_evidence, hosted_graph, hosted_search, personal_devices, revisions
@@ -363,10 +363,13 @@ def save_memory(store, data):
             if previous["payload_digest"] != payload_digest:
                 raise RequestIdConflict("Request ID was used with different content")
             entry_id = previous["entry"]
+            if store.need_entry(db, entry_id)["collection"] == "withdrawn":
+                raise RequestIdConflict("Original memory withdrawn. Use a new request_id only for an explicit new save.")
         else:
             entry_id = store.save_entry(db, fields)
             db.execute("INSERT INTO scoped_creates VALUES (?, ?, ?)", (request_id, payload_digest, entry_id))
-    return store.get(entry_id)
+        # Resolve the receipt in the same transaction as the insert or retry.
+        return store.get(entry_id, connection=db)
 
 
 class ScopedHandler(JsonHandler):
@@ -730,6 +733,9 @@ class ScopedHandler(JsonHandler):
                             raise RequestError(409, "Published evidence changed. Search again.")
                         items.append(view)
                 return {"items": items, **info}
+            # Keep the same page size on keyword fallback, including continuation
+            # pages. The keyword stream can extend beyond the model's top ten.
+            raw_query = urlencode({"q": text, "limit": limit, "offset": offset})
         page = self.read_snapshot(store, space, "publication", None, raw_query)
         return {**page, "mode": "keyword", **info} if text and group else page
 

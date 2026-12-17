@@ -46,6 +46,21 @@ class RevisionTest(unittest.TestCase):
         self.assertFalse(clone.search(query="周报")["items"])
         self.assertEqual(revisions.read_version(clone,"default",self.key,2)["head_state"], "withdrawn")
 
+    def test_body_page_boundaries_and_shortening(self):
+        from ledger.mcp_rpc import body_page
+        body = "长" * 12000
+        self.assertEqual(body_page({"body": body}), {"body": body})
+        self.revise(1, body + "附录")
+        for size in (None, False, -1, 0, "12002", 12000):
+            with self.assertRaises(ValueError):
+                self.revise(2, body, expected_body_length=size)
+        with self.assertRaises(revisions.Conflict):
+            self.revise(2, body)
+        with self.assertRaises(ValueError):
+            self.revise(2, expected_body_length=12002)
+        self.assertEqual(self.revise(2, "短版", expected_body_length=12002)["version"], 3)
+        self.assertEqual(self.store.get(self.key)["body"], "短版")
+
     def test_space_and_source(self):
         self.store.save_space({"id":"elsewhere","name":"Elsewhere"})
         origin = self.store.save(dict(title="来源",body="证据"))["id"]

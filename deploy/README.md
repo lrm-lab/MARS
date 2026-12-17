@@ -139,8 +139,8 @@ Start a small API-backed pilot with two vCPUs, 2 GiB memory, a 128 MiB temporary
 filesystem for the tokenizer, and at least 5 GiB free for initial application data and
 image updates. Reserve additional backup space. These are starting allocations. Measure
 with the pilot corpus before expanding. Each group keeps a separate derived SQLite file
-beside its authoritative store. Disk grows with the text and the number and dimension
-of passage vectors. The service has no local GPU model. Use one replica and retain
+beside the SQLite store or under `/data/pg-search/<space>/` when PostgreSQL is authoritative.
+Disk grows with the text and the number and dimension of passage vectors. The service has no local GPU model. Use one replica and retain
 the original data volume across releases.
 
 One MARS scheduler refreshes each group's projection, indexes passages, extracts
@@ -160,15 +160,20 @@ Continue a query using its returned offset. The latest first page per reader and
 pins the ranking or keyword fallback for five minutes (128 sessions per group).
 Restart from zero after a changed publication, expired page or eviction (HTTP 409).
 A query vector with a different dimension yields `keyword` / `dimension_mismatch`.
-Check the model version and rebuild its index before retrying. Results are restricted to
-the top ten published conclusions. An incomplete index, unavailable model or invalid
-ranking yields `mode=keyword` with a `fallback` reason. Regular browsing and direct
+Check the model version and rebuild its index before retrying. Model ranking returns
+up to ten published conclusions. Keyword fallback uses the same page size (default
+and maximum ten), with more pages when available. An incomplete index, unavailable
+model or invalid ranking yields `mode=keyword` with a `fallback` reason. Regular browsing and direct
 reads do not call the models. Recheck both groups, revision changes and revocation.
 Run `python3 tests/hosted_search_smoke.py` with both requirements files installed for
 the synthetic provider test. It exercises real SQLite, tokenization, fusion, selection,
 analysis and authorization.
 
 ## Backup and rollback
+
+For PostgreSQL, back up the database separately. The volume alone cannot restore the
+catalog or records. Follow [offline rollback](postgres.md#rollback-after-the-first-postgresql-write)
+before switching storage. The following volume instructions apply to SQLite.
 
 Use a synthetic group to test member access and revocation. Back up the volume while
 the app is stopped before an upgrade. To roll back, return selected Agents to native

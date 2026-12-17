@@ -3,12 +3,12 @@ import json
 from urllib.parse import urlencode
 from uuid import UUID, uuid5
 
-from .mcp_rpc import TEXT, respond
+from .mcp_rpc import BODY_OFFSET, READ_HELP, TEXT, body_page, respond
 
 
 VERSION = {"type": "integer", "minimum": 1}
 REVISION = {"id": TEXT, "action": {"type": "string", "enum": ["correct", "withdraw"]},
-            "expected_version": VERSION, "reason": TEXT, "title": TEXT, "body": TEXT}
+            "expected_version": VERSION, "expected_body_length": VERSION, "reason": TEXT, "title": TEXT, "body": TEXT}
 REQUIRED = ["id", "action", "expected_version", "reason"]
 HELP = ("Only on explicit instruction. Correct (full body) or withdraw a memory using version from read. "
         "In a group this returns a draft only. Give it to the publisher to review. Never claim it was published.")
@@ -22,8 +22,9 @@ def valid_types(args, fields):
 TOOLS = {
     "mars_revise": (HELP, REVISION, REQUIRED),
     "mars_search": ("Search memories. include_history is for writable personal or agent Spaces only.", {"include_history": {"type": "boolean"}, "q": {**TEXT, "maxLength": 400}}, ["q"]),
-    "mars_read": ("Read one memory returned by this Space.", {"id": TEXT, "version": VERSION}, ["id"]),
-    "mars_remember": ("Save durable memory to this Space.",
+    "mars_read": ("Read one memory returned by this Space." + READ_HELP,
+                  {"id": TEXT, "version": VERSION, "body_offset": BODY_OFFSET}, ["id"]),
+    "mars_remember": ("Save durable memory. Reuse request_id on retry. After withdrawal, use a fresh UUID only for an explicit new save.",
                       {"title": TEXT, "body": TEXT, "request_id": TEXT}, ["title", "body"]),
 }
 
@@ -65,8 +66,7 @@ def mcp_reply(request, *, space, read, write, revise):
                 result = read(request_id(args["id"]), urlencode({"version": args["version"]}) if "version" in args else "")
             except KeyError:
                 raise ValueError("Memory not found") from None
-            result["body"] = result["body"][:12000]
-            return result
+            return body_page(result, args.get("body_offset", 0))
         data = {key: args[key] for key in ("title", "body")}
         key = args.get("request_id")
         if key is None:

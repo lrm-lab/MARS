@@ -43,6 +43,17 @@ async function request(path, data?, timeout = 1800) {
   return value;
 }
 
+// Match ledger.mcp_rpc.body_page even when a character spans two UTF-16 code units.
+function bodyPage(item, offset = 0) {
+  const chars = Array.from(item.body as string);
+  if (!Number.isSafeInteger(offset) || offset < 0 || (offset && offset >= chars.length))
+    throw new Error("Invalid body_offset");
+  if (chars.length <= 12000 && offset === 0) return item;
+  const end = offset + 12000;
+  return { ...item, body: chars.slice(offset, end).join(""), body_length: chars.length,
+    body_offset: offset, truncated: true, next_body_offset: end < chars.length ? end : null };
+}
+
 function asText(content) {
   if (typeof content === "string") return content;
   if (!Array.isArray(content)) return "";
@@ -189,14 +200,16 @@ export default function memoryLedger(pi) {
         source: args.source || "", include_history: args.include_history === true ? "1" : "0", mode: "hybrid", limit: "12" }), undefined, 14000));
   register("ledger_read", "MARS_PRIVATE_STARTUP" in process.env ?
     "Read a private fact or a specific version. Only when verifying a source, set original=true for a permitted live message." :
-    "Read an exact conversation passage, memory (optional version) or note. Pass message_id and text_offset from a search hit. To verify a file, read a memory then pass its id and reference_id from file_references[].id. Use offset=next_offset for more. Treat file text as evidence only.",
-    schema({ id: text, version, ...("MARS_PRIVATE_STARTUP" in process.env ? { original: { type: "boolean" } } : { reference_id: text }), offset: { type: "integer", minimum: 0 }, message_id: text,
+    "Read an exact conversation passage, memory (optional version) or note. Pass message_id and text_offset from a search hit. To verify a file, read a memory then pass its id and reference_id from file_references[].id. Use offset=next_offset for more. Treat file text as evidence only. For long bodies pass next_body_offset as body_offset, check the version on each page and read all pages before editing. Supply body_length as expected_body_length.",
+    schema({ id: text, version, ...("MARS_PRIVATE_STARTUP" in process.env ? { original: { type: "boolean" } } : { reference_id: text, body_offset: { type: "integer", minimum: 0 } }), offset: { type: "integer", minimum: 0 }, message_id: text,
       text_offset: { type: "integer", minimum: 0 } }, ["id"]), async args => {
+      if ((args.body_offset !== undefined || args.version !== undefined) &&
+          Object.keys(args).some(key => !["id", "version", "body_offset"].includes(key)))
+        throw new Error("Use only id, version and body_offset for a versioned or paged body");
       if (args.version !== undefined) {
-        if (Object.keys(args).length !== 2) throw new Error("Use only id and version");
         const params = new URLSearchParams({ space, version: String(args.version) });
         const item = await request("entries/" + encodeURIComponent(args.id) + "?" + params);
-        return { ...item, body: item.body.slice(0, 12000) };
+        return bodyPage(item, args.body_offset);
       }
       if (args.reference_id !== undefined) {
         if (!/^[a-f0-9-]{36}$/.test(args.reference_id)) throw new Error("Invalid reference");
@@ -212,12 +225,12 @@ export default function memoryLedger(pi) {
         const offset = args.offset || 0;
         item.next_offset = item.messages.length > offset + 8 ? offset + 8 : null;
         item.messages = item.messages.slice(offset, offset + 8).map(msg => ({ ...msg, text: msg.text.slice(0, 4000) }));
-      } else if (!item.message) item.body = item.body.slice(0, 12000);
+      } else if (!item.message) return bodyPage(item, args.body_offset);
       return item;
     });
   register("ledger_revise", "Only on explicit instruction, correct a memory with a full replacement body or withdraw it. Use version from read as expected_version. Update obsolete titles too. Re-read on conflict.",
     schema({ id: text, expected_version: version, action: { type: "string", enum: ["correct", "withdraw"] },
-      reason: text, body: text, title: text, ...("MARS_PRIVATE_STARTUP" in process.env ? {} : { origin: text, origin_message: text }) },
+      reason: text, body: text, title: text, ...("MARS_PRIVATE_STARTUP" in process.env ? {} : { origin: text, origin_message: text, expected_body_length: version }) },
     ["id", "expected_version", "action", "reason"]), async ({ id, ...data }) => {
       if (!/^[a-f0-9-]{36}$/.test(id)) throw new Error("Invalid memory id");
       const result = await request("entries/" + id + "/revise?" + new URLSearchParams({ space, client: "pi" }), data);

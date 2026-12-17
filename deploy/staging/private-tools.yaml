@@ -1,0 +1,4 @@
+services:
+  mars:
+    environment:
+      MARS_PRIVATE_TOOLS: enabled

@@ -202,6 +202,118 @@ class Trial(unittest.TestCase):
         self.call(read,status=404)
         self.assertFalse(self.call(search)["items"])
 
+    def extend(self):
+        self.app.update(manifest(ORIGIN))
+        self.catalog.private_trial = configure(dict(ENV, MARS_PRIVATE_TOOLS="enabled"), self.app, self.path)
+
+    def test_extended_gate_and_grants(self):
+        self.call(PREFIX+"working", status=404)
+        for env in ({"MARS_PRIVATE_TOOLS":"enabled"}, dict(ENV, MARS_PRIVATE_TOOLS="disabled")):
+            with self.assertRaises(ValueError):
+                configure(env, manifest(ORIGIN), self.path)
+        self.extend()
+        self.assertEqual(len(self.call(MANIFEST_PATH)["actions"]), 12)
+        self.call(PREFIX+"working?space="+self.space, status=400)
+        self.call(PREFIX+"read?id="+uid()+"&id="+uid(), status=400)
+        self.call(PREFIX+"history?q=word&offset=-1", status=400)
+        for path, data in [("working",None), ("read?id="+uid(),None), ("history?q=word",None),
+                           ("synthesize",{}), ("propose",{}), ("publication?id="+uid(),None)]:
+            for token in (self.token(sub=self.peer), self.token(workspace_id=uid()), self.token(type="user")):
+                self.call(PREFIX+path, data, token=token, status=403)
+            for kind, role in (("agent","write"), ("app_agent","read")):
+                self.grant(self.agent, kind, None)
+                self.call(PREFIX+path, data, status=403)
+                self.grant(self.agent, kind, role)
+        self.catalog.private_trial[self.agent]["expires_at"] = 1
+        self.call(PREFIX+"history?q=word", status=403)
+        self.app.update(manifest(ORIGIN))
+        self.catalog.private_trial = configure(ENV, self.app, self.path)
+        self.call(PREFIX+"working", status=404)
+
+    def test_extended_read_history_and_working(self):
+        self.extend()
+        key = self.remember("oldword")["id"]
+        other = self.catalog.store(self.space).save({"title":"oldword", "body":"browser-only"})["id"]
+        for path in ("read?id="+other, "read?id="+other+"&version=1", "publication?id="+other):
+            self.call(PREFIX+path, status=404)
+        read = PREFIX+"read?id="+key
+        self.assertEqual(self.call(read)["body"], "oldword")
+        self.call(PREFIX+"revise", dict(id=key, expected_version=1, action="correct", body="newword", reason="edit"))
+        self.assertEqual(self.call(read)["version"], 2)
+        self.assertFalse(self.recall("oldword"))
+        self.call(read+"&version=0", status=400)
+        self.call(read+"&version=3", status=404)
+        self.assertEqual(self.call(read+"&version=1")["state"], "historical")
+        self.assertEqual([r["id"] for r in self.call(PREFIX+"working")["items"]], [key])
+        self.call(PREFIX+"revise", dict(id=key, expected_version=2, action="withdraw", reason="cancel"))
+        self.call(read, status=404)
+        self.assertEqual(self.call(read+"&version=1")["head_state"], "withdrawn")
+        history = self.call(PREFIX+"history?q=oldword")
+        self.assertEqual([(r["id"],r["version"],r["state"]) for r in history["items"]], [(key,1,"historical")])
+        self.assertEqual(self.call(PREFIX+"working")["items"], [])
+        for n in range(9):
+            self.remember("ranked "+str(n), "new-"+str(n))
+        page = self.call(PREFIX+"history?q=ranked")
+        self.assertEqual(page["next_offset"], 8)
+        last = self.call(PREFIX+"history?q=ranked&offset=8")
+        self.assertEqual(len(last["items"]), 1)
+        self.assertNotIn(last["items"][0]["id"], [r["id"] for r in page["items"]])
+
+    def test_extended_topic_requires_current_independent_evidence(self):
+        self.extend()
+        refs = [dict(id=self.remember(word, word)["id"], version=1) for word in ("Alpha","Beta","Gamma","alpha")]
+        route = PREFIX+"synthesize"
+        draft = dict(title="topic", sources=refs[:3])
+        self.call(route, draft, status=400)
+        self.call(route, dict(draft,sources=refs), key="t", status=400)
+        self.call(route, dict(draft,sources=refs[:2]), key="t", status=400)
+        self.call(route, dict(draft,sources=refs[:2]+[dict(id=uid(),version=1)]), key="t", status=404)
+        result = self.call(route, draft, key="t")
+        self.assertEqual(result["sources"], refs[:3])
+        read = PREFIX+"read?id="+result["id"]
+        self.assertEqual(self.call(read),result)
+        self.assertEqual(self.call(route,draft,key="t"),result)
+        self.call(route,dict(draft,title="another"),key="t",status=409)
+        self.assertFalse(self.recall("topic"))
+        self.call(PREFIX+"revise", dict(id=refs[0]["id"],expected_version=1,action="correct",body="delta",reason="edit"))
+        self.call(read,status=409)
+        self.call(route,draft,key="t",status=409)
+        refs[0]["version"] = 2
+        new = self.call(route,draft,key="new")
+        self.call(PREFIX+"revise", dict(id=refs[1]["id"],expected_version=1,action="withdraw",reason="cancel"))
+        self.call(PREFIX+"read?id="+new["id"],status=404)
+
+    def test_extended_proposal_is_not_confirmation(self):
+        self.extend()
+        key = self.remember()["id"]
+        route = f"/coforge/personal-spaces/{self.space}/publications/{key}"
+        status = PREFIX+"publication?id="+key
+        propose = PREFIX+"propose"
+        self.assertFalse(self.call(status)["published"])
+        data = dict(id=key, expected_version=1, revision=0, action="publish", title="Plan", body="Visit")
+        for forbidden in (dict(target=uid()), dict(confirmation="x"), dict(owner=self.owner)):
+            self.call(propose, dict(data, **forbidden), status=400)
+        def confirm(payload):
+            result = self.call(propose, payload)
+            self.assertTrue(result["requires_publisher_confirmation"])
+            for hidden in (self.owner,self.peer,self.agent,'"confirmation"', "马尔代夫"):
+                self.assertNotIn(hidden,json.dumps(result,ensure_ascii=False))
+            self.assertEqual(self.call(status)["revision"],payload["revision"])
+            draft = result["proposal"]
+            preview = self.call(route,draft,browser=True)
+            return self.call(route,dict(draft,confirmation=preview["confirmation"]),browser=True)
+        published = confirm(data)
+        self.assertEqual(self.call(status)["entry"], published["entry"])
+        self.call(propose,data,status=409)
+        correct = dict(data, action="correct",revision=1,reason="edit",body="New visit")
+        self.assertEqual(confirm(correct)["revision"],2)
+        self.call(PREFIX+"revise",dict(id=key,expected_version=1,action="withdraw",reason="cancel"))
+        self.call(propose,dict(correct,revision=2,expected_version=2),status=409)
+        drop = dict(id=key,expected_version=2,action="withdraw",revision=2,reason="cancel")
+        self.assertTrue(confirm(drop)["withdrawn"])
+        self.assertFalse(self.call(status)["published"])
+        self.call(propose,drop,status=409)
+
 
 if __name__ == "__main__":
     unittest.main()

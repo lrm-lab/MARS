@@ -34,6 +34,10 @@ def recipients(db, target):
     return [dict(row) for row in rows]
 
 
+def publication_binding(owner, source, entry, target):
+    return sha256(canonical([*owner, source, entry, target])).hexdigest()
+
+
 def publish(viewer, source, entry, data):
     if not isinstance(data, dict):
         raise ValueError("Expected a destination and a manual conclusion")
@@ -71,7 +75,7 @@ def publish(viewer, source, entry, data):
             if record["collection"] != "memories" and not (
                     record["collection"] == "withdrawn" and (history or withdrawal)):
                 raise KeyError(entry)
-            binding = sha256(canonical([*viewer.owner, source, entry, target])).hexdigest()
+            binding = publication_binding(viewer.owner, source, entry, target)
             row = db.execute("SELECT * FROM publications WHERE binding=?", (binding,)).fetchone()
             revision = row["revision"] if row else 0
             preview = {"title": title, "body": body, "group": group["name"],

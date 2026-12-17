@@ -14,7 +14,7 @@ ACTION = {
     "endpoint": {"method": "GET", "path": "/spaces/{space}/graph"},
     "input_schema": {"type": "object", "properties": {
         "space": ID, "q": {"type": "string", "maxLength": 160},
-        "offset": {"type": "integer", "minimum": 0, "maximum": 10000}},
+        "offset": {"type": "integer", "minimum": 0}},
         "required": ["space"], "additionalProperties": False},
 }
 
@@ -53,7 +53,7 @@ def page(store, space, raw_query, entry=None):
             raise ValueError("Unexpected graph query")
         q = normalize(string(params.get("q", [""])[0], "q", 160))
         offset = int(params.get("offset", ["0"])[0])
-        if not 0 <= offset <= 10000:
+        if offset < 0:
             raise ValueError("Invalid offset")
         rows = db.execute(query+" ORDER BY e.updated_at DESC,e.id")
         return project(rows, space, q, offset)
@@ -81,7 +81,7 @@ def project(rows, space, q, offset):
         key = row["id"]
         if q and q not in normalize(row["title"] + " " + row["body"]):
             continue
-        profile = direct_profile({"body": row["body"], "tags": []})
+        profile = direct_profile({"body": row["body"], "tags": []}, limit=None)
         triples = [(r["subject"], r["relation"], r["object"]) for r in profile["relations"]]
         triples.extend((c["entity"], c["property"], c["value"]) for c in profile["claims"])
         title_hit = q in normalize(row["title"])
@@ -100,4 +100,4 @@ def project(rows, space, q, offset):
         if matched > offset + PAGE:
             break
     return {"space": space, "nodes": list(nodes.values()), "edges": edges, "sources": list(sources.values()),
-            "next_offset": offset + PAGE if matched > offset + PAGE and offset + PAGE <= 10000 else None}
+            "next_offset": offset + PAGE if matched > offset + PAGE else None}

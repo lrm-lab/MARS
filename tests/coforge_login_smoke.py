@@ -311,6 +311,42 @@ class BrowserLoginSmoke(unittest.TestCase):
         self.assertEqual(configure(env, app),{group})
         self.assertEqual(app["actions"][-1]["name"],"graph.query")
 
+    def test_graph_pages_beyond_local_profile_limits(self):
+        from ledger.knowledge import direct_profile
+        owner = self.browser("human-a")
+        source, note = self.private_note(owner)
+        group = owner("", {"name": "Graph", "kind": "shared"})["space"]
+        agent = str(uuid4())
+        owner(f"/{group}/members", dict(kind="app_agent",member=agent,role="read"))
+        self.catalog.graph_groups = {group}
+        token = self.app_token(agent)
+        lines = [f"Unit{i:02d} -> owns -> Desk{i:02d}" for i in range(1,32)]
+        lines.extend(f"Release{i:02d} | limit = {i} min" for i in range(1,32))
+        body = "\n".join(lines)
+        local = direct_profile(dict(body=body,tags=[]))
+        self.assertEqual((len(local["relations"]),len(local["claims"])), (30,30))
+        draft = dict(target=group,title="Catalog",body=body)
+        route = f"/{source}/publications/{note}"
+        preview = owner(route,draft)
+        published = owner(route,dict(draft,confirmation=preview["confirmation"]))
+        def page(q,offset=0):
+            path = f"/{group}/graph?" + urlencode(dict(q=q,offset=offset))
+            result = owner(path)
+            self.assertEqual(exchange(self.endpoint,APP_PREFIX+"/spaces"+path,token),(200,result))
+            self.assertEqual(result["sources"],[dict(space=group,id=published["entry"],revision=1)])
+            return result
+        for label, prefix in (("owns","Unit"),("limit","Release")):
+            subjects = []
+            offset = 0
+            while offset is not None:
+                data = page(label,offset)
+                subjects.extend(e["a"] for e in data["edges"] if e["relation"]==label)
+                offset = data["next_offset"]
+                self.assertLessEqual(len(subjects),31)
+            self.assertEqual(subjects,[f"entity:{prefix.lower()}{i:02d}" for i in range(1,32)])
+            last = page(prefix+"31")
+            self.assertEqual([e["a"] for e in last["edges"] if e["relation"]==label],subjects[-1:])
+
     def test_published_graph_web_agent_recheck_and_revocation(self):
         from unittest.mock import patch
         from ledger import hosted_graph

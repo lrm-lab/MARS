@@ -39,7 +39,8 @@ def equal_value(value):
     return key
 
 
-def direct_profile(item):
+def direct_profile(item, *, limit=30):
+    """Limit local index profiles by default. The hosted graph pages full publications."""
     entities = [{"name": name, "aliases": []} for name in item["tags"]]
     claims = []
     relations = []
@@ -57,7 +58,7 @@ def direct_profile(item):
         subject, relation, target = (part.strip() for part in match.groups())
         if subject and relation and target:
             relations.append({"subject": subject, "relation": relation, "object": target, "quote": match[0].strip()})
-    return {"entities": entities, "claims": claims[:30], "relations": relations[:30]}
+    return {"entities": entities, "claims": claims[:limit], "relations": relations[:limit]}
 
 
 def validate_profile(data, body, *, require_quotes=False):

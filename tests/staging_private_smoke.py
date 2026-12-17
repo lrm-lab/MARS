@@ -18,6 +18,7 @@ import jwt
 from cryptography.hazmat.primitives.asymmetric import ec
 
 from deploy.hosted import HostedHandler
+from ledger import hosted_graph
 from ledger.browser_spaces import BrowserSpaces
 from ledger.coforge_app import APP_PREFIX, MANIFEST_PATH, manifest
 from ledger.coforge_identity import CoForgeVerifier
@@ -115,6 +116,33 @@ class Trial(unittest.TestCase):
             self.path.write_text(json.dumps(rows))
             with self.assertRaises(ValueError):
                 configure(ENV, plain, self.path)
+
+    def test_graph_and_private_trial_are_independent(self):
+        route = f"{APP_PREFIX}/spaces/{self.group}/graph"
+        self.call(route, status=404)
+        entry = self.remember("PrivateAtlas -> visits -> Orion")["id"]
+        env = dict(ENV, MARS_GRAPH_GROUPS=self.group)
+        self.catalog.graph_groups = hosted_graph.configure(env, self.app)
+        self.assertEqual(len(self.call(MANIFEST_PATH)["actions"]), 7)
+        self.assertEqual(self.recall("PrivateAtlas")[0]["id"], entry)
+        self.assertEqual(self.call(route)["sources"], [])
+        peer = self.token(sub=self.peer)
+        self.assertEqual(self.call(route, token=peer)["nodes"], [])
+        self.recall("PrivateAtlas", token=peer, status=403)
+        self.grant(self.agent, "agent", None)
+        self.recall("PrivateAtlas", status=403)
+        self.assertEqual(self.call(route)["sources"], [])
+
+        self.app.update(manifest(ORIGIN))
+        del env["MARS_PRIVATE_TRIAL"]
+        self.catalog.private_trial = configure(env, self.app)
+        self.catalog.graph_groups = hosted_graph.configure(env, self.app)
+        self.assertEqual([a["name"] for a in self.call(MANIFEST_PATH)["actions"]][3:], ["graph.query"])
+        self.recall("PrivateAtlas", status=404)
+        self.remember(status=404)
+        self.grant(self.agent, "app_agent", None)
+        self.call(route, status=403)
+        self.assertEqual(self.call(route, token=peer)["sources"], [])
 
     def test_wrong_principal_and_grants(self):
         for fields in ({"sub":self.peer}, {"workspace_id":uid()}, {"type":"user"}, {"iss":ORIGIN},

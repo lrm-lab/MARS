@@ -14,7 +14,7 @@ from time import monotonic, time
 from urllib.parse import parse_qs, urlsplit
 import uuid
 
-from . import app_evidence, hosted_search, revisions
+from . import app_evidence, hosted_graph, hosted_search, revisions
 from .browser_spaces import ApplicationChanged, BrowserSpaces, PERSONAL_SPACES, SCHEMA as BROWSER_SPACE_SCHEMA
 from .coforge_app import APP_PREFIX, MANIFEST_PATH, manifest
 from .coforge_identity import (
@@ -47,8 +47,9 @@ MIRROR_ROUTE = re.compile(r"/v1/spaces/([a-f0-9-]{36})/mirrors/([a-f0-9-]{36})")
 PRIVATE_ROUTE = re.compile(r"/v1/spaces/([a-f0-9-]{36})/private-memory")
 PRIVATE_MANIFEST_ROUTE = re.compile(r"/v1/spaces/([a-f0-9-]{36})/private-memory/manifest")
 MCP_ROUTE = re.compile(r"/v1/spaces/([a-f0-9-]{36})/mcp")
+GRAPH_ROUTE = re.compile(r"/spaces/([a-f0-9-]{36})/graph")
 BROWSER_SPACES_ROUTE = re.compile(PERSONAL_SPACES
-                                  + r"(?:/([a-f0-9-]{36})/(clients|entries|members|publications|applications)(?:/([a-f0-9-]{36}))?)?")
+                                  + r"(?:/([a-f0-9-]{36})/(clients|entries|members|publications|applications|graph)(?:/([a-f0-9-]{36}))?)?")
 ENTRY_FIELDS = {"title", "body", "kind", "tags", "pinned"}
 SPACE_ROLES = {
     "user": {"read", "write"},
@@ -469,6 +470,13 @@ class ScopedHandler(JsonHandler):
             if path == "/spaces" and not url.query:
                 self.result(200, {"items": catalog.coforge_spaces(authorization, app_only=True)})
                 return
+            graph = GRAPH_ROUTE.fullmatch(path)
+            if graph:
+                def check():
+                    if catalog.authorize(authorization, graph[1], {"read"}, app_only=True) != "shared":
+                        raise RequestError(403, "Group access required")
+                self.result(200, self.group_graph(graph[1], url.query, check))
+                return
             path = "/v1" + path
         private = PRIVATE_ROUTE.fullmatch(path) if self.command == "POST" else None
         if private:
@@ -773,6 +781,21 @@ class ScopedHandler(JsonHandler):
         else:
             raise RequestError(404, "Endpoint not found")
 
+    def group_graph(self, space, query, check, entry=None):
+        catalog = self.server.catalog
+        groups = getattr(catalog, "graph_groups", ())
+        if not groups:
+            raise RequestError(404, "Graph unavailable")
+        check()
+        if space not in groups:
+            raise RequestError(403, "Graph unavailable")
+        store = catalog.store(space)
+        result = hosted_graph.page(store, space, query, entry)
+        if result != hosted_graph.page(store, space, query, entry):
+            raise revisions.Conflict("Graph changed during read")
+        check()
+        return result
+
     def respond_personal(self, login, route, raw_query):
         space, resource, child = route
         if self.command != "GET" and self.headers.get("Origin") != login.origin:
@@ -800,7 +823,15 @@ class ScopedHandler(JsonHandler):
             self.result(200, data)
             return
         viewer = BrowserSpaces(catalog, login.verifier.issuer, profile)
-        if resource == "entries" and self.command == "GET":
+        if resource == "graph" and self.command == "GET":
+            if not expected or not member:
+                raise RequestError(412, "Expected the current user and workspace")
+            def check():
+                with closing(catalog.connect()) as db:
+                    if viewer.require_space(db, space)["kind"] != "shared":
+                        raise KeyError(space)
+            data = self.group_graph(space, raw_query, check, child)
+        elif resource == "entries" and self.command == "GET":
             with closing(catalog.connect()) as db:
                 kind = viewer.require_space(db, space)["kind"]
             if kind == "shared" and not child and raw_query.startswith("published=1&"):
@@ -818,6 +849,8 @@ class ScopedHandler(JsonHandler):
             if getattr(login, "team_sources", None) is not None:
                 data["teamSources"] = True
             for item in data["items"]:
+                if item["kind"] == "shared" and item["space"] in getattr(catalog, "graph_groups", ()):
+                    item["graph"] = True
                 if item["space"] in catalog.group_search:
                     item["published_search"] = True
         elif space is None and self.command == "POST":

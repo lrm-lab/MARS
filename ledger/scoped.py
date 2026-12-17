@@ -131,6 +131,10 @@ class SpaceCatalog:
     def begin_write(db, scope, *related):
         db.execute("BEGIN IMMEDIATE")
 
+    def locked_records(self, acl, space):
+        """Serialize a private operation under an existing catalog write lock."""
+        return self.store(space).connect(write=True)
+
     @contextmanager
     def publication_records(self, acl, source, target, entry):
         original, shared = self.store(source), self.store(target)

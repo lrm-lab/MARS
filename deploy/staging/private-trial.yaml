@@ -1,0 +1,9 @@
+services:
+  mars:
+    environment:
+      MARS_PRIVATE_TRIAL: enabled
+    secrets:
+      - mars_private_trial
+secrets:
+  mars_private_trial:
+    file: ./secrets/mars_private_trial

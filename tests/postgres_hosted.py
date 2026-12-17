@@ -12,6 +12,7 @@ import coforge_access_sync_smoke as access
 import coforge_identity_smoke as identity
 import coforge_login_smoke as login
 import hosted_search_smoke
+import staging_private_smoke
 import team_source_smoke
 import published_clients_smoke
 from ledger import pg_schema
@@ -47,14 +48,14 @@ class Contracts(unittest.TestCase):
                 def factory(root, **kwargs):
                     return stack.enter_context(closing(PostgresCatalog(root, dsn, **kwargs)))
 
-                for module in (login, identity, access, team_source_smoke):
+                for module in (login, identity, access, staging_private_smoke, team_source_smoke):
                     stack.enter_context(patch.object(module, "SpaceCatalog", factory))
                 stack.callback(case.doCleanups)
                 case.debug()
 
 
 def add_contracts():
-    for suite in (login.BrowserLoginSmoke, hosted_search_smoke.HostedSearch,
+    for suite in (staging_private_smoke.Trial, login.BrowserLoginSmoke, hosted_search_smoke.HostedSearch,
                   published_clients_smoke.PublishedClients, team_source_smoke.Choice, access.AccessSyncSmoke):
         for method in unittest.defaultTestLoader.getTestCaseNames(suite):
             setattr(Contracts, method, lambda self, cls=suite, name=method: self.run_contract(cls(name)))

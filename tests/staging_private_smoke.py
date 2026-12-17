@@ -1,0 +1,207 @@
+"""Signed Agent HTTP events against isolated hosted storage. Never use live credentials."""
+from contextlib import ExitStack
+import json
+import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from time import time
+from types import SimpleNamespace
+import unittest
+from urllib.error import HTTPError
+from urllib.parse import urlencode
+from urllib.request import Request, urlopen
+from uuid import uuid4
+
+from scoped_smoke import exchange, scoped_server
+from coforge_identity_smoke import FixtureKeys
+import jwt
+from cryptography.hazmat.primitives.asymmetric import ec
+
+from deploy.hosted import HostedHandler
+from ledger.browser_spaces import BrowserSpaces
+from ledger.coforge_app import APP_PREFIX, MANIFEST_PATH, manifest
+from ledger.coforge_identity import CoForgeVerifier
+from ledger.scoped import SpaceCatalog
+from ledger.staging_private import ISSUER, PREFIX, configure
+
+ORIGIN = "https://mars-staging.coforge.cn"
+CLIENT = "mars-staging"
+ENV = dict(MARS_MODE="hosted", MARS_PRIVATE_TRIAL="enabled", COFORGE_ISSUER=ISSUER, COFORGE_CLIENT_ID=CLIENT)
+
+
+def uid():
+    return str(uuid4())
+
+
+class Trial(unittest.TestCase):
+    def setUp(self):
+        stack = ExitStack()
+        self.addCleanup(stack.close)
+        directory = stack.enter_context(TemporaryDirectory())
+        self.key = ec.generate_private_key(ec.SECP256R1())
+        verifier = CoForgeVerifier(ISSUER, CLIENT, keys=FixtureKeys(self.key.public_key()))
+        self.catalog = SpaceCatalog(directory, coforge=verifier)
+        self.workspace, self.owner, self.agent, self.peer = uid(), uid(), uid(), uid()
+        self.profile = {"workspace_id": self.workspace, "sub": self.owner}
+        login = SimpleNamespace(origin=ORIGIN, verifier=verifier, current=lambda cookie: self.profile)
+        self.browser = BrowserSpaces(self.catalog, ISSUER, self.profile)
+        self.space = self.browser.create({"name": "Only QA"})["space"]
+        self.group = self.browser.create({"name": "Test", "kind": "shared"})["space"]
+        self.row = dict(workspace=self.workspace, owner=self.owner, agent=self.agent, space=self.space,
+                        group=self.group, expires_at=int(time()) + 600)
+        self.path = Path(directory) / "trial.json"
+        self.path.write_text(json.dumps([self.row]))
+        self.app = manifest(ORIGIN)
+        self.catalog.private_trial = configure(ENV, self.app, self.path)
+        self.endpoint = stack.enter_context(scoped_server(self.catalog, self.app, login, handler=HostedHandler))
+        self.grant(self.agent, "agent", "write")
+        self.grant(self.agent, "app_agent", "read")
+        self.grant(self.peer, "app_agent", "read")
+
+    def grant(self, who, kind, role):
+        self.browser.grant(self.group, dict(member=who, kind=kind, role=role))
+
+    def token(self, **changes):
+        now = int(time())
+        claims = dict(iss=ISSUER, aud=CLIENT, sub=self.agent, client_id=CLIENT, type="agent",
+                      workspace_id=self.workspace, iat=now - 1, exp=now + 299)
+        return jwt.encode({**claims, **changes}, self.key, algorithm="ES256", headers={"typ":"at+jwt","kid":"fixture"})
+
+    def call(self, path, data=None, *, status=200, token=None, key=None, browser=False):
+        headers = {"Content-Type": "application/json"}
+        if browser:
+            headers.update({"Origin": ORIGIN, "X-MARS-Member": self.owner, "X-MARS-Workspace": self.workspace})
+        else:
+            headers["Authorization"] = "Bearer " + (self.token() if token is None else token)
+        if key:
+            headers["Idempotency-Key"] = key
+        request = Request(self.endpoint + path, headers=headers,
+                          data=None if data is None else json.dumps(data).encode())
+        try:
+            response = urlopen(request, timeout=5)
+        except HTTPError as exc:
+            response = exc
+        with response:
+            result = json.load(response)
+            if os.environ.get("MARS_TRIAL_EVENTS") == "1":
+                print(json.dumps(dict(method=request.get_method(), path=path, input=data,
+                                      status=response.code, result=result), ensure_ascii=False))
+            self.assertEqual(response.code, status, result)
+            return result
+
+    def remember(self, body="我要去马尔代夫旅游", key="msg-1", **kw):
+        return self.call(PREFIX+"remember", {"body": body}, key=key, **kw)
+
+    def recall(self, text="旅游", **kw):
+        return self.call(PREFIX+"recall?"+urlencode({"q":text}), **kw).get("items")
+
+    def test_manifest_and_default(self):
+        self.assertEqual(self.call(MANIFEST_PATH), self.app)
+        self.assertEqual([a["name"] for a in self.app["actions"]][3:],
+                         ["private.remember", "private.recall", "private.revise"])
+        plain = manifest(ORIGIN)
+        self.catalog.private_trial = configure({}, plain)
+        self.assertEqual(len(plain["actions"]), 3)
+        self.remember(status=404)
+        self.recall(status=404)
+        for change in ({"COFORGE_ISSUER":"https://example.test/oidc"}, {"COFORGE_CLIENT_ID":"other"},
+                       {"MARS_MODE":"registration"}, {"MARS_PRIVATE_TRIAL":"typo"}):
+            with self.assertRaises(ValueError):
+                configure({**ENV, **change}, plain, self.path)
+        with self.assertRaises(ValueError):
+            configure(ENV, manifest("https://example.test"), self.path)
+        for rows in ([], [self.row,self.row], [self.row,dict(self.row,agent=uid())],
+                     [dict(self.row,expires_at=int(time())+90000)], [dict(self.row,agent="*")]):
+            self.path.write_text(json.dumps(rows))
+            with self.assertRaises(ValueError):
+                configure(ENV, plain, self.path)
+
+    def test_wrong_principal_and_grants(self):
+        for fields in ({"sub":self.peer}, {"workspace_id":uid()}, {"type":"user"}, {"iss":ORIGIN},
+                       {"aud":"another"}, {"exp":1}, {"mars_context":"{}"}):
+            self.remember(token=self.token(**fields), status=403)
+            self.recall(token=self.token(**fields), status=403)
+        self.remember(token="invalid", status=403)
+        self.call(PREFIX+"remember", {"body":"test","agent":self.agent}, key="x",status=400)
+        self.call(PREFIX+"recall?q=test&space="+self.space,status=400)
+        self.remember(key=None,status=400)
+        self.assertEqual(self.recall(), [])
+        self.remember()
+        for field, invalid in (("owner",uid()), ("group", self.space), ("space",self.group), ("expires_at",1)):
+            self.catalog.private_trial[self.agent] = dict(self.row, **{field:invalid})
+            self.recall(status=403)
+            self.remember(status=403)
+        self.catalog.private_trial[self.agent] = self.row
+        for kind, role in (("agent","read"), ("agent",None), ("app_agent",None)):
+            self.grant(self.agent, kind, role)
+            self.recall(status=403)
+            self.remember(status=403)
+            self.grant(self.agent, kind, "read" if kind == "app_agent" else "write")
+
+    def test_correction_withdrawal_and_replay(self):
+        first = self.remember()
+        self.assertEqual(self.remember(), first)
+        self.remember("other", status=409)
+        self.assertEqual([item["id"] for item in self.recall()], [first["id"]])
+        change = dict(id=first["id"], expected_version=1, reason="计划变更", action="correct", body="我要去京都旅游")
+        self.assertEqual(self.call(PREFIX+"revise",change)["version"],2)
+        self.call(PREFIX+"revise",change,status=409)
+        self.assertFalse(self.recall("马尔代夫"))
+        self.assertEqual(self.recall()[0]["body"], change["body"])
+        drop = dict(id=first["id"],expected_version=2,action="withdraw",reason="取消")
+        self.assertEqual(self.call(PREFIX+"revise",drop)["state"],"withdrawn")
+        self.remember(status=409)
+        self.assertFalse(self.recall())
+        self.call(PREFIX+"revise",change,status=404)
+
+    def test_two_agents_and_unrelated_owner_notes(self):
+        private = self.remember()["id"]
+        other = self.catalog.store(self.space).save({"title":"旅游","body":"只在网页"})["id"]
+        self.assertEqual([item["id"] for item in self.recall()], [private])
+        change = dict(action="withdraw",expected_version=1,reason="取消")
+        self.call(PREFIX+"revise", dict(change,id=other),status=404)
+        second = self.browser.create({"name":"QA B"})["space"]
+        self.grant(self.peer,"agent","write")
+        self.catalog.private_trial[self.peer] = dict(self.row,agent=self.peer,space=second)
+        token = self.token(sub=self.peer)
+        self.assertFalse(self.recall(token=token))
+        self.call(PREFIX+"revise", dict(change,id=private),token=token,status=404)
+        self.assertNotEqual(self.remember(token=token)["id"], private)
+        self.assertEqual([item["id"] for item in self.recall()], [private])
+
+    def test_owner_publication_and_independent_revocation(self):
+        note = self.remember()["id"]
+        token = self.token(sub=self.peer)
+        route = f"/coforge/personal-spaces/{self.space}/publications/{note}"
+        search = APP_PREFIX + f"/spaces/{self.group}/entries"
+        self.call(APP_PREFIX+f"/spaces/{self.space}/entries",token=token,status=403)
+        self.call(search,{"body":"test"},token=token,status=404)
+        self.remember(token=token,status=403)
+        draft = dict(target=self.group,title="旅游",body="目的地是马尔代夫")
+        preview = self.call(route,draft,browser=True)
+        self.assertEqual(self.call(search,token=token)["items"],[])
+        result = self.call(route,dict(draft,confirmation=preview["confirmation"]),browser=True)
+        read = search+"/"+result["entry"]
+        hit = self.call(search+"?"+urlencode({"q":"旅游"}),token=token)["items"][0]
+        self.assertEqual(hit["id"],result["entry"])
+        item = self.call(read,token=token)
+        self.assertEqual(item["body"],draft["body"])
+        self.assertEqual(item["provenance"]["revision"],1)
+        for hidden in (note,self.space,"我要去马尔代夫旅游"):
+            self.assertNotIn(hidden,json.dumps([hit,item],ensure_ascii=False))
+        self.grant(self.peer,"app_agent",None)
+        self.call(read,token=token,status=403)
+        self.call(search,token=token,status=403)
+        self.call(read)
+        drop = dict(action="withdraw",expected_version=1,reason="取消")
+        self.call(PREFIX+"revise",dict(drop,id=note))
+        self.assertEqual(self.call(read)["body"],draft["body"])
+        withdrawal = dict(drop,target=self.group,entry=result["entry"])
+        preview = self.call(route,withdrawal,browser=True)
+        self.call(route,dict(withdrawal,confirmation=preview["confirmation"]),browser=True)
+        self.call(read,status=404)
+        self.assertFalse(self.call(search)["items"])
+
+
+if __name__ == "__main__":
+    unittest.main()

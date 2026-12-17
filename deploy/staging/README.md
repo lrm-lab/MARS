@@ -140,3 +140,5 @@ volume. Restore the previously recorded image digest and the previous Compose
 files and mode. Verify the original root, manifest, login and existing data.
 If a data restore is needed, reconcile any writes since the quiescent backup
 before restoring. Never mount the same volume in two running instances.
+
+For an isolated synthetic Agent trial see [private staging actions](private-trial.md). The overlay is off by default.

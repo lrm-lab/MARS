@@ -134,6 +134,9 @@ class HostedSearch(TestCase):
         for n in range(12):
             note = self.catalog.store(self.source).save({"title": "Private", "body": str(n)})["id"]
             self.publish(self.a, note, f"北京项目 长城 审批 {n}")
+        for suffix in ("", "&limit=50"):
+            page = self.search(self.a, suffix)[1]
+            self.assertEqual((page["mode"], len(page["items"]), page["next_offset"]), ("keyword", 10, 10))
         first = self.search(self.a, "&limit=10")[1]
         self.assertEqual(first["next_offset"], 10)
         for _ in range(2):

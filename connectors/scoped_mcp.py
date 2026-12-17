@@ -9,6 +9,7 @@ from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_ope
 import uuid
 
 from codex_mcp import TEXT, respond, serve
+from ledger.mcp_rpc import BODY_OFFSET, READ_HELP, body_page
 from ledger.protocol import space_credential
 from ledger.scoped_mcp import HELP, REVISION, REQUIRED, VERSION, valid_types
 
@@ -58,7 +59,8 @@ class Profiles:
         if self.spaces:
             definitions.extend([
                 ("mars_search", "Search one selected MARS Space.", {"space": alias, "q": TEXT, "include_history": {"type": "boolean"}}, ["space", "q"], True),
-                ("mars_read", "Read a result from the same selected Space.", {"space": alias, "id": TEXT, "version": VERSION},
+                ("mars_read", "Read a result from the same selected Space." + READ_HELP,
+                 {"space": alias, "id": TEXT, "version": VERSION, "body_offset": BODY_OFFSET},
                  ["space", "id"], True),
             ])
         if writable["enum"]:
@@ -83,6 +85,9 @@ class Profiles:
                 return json.load(response)
         except HTTPError as error:
             error.close()
+            if error.code == 409 and data and "request_id" in data:
+                raise ValueError("Create conflict. Check for a changed request or withdrawn record. "
+                                 "Use a new request_id only for an explicit new save (HTTP 409)") from None
             raise ValueError(f"MARS rejected the request (HTTP {error.code})") from None
 
     def call(self, tool, args):
@@ -114,7 +119,7 @@ class Profiles:
         elif tool == "mars_read":
             suffix = "?" + urlencode({"version": args["version"]}) if "version" in args else ""
             result = self.request(path + "/" + canonical_uuid(args["id"]) + suffix, token_file)
-            result["body"] = result["body"][:12000]
+            result = body_page(result, args.get("body_offset", 0))
         else:
             if not writable:
                 raise ValueError("Choose a writable Space")

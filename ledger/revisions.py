@@ -9,6 +9,7 @@ import json
 import re
 from unicodedata import normalize
 
+from .mcp_rpc import BODY_PAGE_SIZE
 from .store import keyword_terms, matching_excerpt, string
 
 
@@ -73,6 +74,13 @@ def change(db, store, key, edit, event):
 
 
 def revise(store, space, key, data, *, client, scoped=False):
+    # Only full memory edits support this precondition, never withdrawals or group proposals.
+    length = None
+    if isinstance(data, dict) and "expected_body_length" in data:
+        data = dict(data)
+        length = data.pop("expected_body_length")
+        if data.get("action") != "correct" or type(length) is not int or length < 1:
+            raise ValueError("Invalid expected_body_length")
     expected, event, edit = revision_input(data, sources=not scoped)
     with store.connect(write=True) as db:
         row = store.need_entry(db, key)
@@ -82,6 +90,11 @@ def revise(store, space, key, data, *, client, scoped=False):
             raise KeyError("Memory not found")
         if version_number(db, key) != expected:
             raise Conflict("Memory changed, read again before revising")
+        size = len(row["body"])
+        if length is not None and length != size:
+            raise Conflict("Body length changed, read the current version again")
+        if edit and size > BODY_PAGE_SIZE and len(edit["body"]) < size and length is None:
+            raise Conflict("Read all body pages before shortening a long memory and supply expected_body_length")
         if edit and row["title"] == row["body"]:
             edit.setdefault("title", edit["body"][:240])
         change(db, store, key, edit, {**event, "client": client})

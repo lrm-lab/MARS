@@ -6,6 +6,24 @@ SUPPORTED_VERSIONS = {"2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"}
 TEXT = {"type": "string"}
 
 
+BODY_PAGE_SIZE = 12000
+BODY_OFFSET = {"type": "integer", "minimum": 0}
+READ_HELP = (" For long bodies pass next_body_offset as body_offset and check the version on every page."
+             " Read all pages before editing and pass body_length as expected_body_length.")
+
+
+def body_page(item, offset=0):
+    """Page by Unicode code point, independent of message and file offsets."""
+    body = item["body"]
+    if type(offset) is not int or offset < 0 or (offset and offset >= len(body)):
+        raise ValueError("Invalid body_offset")
+    if len(body) <= BODY_PAGE_SIZE and offset == 0:
+        return item
+    end = offset + BODY_PAGE_SIZE
+    return {**item, "body": body[offset:end], "body_length": len(body), "body_offset": offset,
+            "truncated": True, "next_body_offset": end if end < len(body) else None}
+
+
 def respond(request, *, list_tools, call_tool, server_name):
     method = request.get("method")
     if "id" not in request:

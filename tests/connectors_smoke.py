@@ -434,6 +434,12 @@ LEDGER_DATA = {json.dumps(env["LEDGER_DATA"])}
                         replies += [x for x in last.get("input",[]) if x.get("type") == "function_call_output"]
                         assert len(replies) == len(steps), replies
                         return replies
+                    # Pi and Python count Unicode code points at the same page boundary.
+                    long_key = endpoint(app_url, token, "entries", {
+                        "title": "Paging", "body": "字" * 11999 + "🌏tail_marker"})["id"]
+                    for client in (pi_args, codex_args):
+                        replies = revision_run(client, ("ledger_read", dict(id=long_key, body_offset=12000)))
+                        assert "tail_marker" in json.dumps(replies[0]), replies[0]
                     revision_run(pi_args, ("ledger_read", {"id":key}),
                                  ("ledger_revise", dict(id=key, expected_version=1, action="correct",
                                                         reason="client request", body="FridayConfirmed")))

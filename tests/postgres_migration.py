@@ -14,6 +14,7 @@ import coforge_login_smoke as login
 from postgres_hosted import database
 from scoped_smoke import scoped_server, exchange, url
 from deploy.hosted import HostedHandler, open_catalog
+from ledger import revisions
 from ledger.browser_spaces import BrowserSpaces
 from ledger.coforge_app import APP_PREFIX, manifest
 from ledger.pg_migrate import migrate, Mismatch
@@ -92,6 +93,9 @@ class Migration(unittest.TestCase):
             self.assertTrue(owner(pg).revoke(b, device["credential"])["revoked"])
             new = owner(pg).create(dict(name="After switch"))["space"]
             created = pg.store(new).save(dict(title="新记录", body="Cutover", tags=["新增"]))["id"]
+            retired = pg.store(new).save(dict(title="Retired", body="Old revision"))["id"]
+            revisions.revise(pg.store(new), "default", retired,
+                             dict(action="withdraw", expected_version=1, reason="obsolete"), client="test")
         wait_for_shutdown(self.dsn)
         # Never overwrite changes in either direction.
         with self.assertRaises(Mismatch):
@@ -106,6 +110,9 @@ class Migration(unittest.TestCase):
         self.assertEqual(report[b]["publications"][0], 1)
         restored = SpaceCatalog(reverse)
         self.assertEqual(restored.store(new).search(query="新增")["items"][0]["id"], created)
+        with restored.store(new).connect() as db:
+            self.assertIsNone(db.execute("SELECT 1 FROM entry_fts WHERE id=?", (retired,)).fetchone())
+        self.assertEqual(revisions.read_version(restored.store(new), "default", retired, 1)["body"], "Old revision")
         self.assertEqual(restored.store(b).get(entry)["body"], "周四")
         self.assertEqual([r["snapshot"]["body"] for r in restored.store(b).versions(entry)], ["周二", "周一"])
         self.assertNotIn(grant, owner(restored).members(b))

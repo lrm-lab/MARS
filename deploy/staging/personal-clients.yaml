@@ -1,0 +1,6 @@
+# Optional owner-approved read-only devices. Independent of group and Agent features.
+services:
+  mars:
+    environment:
+      MARS_PERSONAL_CLIENTS: enabled
+      MARS_PERSONAL_ACCOUNTS: ${MARS_PERSONAL_ACCOUNTS:?Supply approved staging workspace and user pairs}

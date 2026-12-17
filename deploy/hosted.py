@@ -9,7 +9,7 @@ from http.server import ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from ledger import hosted_graph, hosted_search, staging_private
+from ledger import hosted_graph, hosted_search, personal_devices, staging_private
 from ledger.protocol import ROOT
 from ledger.coforge_app import APP_PREFIX, MANIFEST_PATH, manifest
 from ledger.coforge_identity import CoForgeVerifier
@@ -73,6 +73,7 @@ class HostedHandler(ScopedHandler):
             return
         if (path in (LOGIN, LOGOUT, SESSION, CALLBACK)
                 or BROWSER_SPACES_ROUTE.fullmatch(path)
+                or (self.command == "GET" and personal_devices.ROUTE.fullmatch(path))
                 or (self.command == "GET" and PUBLISHED_ROUTE.fullmatch(path))
                 or path.startswith(APP_PREFIX + "/")
                 or path == "/v1/agent-shared-spaces"):
@@ -96,6 +97,7 @@ def open_catalog(directory, verifier):
 def main():
     app = manifest(os.environ["APP_ORIGIN"])
     trial = staging_private.configure(os.environ, app)
+    personal_accounts = personal_devices.configure(os.environ, app)
     graph_groups = hosted_graph.configure(os.environ, app)
     if sys.argv[1:] == ["check"]:
         connection = HTTPConnection("127.0.0.1", PORT, timeout=3)
@@ -131,6 +133,7 @@ def main():
     os.umask(0o077)
     catalog = open_catalog("/data", verifier)
     catalog.private_trial = trial
+    catalog.personal_accounts = personal_accounts
     catalog.published_clients = bool(login) and os.environ.get("MARS_PUBLISHED_CLIENTS") == "enabled"
     catalog.graph_groups = graph_groups
     stop = threading.Event()

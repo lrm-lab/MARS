@@ -54,6 +54,7 @@ python3 -m ledger.server
 | --- | --- |
 | 安装与验收 | [Linux 安装和卸载](docs/install.md) · [单机双客户端验收](LOCAL_TRIAL.md) · [构建发行包](release/README.md) |
 | 个人使用 | [模型与文件引用](docs/local.md) · [更正、撤回和历史版本](docs/local.md#更正与撤回) · [Agent 私库管理](PRIVATE_OWNER.md) |
+| 个人设备 | [Pi、Codex 配对与单端撤销](docs/spaces.md#用-pi-和-codex-只读自己的云端个人记忆) · 托管试验默认关闭 |
 | 协作与开发 | [Space API 和 MCP](docs/spaces.md) · [发布与引用](docs/spaces.md#把个人结论发布到协作小组) · [测试说明](docs/testing.md) |
 | 运维与试验 | [托管部署](deploy/README.md) · [预发布环境](deploy/staging/README.md) · [PostgreSQL 验证](deploy/postgres.md#isolated-verification) |
 | 检索与评测 | [六路检索与互补证据选择（CES）](docs/retrieval.md) · [实验复现](experiments/README.md) · [论文草稿](papers/ces/README.md) |

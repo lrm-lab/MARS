@@ -86,6 +86,8 @@ def revise(store, space, key, data, *, client, scoped=False):
         row = store.need_entry(db, key)
         if row["space"] != space or row["collection"] != "memories":
             raise KeyError("Memory not found")
+        if client == "personal-web" and row["source"]:
+            raise KeyError("Not a direct personal note")
         if scoped and not db.execute("SELECT 1 FROM scoped_creates WHERE entry=?", (key,)).fetchone():
             raise KeyError("Memory not found")
         if version_number(db, key) != expected:

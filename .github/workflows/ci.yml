@@ -82,6 +82,7 @@ jobs:
           python3 tests/private_clients.py
           python3 tests/private_isolation.py
           python3 tests/scoped_native_smoke.py
+          LEDGER_PLAYWRIGHT="$RUNNER_TEMP/web/node_modules/playwright" python3 tests/personal_devices_browser.py
       - name: Verify Linux release, browser, real clients and retained local libraries
         run: |
           export PATH="$RUNNER_TEMP/clients/node_modules/.bin:$PATH"

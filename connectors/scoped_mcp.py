@@ -1,6 +1,8 @@
 """Stdio MCP connector for explicitly selected MARS Spaces."""
 import argparse
 import json
+import os
+import secrets
 from functools import partial
 from pathlib import Path
 from urllib.error import HTTPError
@@ -12,6 +14,7 @@ from codex_mcp import TEXT, respond, serve
 from ledger.mcp_rpc import BODY_OFFSET, READ_HELP, body_page
 from ledger.protocol import space_credential
 from ledger.scoped_mcp import HELP, REVISION, REQUIRED, VERSION, valid_types
+from ledger.personal_devices import pairing_code
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -25,17 +28,35 @@ def canonical_uuid(value):
     return value
 
 
+def endpoint(value):
+    value = value.rstrip("/")
+    url = urlsplit(value)
+    permit_http = url.scheme == "http" and url.hostname in {"127.0.0.1", "localhost", "::1"}
+    if ((url.scheme != "https" and not permit_http) or not url.hostname or url.username is not None
+            or url.query or url.fragment or url.path or any(c.isspace() for c in value)):
+        raise ValueError("Use an HTTPS endpoint or a loopback HTTP endpoint")
+    return value
+
+
+def pair(directory, origin, space):
+    origin = endpoint(origin)
+    space = canonical_uuid(space)
+    directory.mkdir(mode=0o700, parents=True, exist_ok=False)
+    token = "mars_" + secrets.token_urlsafe(32)
+    config = {"endpoint": origin, "spaces": {"personal": {
+        "id": space, "token_file": "device.token", "view": "personal", "write": False}}}
+    for name, content in (("device.token", token), ("profile.json", json.dumps(config))):
+        with os.fdopen(os.open(directory / name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as f:
+            f.write(content + "\n")
+    return pairing_code(space, token)
+
+
 class Profiles:
     def __init__(self, path):
         config = json.loads(path.read_text())
-        self.endpoint = config["endpoint"].rstrip("/")
-        url = urlsplit(self.endpoint)
-        permit_http = url.scheme == "http" and url.hostname in {"127.0.0.1", "localhost", "::1"}
-        if ((url.scheme != "https" and not permit_http) or not url.hostname or url.username is not None
-                or url.query or url.fragment or url.path or any(c.isspace() for c in self.endpoint)):
-            raise ValueError("Use an HTTPS endpoint or a loopback HTTP endpoint")
+        self.endpoint = endpoint(config["endpoint"])
         self.spaces = {}
-        self.published = set()
+        self.routes = {}
         for alias, binding in config["spaces"].items():
             if not alias.strip() or len(alias) > 80:
                 raise ValueError("Space aliases must contain 1–80 characters")
@@ -45,10 +66,9 @@ class Profiles:
             if type(write) is not bool:
                 raise ValueError("A Space write option must be boolean")
             view = binding.get("view", "entries")
-            if view not in ("entries", "published") or (view == "published" and write):
-                raise ValueError("Published Spaces are read-only")
-            if view == "published":
-                self.published.add(alias)
+            if view not in ("entries", "published", "personal") or (view != "entries" and write):
+                raise ValueError("Device profiles are read-only")
+            self.routes[alias] = "spaces" if view == "entries" else view
             self.spaces[alias] = (scope, token_file, write)
         self.opener = build_opener(ProxyHandler({}), NoRedirect())
 
@@ -104,7 +124,7 @@ class Profiles:
         if alias not in self.spaces:
             raise ValueError("Choose a configured Space")
         space, token_file, writable = self.spaces[alias]
-        namespace = "published" if alias in self.published else "spaces"
+        namespace = self.routes[alias]
         path = f"/v1/{namespace}/{space}/entries"
         if not writable and (args.get("include_history") or "version" in args or tool == "mars_revise"):
             raise ValueError("Revision access requires a writable Space")
@@ -134,9 +154,16 @@ class Profiles:
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--profile", type=Path, required=True)
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--profile", type=Path)
+    mode.add_argument("--pair", nargs=3, metavar=("ORIGIN", "SPACE", "NEW_DIRECTORY"),
+                      help="Create an isolated read-only profile. Confirm the device code in MARS.")
     args = parser.parse_args()
     try:
+        if args.pair:
+            origin, space, directory = args.pair
+            print(pair(Path(directory).expanduser(), origin, space))
+            return
         profiles = Profiles(args.profile)
     except (OSError, KeyError, ValueError, TypeError, AttributeError) as error:
         parser.exit(1, f"Unable to load MARS profile ({type(error).__name__})\n")

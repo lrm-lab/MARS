@@ -8,7 +8,7 @@ from time import time
 from urllib.parse import parse_qs
 from uuid import UUID, uuid5
 
-from . import revisions
+from . import revisions, staging_tools
 from .coforge_app import APP_PREFIX, ID
 from .coforge_identity import InvalidAgentToken
 from .scoped import RequestError, uuid_argument
@@ -19,7 +19,7 @@ PREFIX = APP_PREFIX + "/private/"
 BODY = {"type": "string", "minLength": 1, "maxLength": 2000}
 
 
-def actions():
+def actions(extended=False):
     def spec(name, description, effect, fields, required):
         return {"name": "private." + name, "description": description, "effect": effect,
                 "endpoint": {"method": "GET" if effect == "read" else "POST", "path": "/private/" + name},
@@ -28,7 +28,7 @@ def actions():
                 "required_scopes": [], "input_schema": {"type": "object", "properties": fields,
                                                         "required": required, "additionalProperties": False}}
 
-    return [
+    base = [
         spec("remember", "Dedicated QA only. Save one synthetic fact privately, never publish.",
              "create", {"body": BODY}, ["body"]),
         spec("recall", "Dedicated QA only. Find current private facts by short keyword. No history.",
@@ -40,9 +40,13 @@ def actions():
               "reason": {"type": "string", "minLength": 1, "maxLength": 500}, "body": BODY},
              ["id", "expected_version", "action", "reason"]),
     ]
+    return base + staging_tools.actions(spec) if extended else base
 
 
 def configure(env, app, path=Path("/run/secrets/mars_private_trial")):
+    extended = "MARS_PRIVATE_TOOLS" in env
+    if extended and (env["MARS_PRIVATE_TOOLS"] != "enabled" or "MARS_PRIVATE_TRIAL" not in env):
+        raise ValueError("Extended tools require the dedicated staging overlay")
     if "MARS_PRIVATE_TRIAL" not in env:
         return {}
     if (env["MARS_PRIVATE_TRIAL"] != "enabled" or env.get("MARS_MODE") != "hosted"
@@ -67,7 +71,7 @@ def configure(env, app, path=Path("/run/secrets/mars_private_trial")):
             raise ValueError("Use one dedicated Agent per private space")
         bindings[row["agent"]] = row
         spaces.add(row["space"])
-    app["actions"].extend(actions())
+    app["actions"].extend(actions(extended))
     return bindings
 
 
@@ -94,7 +98,12 @@ def invoke(handler, name, query):
     row = catalog.private_trial.get(agent)
     if not row or issuer != ISSUER or workspace != row["workspace"] or time() >= row["expires_at"]:
         raise RequestError(403, "Private trial denied")
-    if name == "recall" and handler.command == "GET":
+    extra = name in staging_tools.NAMES
+    if extra:
+        if not any(a["name"] == "private." + name for a in handler.server.app_manifest["actions"]):
+            raise RequestError(404, "Unknown trial action")
+        data = staging_tools.arguments(handler, name, query)
+    elif name == "recall" and handler.command == "GET":
         params = parse_qs(query, keep_blank_values=True, strict_parsing=True, max_num_fields=1)
         data = string(params.get("q", [None])[0], "q", 100, True)
     elif name in ("remember", "revise") and handler.command == "POST" and not query:
@@ -109,10 +118,18 @@ def invoke(handler, name, query):
     with closing(catalog.connect()) as acl, acl:
         catalog.begin_write(acl, row["group"])
         authorize(acl, row)
+        if name in ("publication", "propose"):
+            return staging_tools.publication(catalog, acl, row, source, issuer, name, data)
         store = catalog.store(row["space"])
         with catalog.locked_records(acl, row["space"]) as db:
             if time() >= row["expires_at"]:
                 raise RequestError(403, "Private trial denied")
+            if extra:
+                result = staging_tools.execute(store, db, source, name, data,
+                                               handler.headers.get("Idempotency-Key", ""))
+                if time() >= row["expires_at"]:
+                    raise RequestError(403, "Private trial denied")
+                return {"visibility": "private", **result}
             if name == "recall":
                 hits = store.search(collection="memories", source=source, query=data, limit=8, connection=db)
                 items = []

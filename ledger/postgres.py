@@ -9,7 +9,7 @@ import psycopg
 from psycopg.rows import dict_row
 from psycopg_pool import ConnectionPool
 
-from . import pg_schema as layout
+from . import pg_schema as layout, revisions
 from .scoped import SpaceCatalog
 from .store import Store
 
@@ -201,9 +201,10 @@ class PostgresCatalog(SpaceCatalog):
         record = acl.execute("SELECT * FROM entries WHERE id=? FOR SHARE", (entry,)).fetchone()
         if not record:
             raise KeyError(entry)
+        version = revisions.version_number(acl, entry)
         with database_errors():
             layout.select_schema(acl.conn, shared.schema)
-        yield record, shared, acl
+        yield record, shared, acl, version
 
 
 def read_config(path=Path("/run/secrets/mars_postgres")):

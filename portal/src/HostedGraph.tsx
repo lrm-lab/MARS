@@ -5,7 +5,7 @@ import { MapView } from './MapView'
 import type { Graph } from './Timeline'
 
 type Source = { id:string; revision:number; space:string }
-type Page = Graph & { space:string; sources:Source[]; next_offset:number|null }
+type Page = Omit<Graph,'edges'> & { edges:(Graph['edges'][number] & {entry:string})[]; space:string; sources:Source[]; next_offset:number|null }
 type Detail = Source & { title:string; body:string }
 
 export default function HostedGraph({space,request,t}:PanelProps) {
@@ -75,6 +75,17 @@ export default function HostedGraph({space,request,t}:PanelProps) {
 
   const node = page?.nodes.find(n=>n.id===selected)
   const linked = page?.edges.filter(e=>e.a===selected && page.sources.some(s=>s.id===e.b))
+  function sourceTitle(id:string) {
+    const nodes = page?.nodes ?? []
+    const title = nodes.find(n=>n.id===id)?.title
+    const same = nodes.filter(n=>n.collection==='publication' && n.title===title)
+    if (same.length<2) return title
+    const relation = page?.edges.find(e=>e.entry===id && e.b!==id && (e.a===selected || e.b===selected))
+    const other = relation && nodes.find(n=>n.id===(relation.a===selected ? relation.b : relation.a))
+    const short = id.slice(0,8)
+    const code = same.some(n=>n.id!==id && n.id.startsWith(short)) ? id : short
+    return [title,relation?.relation,other?.title,code].filter(Boolean).join(' · ')
+  }
   const hint = t('查询实体、关系或发布内容','Find entities, relations or publications')
   return <section className="kg">
     <form className="kg-tools" role="search" onSubmit={e=>{e.preventDefault();search(text.trim())}}>
@@ -90,7 +101,7 @@ export default function HostedGraph({space,request,t}:PanelProps) {
         {node.collection==='entity' ? <>
           <h3>{t('关联发布','Sources')}</h3>
           {linked?.map(e=><button className="kg-link" key={e.b} onClick={()=>inspect(e.b)}>
-            {page.nodes.find(n=>n.id===e.b)?.title} · v{page.sources.find(s=>s.id===e.b)?.revision}
+            {sourceTitle(e.b)} · v{page.sources.find(s=>s.id===e.b)?.revision}
           </button>)}
         </> : detail ? <>
           <small>{t('发布记录','Publication')} · {detail.id} · v{detail.revision}</small>

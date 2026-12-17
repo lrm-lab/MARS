@@ -21,7 +21,7 @@ try:
     owner(f"/{group}/members",member)
     space = owner("", {"name":"Private"})["space"]
     for title, body in (("补录的决定","客户评审会的时间是周三。"), ("新安排","客户评审会的时间是周四。"),
-                        ("独立确认","客户评审会的时间是周四。"), ("另一个项目","客户评审会的时间是周一。"),
+                        ("同名记录","客户评审会的时间是周四。"), ("同名记录","客户评审会的时间是周一。"),
                         ("团队协作","Atlas -> reviews -> Orion")):
         key = owner(f"/{space}/entries",dict(title="Private title",body="Private original",request_id=str(uuid4())))["id"]
         route = f"/{space}/publications/{key}"

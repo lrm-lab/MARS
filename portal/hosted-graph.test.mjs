@@ -26,6 +26,11 @@ try {
     await page.keyboard.press('Enter')
     await page.locator('.kg-focus .kg-link').first().waitFor()
     assert.equal(await page.locator('.kg-focus .kg-link').count(),4)
+    const labels=await page.locator('.kg-focus .kg-link').allInnerTexts()
+    assert.equal(new Set(labels).size,4)
+    for(const day of ['周一','周四']) {
+      assert.ok(labels.some(label=>label.includes('同名记录 · 时间 · '+day) && /[a-f0-9]{8} · v1/.test(label)))
+    }
     await page.locator('.kg-focus .kg-link').filter({hasText:'补录的决定'}).click()
     await page.locator('.kg-body').filter({hasText:'周三'}).waitFor()
     assert.match(await page.locator('.kg-focus small').innerText(),/v1/)

@@ -14,7 +14,7 @@ from time import monotonic, time
 from urllib.parse import parse_qs, urlsplit
 import uuid
 
-from . import app_evidence, hosted_graph, hosted_search, revisions
+from . import app_evidence, hosted_graph, hosted_search, personal_devices, revisions
 from .browser_spaces import ApplicationChanged, BrowserSpaces, PERSONAL_SPACES, SCHEMA as BROWSER_SPACE_SCHEMA
 from .coforge_app import APP_PREFIX, MANIFEST_PATH, manifest
 from .coforge_identity import (
@@ -107,6 +107,8 @@ def digest(value):
 
 
 class SpaceCatalog:
+    personal_clients = False
+
     def __init__(self, directory, *, coforge=None):
         self.root = Path(directory) / "scoped"
         self.coforge = coforge
@@ -442,6 +444,21 @@ class ScopedHandler(JsonHandler):
                 result = task_recall(catalog, authorization, recall[1], self.read_memory())
             except InvalidAgentToken:
                 raise RequestError(403, "Task recall denied") from None
+            self.result(200, result)
+            return
+        device = personal_devices.ROUTE.fullmatch(path)
+        if device and catalog.personal_clients and self.command == "GET":
+            space, key = device.groups()
+            bearer = TOKEN.fullmatch(authorization)
+            grant = bearer and personal_devices.authorized(catalog, space, bearer[1])
+            if not grant:
+                raise RequestError(403, "Personal device denied")
+            store = catalog.store(space)
+            result = personal_devices.snapshot(store, space, key, url.query)
+            if result != personal_devices.snapshot(store, space, key, url.query):
+                raise revisions.Conflict("Personal memory changed during read")
+            if grant != personal_devices.authorized(catalog, space, bearer[1]):
+                raise RequestError(403, "Personal device denied")
             self.result(200, result)
             return
         published = PUBLISHED_ROUTE.fullmatch(path)
@@ -849,6 +866,8 @@ class ScopedHandler(JsonHandler):
             if getattr(login, "team_sources", None) is not None:
                 data["teamSources"] = True
             for item in data["items"]:
+                if item["kind"] == "user" and item["owner"] and catalog.personal_clients:
+                    item["personal_clients"] = True
                 if item["kind"] == "shared" and item["space"] in getattr(catalog, "graph_groups", ()):
                     item["graph"] = True
                 if item["space"] in catalog.group_search:
@@ -866,6 +885,15 @@ class ScopedHandler(JsonHandler):
             if not isinstance(payload, dict) or payload.keys() != {"request_id", "title", "body"}:
                 raise ValueError("Expected private note title and body")
             data = {"id": save_memory(catalog.store(space), payload)["id"]}
+        elif resource == "entries" and child and self.command == "POST" and catalog.personal_clients:
+            if not expected or not member:
+                raise RequestError(412, "Confirm the current account and workspace")
+            with closing(catalog.connect()) as db:
+                personal = viewer.require_space(db, space)
+                if personal["kind"] != "user" or not personal["owns"]:
+                    raise KeyError(space)
+            data = revisions.revise(catalog.store(space), "default", child, self.read_memory(),
+                                    client="personal-web", scoped=True)
         elif resource == "publications" and child and self.command == "POST":
             data = publish(viewer, space, child, self.read_memory())
         elif resource == "applications":
@@ -881,7 +909,10 @@ class ScopedHandler(JsonHandler):
         elif resource == "clients" and child is None and self.command == "GET":
             data = {"items": viewer.clients(space)}
         elif resource == "clients" and child is None and self.command == "POST":
-            data = viewer.issue(space, self.read_memory())
+            payload = self.read_memory()
+            if isinstance(payload, dict) and payload.get("role") == "personal" and (not expected or not member):
+                raise RequestError(412, "Confirm the current account and workspace")
+            data = viewer.issue(space, payload)
         elif resource == "clients" and child and self.command == "DELETE":
             data = viewer.revoke(space, child)
         elif resource == "members" and child is None and self.command == "GET":

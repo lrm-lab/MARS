@@ -4,6 +4,7 @@ from hashlib import sha256
 import json
 from uuid import uuid4
 
+from . import personal_devices
 from .store import string
 
 PERSONAL_SPACES = "/coforge/personal-spaces"
@@ -144,7 +145,9 @@ class BrowserSpaces:
                 WHERE c.space=? AND c.subject=? ORDER BY m.name, m.credential""", (space, subject))]
 
     def issue(self, space, data):
-        if not isinstance(data, dict) or data.keys() != {"name", "role"} or data["role"] not in ("read", "write", "published"):
+        device = isinstance(data, dict) and data.get("role") == "personal"
+        keys = {"name", "role", "code"} if device else {"name", "role"}
+        if not isinstance(data, dict) or data.keys() != keys or data["role"] not in ("read", "write", "published", "personal"):
             raise ValueError("Expected a client name and role")
         name = string(data["name"], "name", 80, True)
         with closing(self.catalog.connect()) as db, db:
@@ -161,11 +164,18 @@ class BrowserSpaces:
                                (space, subject)).fetchone()[0]
             if count >= MAX_CLIENTS:
                 raise ValueError("Connector limit reached")
-            credential = self.catalog.mint_credential(db, space, subject, data["role"])
+            if device:
+                if not self.catalog.personal_clients or access["kind"] != "user" or not access["owns"]:
+                    raise KeyError(space)
+                credential = personal_devices.register(db, subject, space, data["code"])
+            else:
+                credential = self.catalog.mint_credential(db, space, subject, data["role"])
             db.execute("INSERT INTO browser_personal_clients VALUES (?, ?)", (credential["credential"], name))
             if data["role"] == "published":
                 db.execute("INSERT INTO published_client_events(space,credential,event) VALUES(?,?,'issued')",
                            (space, credential["credential"]))
+            if device:
+                return {**credential, "name": name}
             return {key: credential[key] for key in ("credential", "space", "role", "token")} | {"name": name}
 
     def revoke(self, space, credential):

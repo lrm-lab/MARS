@@ -31,3 +31,8 @@
   .grant-form label:nth-child(2) {grid-column:1/-1;grid-row:2}
   .grant-form button {grid-column:1/-1}
 }
+
+.management .personal-pair code {
+  display:block;padding:12px;margin:12px 0;background:var(--canvas);
+  border:1px solid var(--line);border-radius:8px;overflow-wrap:anywhere;user-select:all
+}

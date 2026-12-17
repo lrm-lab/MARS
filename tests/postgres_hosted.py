@@ -15,6 +15,7 @@ import hosted_search_smoke
 import staging_private_smoke
 import team_source_smoke
 import published_clients_smoke
+import personal_devices_smoke
 from ledger import pg_schema
 from ledger.postgres import PostgresCatalog
 
@@ -55,7 +56,7 @@ class Contracts(unittest.TestCase):
 
 
 def add_contracts():
-    for suite in (staging_private_smoke.Trial, login.BrowserLoginSmoke, hosted_search_smoke.HostedSearch,
+    for suite in (personal_devices_smoke.PersonalDevices, staging_private_smoke.Trial, login.BrowserLoginSmoke, hosted_search_smoke.HostedSearch,
                   published_clients_smoke.PublishedClients, team_source_smoke.Choice, access.AccessSyncSmoke):
         for method in unittest.defaultTestLoader.getTestCaseNames(suite):
             setattr(Contracts, method, lambda self, cls=suite, name=method: self.run_contract(cls(name)))

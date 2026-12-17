@@ -16,6 +16,7 @@ type Entry = {
   source?: string
   origin?: string
   origin_message?: string
+  version?: number
   revision?: number
   updated_at?: string
   provenance?: { space: string; entry: string; revision: number }
@@ -47,6 +48,7 @@ function Results({ space, request, t }: PanelProps) {
   const [selection, setSelection] = useState<Entry>()
   const [detail, setDetail] = useState<Entry>()
   const [error, setError] = useState<'access' | 'changed' | 'network'>()
+  const [editing,setEditing] = useState(false)
   const [creating,setCreating] = useState(false)
   const [publishing, setPublishing] = useState(false)
   const [notice, setNotice] = useState('')
@@ -62,6 +64,7 @@ function Results({ space, request, t }: PanelProps) {
     setDetail(undefined)
     setPublishing(false)
     setCreating(false)
+    setEditing(false)
     setNotice('')
   }
 
@@ -160,7 +163,7 @@ function Results({ space, request, t }: PanelProps) {
   const retry = <button type="button" onClick={() => search(filter.q)}>
     <RefreshCw size={16} />{t('重新查询', 'Search again')}
   </button>
-  const revision = detail?.provenance?.revision ?? detail?.revision
+  const revision = detail?.provenance?.revision ?? detail?.version ?? detail?.revision
   return <section className={'mem-panel' + (selection ? ' mem-open' : '')}>
     <form className="mem-tools" role="search" onSubmit={event => { event.preventDefault(); search(input) }}>
       <label><Search size={18} /><input type="search" value={input} maxLength={400} aria-label={hint}
@@ -231,6 +234,12 @@ function Results({ space, request, t }: PanelProps) {
                 {!shared && detail.origin && <><dt>{t('原文', 'Origin')}</dt><dd>{detail.origin} {detail.origin_message}</dd></>}
                 {detail.updated_at && <><dt>{t('更新', 'Updated')}</dt><dd>{detail.updated_at}</dd></>}
               </dl>
+              {!shared && space.owner && space.personal_clients && !detail.source && detail.version != null && detail.body != null && <>
+                <button onClick={()=>setEditing(true)}>{t('更正个人记忆','Correct private memory')}</button>
+                {editing && <CreateNote path={path+'/'+encodeURIComponent(detail.id)} space={space} request={request} t={t}
+                  previous={{title:detail.title,body:detail.body,version:detail.version}}
+                  denied={fail} close={()=>setEditing(false)} saved={()=>{setInput('');setTitlesOnly(false);search('')}}/>}
+              </>}
               {!shared && space.owner && space.role === 'write' &&
                 <button className="mem-primary" onClick={() => setPublishing(true)}><Send size={16} />{t('向小组发布结论', 'Publish a conclusion')}</button>}
               {notice && <p role="status">{notice}</p>}

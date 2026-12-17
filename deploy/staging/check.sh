@@ -4,12 +4,13 @@ set -euo pipefail
 cd "$(dirname "$0")"
 export MARS_IMAGE=${MARS_IMAGE:-mars-staging:fixture}
 export MARS_GRAPH_GROUPS=10000000-0000-4000-8000-000000000001
-for mode in registration hosted search clients search-clients postgres postgres-search-clients postgres-private postgres-private-tools postgres-graph postgres-graph-private postgres-graph-private-tools; do
+for mode in registration hosted search clients search-clients postgres postgres-search-clients postgres-private postgres-private-tools postgres-graph postgres-graph-private postgres-graph-private-tools postgres-personal postgres-personal-clients; do
   files=(-f compose.yaml)
   if [[ "$mode" != registration ]]; then files+=(-f hosted.yaml); fi
   if [[ "$mode" == postgres* ]]; then files+=(-f postgres.yaml); fi
   if [[ "$mode" == *search* ]]; then files+=(-f search.yaml); fi
   if [[ "$mode" == *clients ]]; then files+=(-f clients.yaml); fi
+  if [[ "$mode" == *personal* ]]; then files+=(-f personal-clients.yaml); fi
   if [[ "$mode" == *graph* ]]; then files+=(-f graph.yaml); fi
   if [[ "$mode" == *private* ]]; then files+=(-f private-trial.yaml); fi
   if [[ "$mode" == *-tools ]]; then files+=(-f private-tools.yaml); fi
@@ -35,6 +36,7 @@ assert env["COFORGE_CLIENT_ID"]=="mars-staging"
 assert env["MARS_MODE"]==("registration" if mode=="registration" else "hosted")
 assert env["MARS_SEARCH"]==("enabled" if "search" in mode else "disabled")
 assert env.get("MARS_PUBLISHED_CLIENTS") == ("enabled" if mode.endswith("clients") else None)
+assert env.get("MARS_PERSONAL_CLIENTS") == ("enabled" if "personal" in mode else None)
 required=[] if mode=="registration" else ["mars_client_secret"]
 if "search" in mode: required.append("mars_search")
 assert env.get("MARS_STORAGE","sqlite")==("postgres" if mode.startswith("postgres") else "sqlite")

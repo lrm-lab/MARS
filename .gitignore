@@ -5,6 +5,7 @@ __pycache__/
 .env
 .env.*
 access-token
+device.token
 web-access-token
 endpoint
 *.sqlite*

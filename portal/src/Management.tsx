@@ -9,7 +9,7 @@ import './management.css'
 type Role = 'read'|'write'
 type Member = {member:string; role:Role; kind?:'agent'|'user'|'app_agent'}
 type Application = Member & {request:string; space:string; workspace:string; name:string; expires:number}
-type Device = {credential:string; name:string; role:Role|'published'}
+type Device = {credential:string; name:string; role:Role|'published'|'personal'}
 type Decision = {action:string; detail:string; apply:()=>Promise<void>}
 function errorText(e:unknown,t:Translate) {
   if (e instanceof ApiError) {
@@ -20,6 +20,7 @@ function errorText(e:unknown,t:Translate) {
   return t('操作结果未知，请刷新后核对。','Outcome unknown. Reload to verify.')
 }
 function roleLabel(role:Device['role'],t:Translate) {
+  if (role==='personal') return t('个人记忆 · 仅读当前版本','Personal notes · Current versions only')
   if (role==='published') return t('仅已发布结论 · 只读','Published conclusions only · Read only')
   return role==='write'?t('读写','Read and write'):t('只读','Read only')
 }
@@ -129,6 +130,8 @@ export default function Management({user,space,request,t,page,invite}:PanelProps
   const [notice,setNotice] = useState('')
   const [error,setError] = useState('')
   const [device,setDevice] = useState('')
+  const [code,setCode] = useState('')
+  const validCode = code.startsWith('M1.'+space.space+'.') && /^M1\.[a-f0-9-]{36}\.[a-f0-9]{64}$/.test(code)
   const [issued,setIssued] = useState<string>()
   const [generation,change] = useState(0)
   function refresh() {change(n=>n+1)}
@@ -230,6 +233,28 @@ export default function Management({user,space,request,t,page,invite}:PanelProps
             }})}>{t('断开','Disconnect')}</button>
         </div>)}
       </>}
+      {!group && space.owner && space.personal_clients && devices.data && <section className="personal-pair">
+        <h3>{t('连接个人设备','Pair a personal device')}</h3>
+        <p>{t('在自己的设备上，从 MARS 源码目录运行下方命令。每台设备使用新的目录。','Run this command in the MARS repository on your device. Use a new directory per device.')}</p>
+        <code>{'python3 connectors/scoped_mcp.py --pair '+location.origin+' '+space.space+' "$HOME/.config/mars/new-device"'}</code>
+        <p className="meta">{t('只确认自己生成的配对码。设备可读取本空间全部当前手写记忆，不能写入或查看历史。请勿分享设备目录。','Only approve codes from your own devices. Access covers all current direct notes in this space, without writes or history. Keep the directory private.')}</p>
+        <form onSubmit={e=>{
+          e.preventDefault()
+          const name=device.trim()
+          if (name && validCode) setChoice({action:t('允许设备只读个人记忆','Allow read-only personal access'),
+            detail:[user.sub,name,roleLabel('personal',t),code.slice(-12)].join(' · '),apply:async()=>{
+              const result=await request<Device & {space:string}>(base+'/clients',{
+                method:'POST',body:JSON.stringify({role:'personal',name,code})})
+              if (!result.credential || result.space!==space.space || result.role!=='personal') throw new Error()
+              setCode('');setDevice('');setNotice(t('已授权。请在设备上使用 profile.json。','Approved. Use profile.json on your device.'))
+            }})
+        }}>
+          <label>{t('设备名称','Device name')}<input required maxLength={80} value={device} onChange={e=>setDevice(e.target.value)} placeholder="Pi / Codex"/></label>
+          <label>{t('配对码','Pairing code')}<input required autoComplete="off" spellCheck={false} value={code} onChange={e=>setCode(e.target.value.trim())}/></label>
+          <button className="primary" disabled={!validCode||!device.trim()}>{t('核对设备','Review device')}</button>
+        </form>
+        {code && !validCode && <p role="alert">{t('请核对配对码和当前空间。','Check the pairing code and current space.')}</p>}
+      </section>}
       {group && !issued && devices.data && <form onSubmit={e=>{
         e.preventDefault()
         const name = device.trim()

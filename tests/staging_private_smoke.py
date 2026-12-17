@@ -283,6 +283,39 @@ class Trial(unittest.TestCase):
         self.call(PREFIX+"revise", dict(id=refs[1]["id"],expected_version=1,action="withdraw",reason="cancel"))
         self.call(PREFIX+"read?id="+new["id"],status=404)
 
+    def test_proposal_handoff_rechecks_both_versions_and_audience(self):
+        self.extend()
+        key = self.remember("Monday")["id"]
+        route = f"/coforge/personal-spaces/{self.space}/publications/{key}"
+        payload = dict(id=key, expected_version=1, revision=0, action="publish", title="Plan", body="Monday")
+        def propose():
+            return self.call(PREFIX+"propose",payload)["proposal"]
+        def rejected(draft):
+            self.call(route,draft,browser=True,status=409)
+        draft = propose()
+        preview = self.call(route,draft,browser=True)
+        self.call(PREFIX+"revise",dict(id=key,expected_version=1,action="correct",body="Friday",reason="edit"))
+        rejected(draft)
+        rejected(dict(draft,confirmation=preview["confirmation"]))
+        rejected(dict(draft,context=dict(draft["context"],version=2)))
+        payload.update(expected_version=2,body="Friday")
+        draft = propose()
+        rejected(dict(draft,proposal=dict(draft["proposal"],body="altered")))
+        self.grant(self.peer,"app_agent",None)
+        self.grant(uid(),"app_agent","read")
+        rejected(draft)
+        fresh = propose()
+        preview = self.call(route,fresh,browser=True)
+        manual = dict(target=self.group,title="Agenda",body="Thursday")
+        direct = self.call(route,manual,browser=True)
+        receipt = self.call(route,dict(manual,confirmation=direct["confirmation"]),browser=True)
+        rejected(fresh)
+        rejected(dict(fresh,confirmation=preview["confirmation"]))
+        history = self.call(route,dict(target=self.group,history=True),browser=True)
+        self.assertEqual(history["version"],1)
+        self.assertEqual(history["items"][0]["body"],"Thursday")
+        self.assertEqual(history["entry"],receipt["entry"])
+
     def test_extended_proposal_is_not_confirmation(self):
         self.extend()
         key = self.remember()["id"]
@@ -301,7 +334,12 @@ class Trial(unittest.TestCase):
             self.assertEqual(self.call(status)["revision"],payload["revision"])
             draft = result["proposal"]
             preview = self.call(route,draft,browser=True)
-            return self.call(route,dict(draft,confirmation=preview["confirmation"]),browser=True)
+            self.assertEqual(preview["proposal_context"],draft["context"])
+            confirmed = dict(draft,confirmation=preview["confirmation"])
+            receipt = self.call(route,confirmed,browser=True)
+            self.assertEqual(self.call(route,confirmed,browser=True),receipt)
+            self.call(route,draft,browser=True,status=409)
+            return receipt
         published = confirm(data)
         self.assertEqual(self.call(status)["entry"], published["entry"])
         self.call(propose,data,status=409)

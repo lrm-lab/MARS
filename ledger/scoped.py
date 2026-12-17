@@ -139,7 +139,7 @@ class SpaceCatalog:
     def publication_records(self, acl, source, target, entry):
         original, shared = self.store(source), self.store(target)
         with original.connect(write=True) as src, shared.connect(write=True) as db:
-            yield original.need_entry(src, entry), shared, db
+            yield original.need_entry(src, entry), shared, db, revisions.version_number(src, entry)
 
     def agent_binding(self, space):
         with closing(self.connect()) as db:

@@ -43,6 +43,11 @@ Leave it off when such audit access has not been approved.
    | withdraw | reason |
 
    The result contains the current publication status and an unsent proposal.
+   Pass the complete proposal envelope unchanged to the signed-in publisher's
+   publications API for preview and again with the returned top-level confirmation.
+   Its proof binds the original operation, content, private source/version,
+   destination revision, audience and expiry. Changes require a fresh proposal.
+   Do not unwrap it as a new manual conclusion. A restart invalidates the proof.
    No publication changes at this step. No member list or confirmation is returned.
    The original publisher must review the conclusion and audience in the portal,
    obtain a fresh preview and explicitly confirm. Use the authenticated publications

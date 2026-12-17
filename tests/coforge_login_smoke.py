@@ -294,6 +294,106 @@ class BrowserLoginSmoke(unittest.TestCase):
         return jwt.encode(claims, self.provider.signing, algorithm="ES256",
                           headers={"typ": "at+jwt", "kid": "fixture"})
 
+    def test_graph_group_config(self):
+        from ledger.hosted_graph import configure
+        app = manifest("https://mars-staging.coforge.cn")
+        self.assertFalse(configure({}, app))
+        self.assertEqual(len(app["actions"]),3)
+        group = str(uuid4())
+        env = dict(MARS_GRAPH_GROUPS=group, MARS_MODE="hosted", COFORGE_CLIENT_ID="mars-staging",
+                   COFORGE_ISSUER="https://staging.coforge.cn/oidc")
+        for change in (dict(MARS_MODE="registration"), dict(MARS_GRAPH_GROUPS="*"),
+                       dict(COFORGE_ISSUER="https://coforge.cn/oidc"), dict(COFORGE_CLIENT_ID="other")):
+            with self.assertRaises(ValueError):
+                configure({**env,**change}, app)
+        with self.assertRaises(ValueError):
+            configure(env,manifest("https://other.test"))
+        self.assertEqual(configure(env, app),{group})
+        self.assertEqual(app["actions"][-1]["name"],"graph.query")
+
+    def test_published_graph_web_agent_recheck_and_revocation(self):
+        from unittest.mock import patch
+        from ledger import hosted_graph
+        owner = self.browser("human-a")
+        source, note = self.private_note(owner)
+        group, other = [owner("", {"name": name, "kind": "shared"})["space"] for name in ("Alpha","Beta")]
+        agent, member = str(uuid4()), str(uuid4())
+        browser = self.browser(member)
+        token = self.app_token(agent)
+        members = f"/{group}/members"
+        grant = dict(kind="app_agent",member=agent,role="read")
+        human = dict(kind="user",member=member,role="read")
+        owner(members,grant)
+        owner(members,human)
+        path = f"/{group}/graph"
+        app = APP_PREFIX + "/spaces" + path
+        def read(route=app, status=200, signed=token):
+            code, data = exchange(self.endpoint, route, signed)
+            self.assertEqual(code,status,data)
+            return data
+        read(status=404)
+        owner(path,expected=404)
+        self.catalog.graph_groups = {group,other}
+        self.assertTrue(next(r for r in browser()["items"] if r["space"]==group)["graph"])
+        read(APP_PREFIX+f"/spaces/{other}/graph",403)
+        read(APP_PREFIX+f"/spaces/{source}/graph",403)
+        read(signed=self.app_token(agent, "workspace-b"),status=403)
+        read(app+"?q=test&q=x",400)
+        read(app+"?include_history=1",400)
+        browser(f"/{other}/graph",expected=404)
+        browser(path,member="stale",expected=412)
+        self.catalog.store(group).save({"title":"Internal", "body":"Hidden -> cannot -> leak"})
+        self.assertEqual(read()["nodes"],[])
+        def publish(target,body,**change):
+            route = f"/{source}/publications/{note}"
+            draft = dict(target=target,**change)
+            if body:
+                draft.update(title="Review", body=body)
+            preview = owner(route, draft)
+            return owner(route,dict(draft,confirmation=preview["confirmation"]))
+        publish(other,"Hidden -> same -> word")
+        body = "客户评审会的时间是周三。\nAlpha -> uses -> Beta"
+        entry = publish(group,body)["entry"]
+        graph = read()
+        self.assertEqual(browser(path),graph)
+        self.assertEqual([e["relation"] for e in graph["edges"] if e["relation"]!="mentions"],["uses","时间"])
+        self.assertEqual(graph["sources"],[dict(id=entry,revision=1,space=group)])
+        for hidden in (source,note,"Private original","Hidden","Internal"):
+            self.assertNotIn(hidden,json.dumps(graph))
+        self.assertEqual(len(read(app+"?q=uses")["nodes"]),3)
+        self.assertEqual(read(app+"?q=other")["nodes"],[])
+        detail = path+"/"+entry+"?revision=1"
+        old = APP_PREFIX+f"/spaces/{group}/entries/{entry}?revision=1"
+        self.assertEqual(browser(detail)["body"],body)
+        self.assertEqual(read(old)["body"],body)
+        publish(group,"\n".join(f"Item{n} -> uses -> Beta" for n in range(9)))
+        browser(detail,expected=409)
+        read(old,409)
+        self.assertEqual(read()["next_offset"],8)
+        self.assertEqual(len(read(app+"?offset=8")["nodes"]),3)
+        self.assertEqual(read(app+"?q=Alpha")["nodes"],[])
+        original = hosted_graph.page
+        def revoke(*args):
+            page = original(*args)
+            if revoke.first:
+                revoke.first = False
+                owner(members,dict(grant,role=None))
+            return page
+        revoke.first = True
+        with patch.object(hosted_graph,"page",revoke):
+            read(status=403)
+        read(old,403)
+        read(status=403)
+        browser(path)
+        owner(members,dict(human,role=None))
+        browser(path,expected=404)
+        browser(path+"/"+entry+"?revision=2",expected=404)
+        owner(members,grant)
+        publish(group,None,action="withdraw",entry=entry,expected_version=2,reason="cancel")
+        self.assertFalse(read()["nodes"])
+        read(old,404)
+        owner(path+"/"+entry+"?revision=2",expected=404)
+
     def test_app_reads_only_published_group_conclusions_and_their_shared_provenance(self):
         owner = self.browser("human-a")
         source, note = self.private_note(owner)

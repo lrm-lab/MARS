@@ -1,0 +1,4 @@
+services:
+  mars:
+    environment:
+      MARS_GRAPH_GROUPS: ${MARS_GRAPH_GROUPS:?Set approved synthetic group IDs}

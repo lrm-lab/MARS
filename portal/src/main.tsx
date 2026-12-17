@@ -3,11 +3,12 @@ import { createRoot } from 'react-dom/client'
 import { HashRouter, Link, NavLink, Navigate, Route, Routes, useNavigate, useParams } from 'react-router'
 import { QueryClient, QueryClientProvider, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Button } from 'react-aria-components'
-import { HardDrive, BookOpen, ChevronDown, CircleAlert, Languages, LogOut, MonitorSmartphone, Moon, Sun, Users } from 'lucide-react'
+import { Network, HardDrive, BookOpen, ChevronDown, CircleAlert, Languages, LogOut, MonitorSmartphone, Moon, Sun, Users } from 'lucide-react'
 import { ApiError, getJSON, spacesPath } from './api'
 import type { User, Space, Translate, PanelProps } from './api'
 import {PrivateSource} from './PrivateSource'
 import Memory from './Memory'
+import HostedGraph from './HostedGraph'
 import Management, {Join} from './Management'
 import CreateSpace from './CreateSpace'
 import {prepareLaunch,rememberRoute,uuid,type Invitation} from './launch'
@@ -15,6 +16,7 @@ import './style.css'
 
 const pages = {
   memory: [BookOpen, '记忆', 'Memory'],
+  graph: [Network, '知识图谱', 'Knowledge graph'],
   access: [Users, '成员与权限', 'Members'],
   clients: [MonitorSmartphone, '客户端', 'Clients'],
 } as const
@@ -38,6 +40,7 @@ function Panel({ user, space, t, page, invalidate, invite }: Omit<PanelProps, 'r
     }
   }, [scope, user, invalidate])
   const props = { user, space, request, t }
+  if (page === 'graph') return <HostedGraph {...props}/>
   return page === 'memory' ? <Memory {...props}/> : <Management {...props} page={page} invite={invite}/>
 }
 
@@ -135,7 +138,7 @@ function Workspace({t, refresh, join, privateSource}: {t: Translate; refresh: ()
     {create}{privateLink}<Button onPress={signOut}>{t('退出登录','Sign out')}</Button></main>
   if (!params.space) return <Navigate replace to={route(user,items[0],'memory')}/>
   const space = items.find(item => item.space === params.space)
-  if (!space || !Object.hasOwn(pages, params.page ?? ''))
+  if (!space || (params.page==='graph' && !space.graph) || !Object.hasOwn(pages, params.page ?? ''))
     return <main className="notice" role="alert"><h1>{t('页面不存在或无权访问','Page missing or access denied')}</h1>{back}</main>
   const page = params.page as Page
   const names = new Set<string>()
@@ -151,7 +154,7 @@ function Workspace({t, refresh, join, privateSource}: {t: Translate; refresh: ()
         <div className="select-wrap">
           <select id="space" value={space.space} onChange={e => {
             const next = items.find(s => s.space === e.target.value)
-            if (next) navigate(route(user,next,page))
+            if (next) navigate(route(user,next,page==='graph' && !next.graph?'memory':page))
           }}>
             {items.map(item => <option key={item.space} value={item.space}>{item.name}
               {duplicates.has(item.name) ? ' · ' + item.space : ''}</option>)}
@@ -160,6 +163,7 @@ function Workspace({t, refresh, join, privateSource}: {t: Translate; refresh: ()
       </div>
       <nav aria-label={t('空间页面','Space pages')}>
         {(Object.keys(pages) as Page[]).map(key => {
+          if (key==='graph' && !space.graph) return null
           const [Icon,zh,en] = pages[key]
           return <NavLink key={key} to={route(user,space,key)}><Icon size={18} aria-hidden/>{t(zh,en)}</NavLink>
         })}

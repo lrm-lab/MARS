@@ -105,3 +105,9 @@ main {min-width:0;overflow-wrap:anywhere;padding:32px clamp(24px,4vw,56px);width
   button,select,.primary,header a,nav a,.legacy {min-width:44px;min-height:44px}
   .legacy {display:inline-flex;align-items:center}
 }
+@media(max-width:740px) {
+  nav:has(a[href$="/graph"]) {flex-wrap:wrap}
+  nav:has(a[href$="/graph"]) a {flex:1 0 40%}
+}
+.kg .kg-map select {appearance:auto}
+.kg-focus {margin-block:1rem}

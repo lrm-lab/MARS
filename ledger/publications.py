@@ -3,6 +3,7 @@ from contextlib import closing
 from hashlib import sha256
 import hmac
 import json
+from time import time
 from . import revisions
 from .store import string
 
@@ -34,9 +35,30 @@ def recipients(db, target):
     return [dict(row) for row in rows]
 
 
+def publication_binding(owner, source, entry, target):
+    return sha256(canonical([*owner, source, entry, target])).hexdigest()
+
+
+def proposal_proof(catalog, binding, audience, context, draft):
+    # Domain separation: this is a handoff, never the publisher's confirmation.
+    payload = canonical(["mars-proposal-v1", binding, audience, context, draft])
+    return hmac.digest(catalog.preview_key, payload, "sha256").hex()
+
+
 def publish(viewer, source, entry, data):
     if not isinstance(data, dict):
         raise ValueError("Expected a destination and a manual conclusion")
+    handoff = None
+    if "proposal" in data:
+        if (set(data) - {"confirmation"} != {"proposal", "context", "proof"}
+                or not isinstance(data["proposal"], dict) or "confirmation" in data["proposal"]
+                or "history" in data["proposal"] or not isinstance(data["context"], dict)
+                or not isinstance(data["proof"], str) or not data["proof"].isascii()):
+            raise ValueError("Invalid proposal")
+        handoff = data
+        data = dict(data["proposal"])
+        if "confirmation" in handoff:
+            data["confirmation"] = handoff["confirmation"]
     target = string(data.get("target"), "target", 36, True)
     history = set(data) == {"target", "history"} and data["history"] is True
     action = data.get("action")
@@ -66,16 +88,25 @@ def publish(viewer, source, entry, data):
                 or group["kind"] != "shared" or group["role"] != "write"):
             raise KeyError(target)
         audience = recipients(acl, target)
-        with catalog.publication_records(acl, source, target, entry) as (record, shared, db):
+        with catalog.publication_records(acl, source, target, entry) as (record, shared, db, private_version):
+            binding = publication_binding(viewer.owner, source, entry, target)
+            if handoff:
+                context = handoff["context"]
+                proof = proposal_proof(catalog, binding, audience, context, handoff["proposal"])
+                if (not hmac.compare_digest(proof, handoff["proof"]) or context["source"] != entry
+                        or context["version"] != private_version or context["action"] != (action or "publish")
+                        or time() >= context["expires_at"]):
+                    raise PreviewChanged("Proposal changed. Request a new proposal.")
             # A private withdrawal must not strand a separately confirmed publication.
             if record["collection"] != "memories" and not (
                     record["collection"] == "withdrawn" and (history or withdrawal)):
                 raise KeyError(entry)
-            binding = sha256(canonical([*viewer.owner, source, entry, target])).hexdigest()
             row = db.execute("SELECT * FROM publications WHERE binding=?", (binding,)).fetchone()
             revision = row["revision"] if row else 0
             preview = {"title": title, "body": body, "group": group["name"],
                        "recipients": audience, "revision": revision}
+            if handoff:
+                preview["proposal_context"] = context
             if history:
                 if not row:
                     return {"items": []}
@@ -107,6 +138,8 @@ def publish(viewer, source, entry, data):
             if (confirmation is not None and row and hmac.compare_digest(confirmation, row["confirmation"])
                     and hmac.compare_digest(confirmation, sign(revision - 1))):
                 return receipt(row["entry"], revision, withdrawal)
+            if handoff and revision != context["revision"]:
+                raise PreviewChanged("Publication changed. Request a new proposal.")
             if action and (revision != expected_version or shared.need_entry(db, row["entry"])["collection"] != "memories"):
                 raise PreviewChanged("Publication changed. Preview again.")
             if confirmation is None:

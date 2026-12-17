@@ -3,6 +3,7 @@
 A version number denotes the body *before* the next transition. A withdrawal
 has a head number but no current text. History never enters the model index.
 """
+from contextlib import nullcontext
 from heapq import nlargest
 import json
 import re
@@ -87,14 +88,16 @@ def revise(store, space, key, data, *, client, scoped=False):
         return {"id": key, "version": expected + 1, "state": "withdrawn" if not edit else "current"}
 
 
-def read_version(store, space, key, version):
+def read_version(store, space, key, version, *, connection=None, source=""):
     number = int(version)
     if number < 1 or number > 2**63-1:
         raise ValueError("Invalid version")
-    with store.connect() as db:
-        db.execute("BEGIN")
+    with (store.connect() if connection is None else nullcontext(connection)) as db:
+        if connection is None:
+            db.execute("BEGIN")
         head = dict(store.need_entry(db, key))
-        if head["space"] != space or head["collection"] not in ("memories", "withdrawn"):
+        if (head["space"] != space or head["collection"] not in ("memories", "withdrawn")
+                or (source and head["source"] != source)):
             raise KeyError("Memory not found")
         current = version_number(db, key)
         if number == current and head["collection"] == "memories":
@@ -105,7 +108,8 @@ def read_version(store, space, key, version):
             if not row:
                 raise KeyError("Version not found")
             item = json.loads(row["snapshot"])
-            if item.get("space") != space or item.get("id") != key:
+            if (item.get("space") != space or item.get("id") != key
+                    or (source and item.get("source") != source)):
                 raise KeyError("Version not found")
             until, transition = row["change_time"], item.pop("_change", None)
         return {**item, "version": number, "head_version": current,
@@ -156,9 +160,10 @@ def history_hits(records, query, limit=12, offset=0):
             "next_offset": offset + limit if len(top) > offset + limit else None}
 
 
-def search_history(store, space, query, *, source="", limit=12, offset=0):
-    with store.connect() as db:
-        db.execute("BEGIN")
+def search_history(store, space, query, *, source="", limit=12, offset=0, connection=None):
+    with (store.connect() if connection is None else nullcontext(connection)) as db:
+        if connection is None:
+            db.execute("BEGIN")
         def records():
             for head in db.execute("""SELECT e.*,
                     (SELECT coalesce(max(revision),0)+1 FROM versions WHERE entry=e.id) AS head
@@ -174,7 +179,8 @@ def search_history(store, space, query, *, source="", limit=12, offset=0):
                     continue
                 for row in db.execute("SELECT * FROM versions WHERE entry=?", (head["id"],)):
                     old = json.loads(row["snapshot"])
-                    if old.get("space") == space and old.get("id") == head["id"]:
+                    if (old.get("space") == space and old.get("id") == head["id"]
+                            and (not source or old.get("source") == source)):
                         yield dict(meta, title=old["title"], body=old["body"], updated_at=old["updated_at"],
                                    version=row["revision"], state="historical", recorded_until=row["change_time"],
                                    ended_by=old.get("_change"))

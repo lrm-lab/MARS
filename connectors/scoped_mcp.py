@@ -55,7 +55,7 @@ def pair(directory, origin, space):
     return pairing_code(space, token)
 
 
-def pair_published(origin, space, directory):
+def pair_published(origin, space, directory, browser=None):
     """Wait for a signed-in member to approve this device. Never print its key."""
     origin = endpoint(origin)
     space = canonical_uuid(space)
@@ -84,8 +84,12 @@ def pair_published(origin, space, directory):
                              + r"\." + expected + r"\.[a-f0-9]{64}", code)):
         raise ValueError("Unexpected pairing code")
     deadline = time.monotonic() + published_pairing.TTL
-    print("Confirm this code privately in the group's Clients page within 10 minutes.", file=sys.stderr)
-    print(code, flush=True)
+    if browser:
+        from device_browser import launch
+        launch(origin, browser, code)
+    else:
+        print("Confirm this code privately in the group's Clients page within 10 minutes.", file=sys.stderr)
+        print(code, flush=True)
     while time.monotonic() < deadline:
         try:
             grant = fetch("?status=1")
@@ -113,8 +117,17 @@ def pair_published(origin, space, directory):
                 path.unlink(missing_ok=True)
             directory.rmdir()
             raise
-        print(json.dumps({"space": space, "role": "published", "credential": grant["credential"],
-                          "profile": str(directory / "profile.json")}), flush=True)
+        profile = directory / "profile.json"
+        receipt = {"space": space, "role": "published", "credential": grant["credential"],
+                   "profile": str(profile)}
+        if browser:
+            try:
+                receipt["readback"] = verify_publication(profile, space)
+            except (OSError, ValueError, KeyError, IndexError, TypeError):
+                receipt["readback"] = "failed"
+        print(json.dumps(receipt), flush=True)
+        if receipt.get("readback") == "failed":
+            sys.exit("Profile saved. Readback failed. Check access before retrying.")
         return
     raise TimeoutError("Device approval timed out")
 
@@ -233,6 +246,23 @@ class Profiles:
         return {**result, "space_alias": alias}
 
 
+def verify_publication(profile, space):
+    """Use the saved profile. Only release checked identifiers, never record text."""
+    client = Profiles(profile)
+    items = client.call("mars_search", {"space": "project", "q": ""})["items"]
+    if items == []:
+        return "empty"
+    hit = items[0]
+    key = canonical_uuid(hit["id"])
+    detail = client.call("mars_read", {"space": "project", "id": key})
+    version = detail["provenance"]["revision"]
+    expected = {"space": space, "entry": key, "revision": version}
+    if (type(version) is not int or version < 1 or detail["id"] != key or
+            hit["provenance"] != expected or detail["provenance"] != expected):
+        raise ValueError("Publication changed during verification")
+    return expected
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group(required=True)
@@ -242,18 +272,20 @@ def main():
     mode.add_argument("--pair-published", nargs=2, metavar=("ORIGIN", "GROUP"),
                       help="Confirm a device in the browser, then save a published-only profile.")
     parser.add_argument("--directory", type=Path, help="New private directory for --pair-published")
+    parser.add_argument("--browser", choices=("Pi", "Codex"),
+                        help="Open local confirmation and verify one publication without printing the code.")
     args = parser.parse_args()
     if args.pair_published:
         try:
-            pair_published(*args.pair_published, args.directory)
+            pair_published(*args.pair_published, args.directory, args.browser)
         except FileExistsError:
             parser.exit(1, "Choose a new directory. Existing configuration was not replaced. Check Clients for unused grants.\n")
         except (OSError, KeyError, TypeError, ValueError, KeyboardInterrupt) as error:
             parser.exit(1, f"Pairing stopped ({type(error).__name__}). Check Clients and disconnect "
                            "any unused grant before retrying with a fresh code.\n")
         return
-    if args.directory:
-        parser.error("--directory requires --pair-published")
+    if args.directory or args.browser:
+        parser.error("--directory and --browser require --pair-published")
     try:
         if args.pair:
             origin, space, directory = args.pair

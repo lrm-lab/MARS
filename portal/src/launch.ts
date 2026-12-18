@@ -36,3 +36,23 @@ export function prepareLaunch() {
   }
   if (hash !== location.hash) history.replaceState(null,'','/app/'+hash)
 }
+
+// Only an in-memory handoff from this device may open the one-click review.
+// Remove the fragment before routing, logging in or loading any account data.
+export type LocalDevice = {client:string; space:string; code:string; expires:number}
+export let localDevice:LocalDevice|undefined
+export function forgetDevice() { localDevice=undefined }
+export function prepareDevice() {
+  if (!location.hash.startsWith('#device=')) return
+  const params=new URLSearchParams(location.hash.slice(1))
+  const client=params.get('device')
+  const code=params.get('code') || ''
+  const match=/^G1\.([a-f0-9-]{36})\.([0-9]{10})\.[a-f0-9]{64}\.[a-f0-9]{64}$/.exec(code)
+  if (/^http:\/\/127\.0\.0\.1:[0-9]+\/$/.test(document.referrer) &&
+      (client==='Pi' || client==='Codex') && match && uuid.test(match[1])) {
+    localDevice={client, code, space:match[1], expires:Number(match[2])*1000}
+  }
+  history.replaceState(null,'','/app/#/pair')
+  window.addEventListener('hashchange',forgetDevice,{once:true})
+  window.addEventListener('pagehide',forgetDevice,{once:true})
+}

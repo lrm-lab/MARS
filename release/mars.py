@@ -9,7 +9,7 @@ import sys
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT))
 HELP = """mars serve [--port PORT] [--data DIR]   Start local Web
-mars pair-published ORIGIN GROUP        Pair a published-only device in the browser
+mars pair-published ORIGIN GROUP [--browser Pi|Codex]  Pair and verify a group device
 mars pi --published-profile FILE        Start Pi with one paired group
 mars codex --published-profile FILE     Start Codex with one paired group
 mars pi [args...]                       Run Pi with the MARS extension

@@ -9,9 +9,9 @@ import type { User, Space, Translate, PanelProps } from './api'
 import {PrivateSource} from './PrivateSource'
 import Memory from './Memory'
 import HostedGraph from './HostedGraph'
-import Management, {Join} from './Management'
+import Management, {Join, DeviceReview} from './Management'
 import CreateSpace from './CreateSpace'
-import {prepareLaunch,rememberRoute,uuid,type Invitation} from './launch'
+import {prepareDevice,localDevice,prepareLaunch,rememberRoute,uuid,type Invitation} from './launch'
 import './style.css'
 
 const pages = {
@@ -75,7 +75,7 @@ function Invite({user,items,t,invite,create,invalidate}: Identity & {
   </main>
 }
 
-function Workspace({t, refresh, join, privateSource}: {t: Translate; refresh: () => void; join?:boolean; privateSource?:boolean}) {
+function Workspace({t, refresh, join, privateSource, pair}: {pair?:boolean; t: Translate; refresh: () => void; join?:boolean; privateSource?:boolean}) {
   const params = useParams()
   const client = useQueryClient()
   const navigate = useNavigate()
@@ -101,6 +101,12 @@ function Workspace({t, refresh, join, privateSource}: {t: Translate; refresh: ()
   if (!session.data || leaving) return <main className="notice" role="status">{t('正在核对身份…','Checking account…')}</main>
   const {user, items} = session.data
   const back = <Link to="/" className="primary">{t('查看可用空间','Show available spaces')}</Link>
+  if (pair) {
+    const target=items.find(item=>item.space===localDevice?.space && item.kind==='shared' && item.published_clients)
+    if (!target || !localDevice)
+      return <main className="notice" role="alert"><h1>{t('请在本机登录正确的账号后让 Agent 重新发起配对。','Sign in locally with the right account and ask the agent to restart pairing.')}</h1>{back}</main>
+    return <DeviceReview user={user} space={target} t={t} device={localDevice}/>
+  }
   if (params.workspace && params.workspace !== user.workspace_id)
     return <main className="notice"><h1>{t('此链接属于其他工作区','This link belongs to another workspace')}</h1>{back}</main>
   if (privateSource) return <PrivateSource key={JSON.stringify([user.workspace_id,user.sub])} teamSources={session.data.teamSources} user={user} t={t}/>
@@ -221,6 +227,7 @@ function Session(props:{t:Translate;refresh:()=>void}) {
   return <QueryClientProvider client={client}><Routes>
     <Route path="/" element={<Workspace {...props}/>}/>
     <Route path="/invalid" element={<main className="notice" role="alert"><h1>{props.t('链接无效','Invalid link')}</h1><Link to="/">{props.t('返回空间','Back to spaces')}</Link></main>}/>
+    <Route path="/pair" element={<Workspace {...props} pair/>}/>
     <Route path="/workspace/:workspace" element={<Workspace {...props}/>}/>
     <Route path="/invite/:workspace/:kind/:member/:role" element={<Workspace {...props}/>}/>
     <Route path="/private/:workspace" element={<Workspace {...props} privateSource/>}/>
@@ -229,5 +236,6 @@ function Session(props:{t:Translate;refresh:()=>void}) {
     <Route path="*" element={<Navigate replace to="/"/>}/>
   </Routes></QueryClientProvider>
 }
+prepareDevice()
 prepareLaunch()
 createRoot(document.getElementById('root')!).render(<HashRouter><App/></HashRouter>)

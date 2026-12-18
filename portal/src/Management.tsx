@@ -2,8 +2,8 @@ import {useEffect, useRef, useState} from 'react'
 import {Link} from 'react-router'
 import {useQuery} from '@tanstack/react-query'
 import {Laptop, ShieldCheck, UserRound} from 'lucide-react'
-import {ApiError, getJSON, spacesPath, type PanelProps, type User, type Translate} from './api'
-import {uuid, type Invitation} from './launch'
+import {ApiError, getJSON, spacesPath, type PanelProps, type Space, type User, type Translate} from './api'
+import {forgetDevice,uuid, type LocalDevice, type Invitation} from './launch'
 import './management.css'
 
 type Role = 'read'|'write'
@@ -206,6 +206,46 @@ function AgentInvites({space,t,request,items,readers,review,notify}:Pick<PanelPr
   </section>
 }
 
+async function approveDevice(request:PanelProps['request'],space:Space,name:string,code:string) {
+  const grant=await request<Device & {space:string}>(spacesPath+'/'+encodeURIComponent(space.space)+'/clients',
+    {method:'POST',body:JSON.stringify({role:'published',name,code})})
+  if (grant.space!==space.space || grant.role!=='published' || grant.name!==name ||
+      !uuid.test(grant.credential) || 'token' in grant) throw new Error()
+}
+
+export function DeviceReview({user,space,t,device}:Pick<PanelProps,'user'|'space'|'t'> & {device:LocalDevice}) {
+  const [state,change]=useState<'review'|'pending'|'approved'|'cancelled'|'failed'>('review')
+  const [expired,setExpired]=useState(device.expires<=Date.now())
+  useEffect(()=>{
+    const timer=window.setTimeout(()=>setExpired(true),Math.max(0,device.expires-Date.now()))
+    return ()=>window.clearTimeout(timer)
+  },[device])
+  const clients='/w/'+encodeURIComponent(user.workspace_id)+'/'+space.space+'/clients'
+  return <main className="notice management">
+    <h1>{t('确认连接这台设备','Confirm this device')}</h1>
+    <p>{device.client} · {space.name} · {space.owner?t('组主','Owner'):roleLabel(space.role,t)}</p>
+    <p>{user.sub} · {user.workspace_id}</p><p className="meta">{space.space}</p>
+    <p>{t('仅确认你刚在本机发起的请求。此设备可读取本组现有和后续发布的结论。','Approve only a request you just started locally. This device can read current and future publications in this group.')}</p>
+    {state==='approved' ? <p role="status">{t('已批准。设备将自动保存并核对读取结果。','Approved. The device will save its profile and verify access.')}</p> :
+      state==='cancelled' ? <p role="status">{t('已取消，未授权。','Cancelled. No access granted.')}</p> :
+      state==='failed' ? <p role="alert">{t('请检查客户端列表，断开未使用的授权后再试。','Check Clients and disconnect unused grants before retrying.')}</p> :
+      expired ? <p role="alert">{t('已过期，请重新发起。','Expired. Start pairing again.')}</p> :
+      <div className="review-actions">
+        <button disabled={state==='pending'} onClick={()=>{forgetDevice();change('cancelled')}}>{t('取消','Cancel')}</button>
+        <button className="primary" disabled={state==='pending'} onClick={async()=>{
+          if (Date.now()>=device.expires) {setExpired(true);return}
+          change('pending')
+          try {
+            await approveDevice((path,init)=>getJSON(path,init,user),space,device.client,device.code)
+            change('approved')
+          } catch { change('failed') }
+          finally {forgetDevice()}
+        }}>{t('确认只读连接','Confirm read-only access')}</button>
+      </div>}
+    <Link to={clients}>{t('查看客户端','View clients')}</Link>
+  </main>
+}
+
 function PublishedPairing({user,space,t,request,review,notify}:Pick<PanelProps,'user'|'space'|'t'|'request'> & {
   review:(choice:Decision)=>void; notify:(message:[string,string])=>void
 }) {
@@ -227,8 +267,8 @@ function PublishedPairing({user,space,t,request,review,notify}:Pick<PanelProps,'
   const valid = correct && expires>now
   const command = '~/.local/bin/mars pair-published '+location.origin+' '+space.space
   const instruction = t(
-    '请在这台 Pi 或 Codex 上检查 MARS 是否支持 pair-published。缺少时按官方安装说明核对兼容版本。请让我在本机终端运行 '+command+'，由我在小组页面确认配对码。配置自动保存后，只核对本组已发布条目的编号和版本。不要在聊天中发送配对码、凭据或正文。',
-    'Check this Pi or Codex device for MARS pair-published support. If missing, follow the official installation guide for a compatible release. Let me run '+command+' in my local terminal and approve the code on the group page. After the profile is saved, verify a published entry ID and revision. Keep codes, credentials and content out of chat.')
+    '请在本机检查 ~/.local/bin/mars --help 是否支持 --browser，缺少时按 MARS 官方说明校验并安装获准的兼容包，然后由你执行 '+command+' --browser CLIENT（将 CLIENT 换成你所在的 Pi 或 Codex），保持进程等待我在本机浏览器确认，自动保存后只报告读回的组、条目 ID 和版本或空组状态；不要输出配对码、密钥、正文或改日常配置，缺少兼容包或浏览器时停止并说明原因。',
+    'Check ~/.local/bin/mars --help for --browser, verify and install an approved compatible package per the official MARS guide if needed, then run '+command+' --browser CLIENT yourself (replace CLIENT with Pi or Codex for your client), wait for my local browser confirmation and automatic save, and report only the verified group, entry ID and revision or empty status. Never print codes, keys or content or change daily settings. Stop if the package or local browser is unavailable.')
   return <section className="published-pair">
     <h3>{t('连接独立 Pi 或 Codex','Pair Pi or Codex')}</h3>
     <p>{t('每台设备单独确认，只能读取本组现有和后续发布的内容。','Approve each device separately for read-only access to current and future publications in this group.')}</p>
@@ -246,6 +286,9 @@ function PublishedPairing({user,space,t,request,review,notify}:Pick<PanelProps,'
     }}>{t('复制接入指令','Copy instructions')}</button>
     {copy==='copied' && <p role="status">{t('已复制接入指令。','Instructions copied.')}</p>}
     {copy==='manual' && <p role="alert">{t('请手动复制选中的指令。','Copy the selected instructions manually.')}</p>}
+    <p className="meta">{t('将指令发给目标设备上的 Agent，在该机已登录的浏览器中核对并确认。','Send the instruction to your agent and confirm in the signed-in browser on that device.')}</p>
+    <details className="manual-device">
+    <summary>{t('手动配对','Pair manually')}</summary>
     <p className="meta">{t('在自己的设备上运行以下命令。配对码 10 分钟内有效，只确认自己生成的码。','Run on your own device. Only approve a code you generated. It expires in 10 minutes.')}</p>
     <code>{command}</code>
     <a href="https://github.com/lrm-lab/MARS/blob/main/docs/install.md" target="_blank" rel="noreferrer">{t('安装与版本说明','Installation and versions')}</a>
@@ -257,10 +300,7 @@ function PublishedPairing({user,space,t,request,review,notify}:Pick<PanelProps,'
           roleLabel('published',t),code.slice(-12),new Date(expires).toLocaleString()].join(' · '),
         apply:async()=>{
           if (expires<=Date.now()) throw new ApiError(409)
-          const grant=await request<Device & {space:string}>(spacesPath+'/'+encodeURIComponent(space.space)+'/clients',
-            {method:'POST',body:JSON.stringify({role:'published',name,code})})
-          if (grant.space!==space.space || grant.role!=='published' || grant.name!==name ||
-              !uuid.test(grant.credential) || 'token' in grant) throw new Error()
+          await approveDevice(request,space,name,code)
           setCode('');setDevice('')
           notify(['已批准。请核对设备终端显示的配置路径和授权 ID。如未保存，请断开后重新配对。',
                   'Approved. Check the profile path and grant ID in your terminal. If saving failed, disconnect and pair again.'])
@@ -273,6 +313,7 @@ function PublishedPairing({user,space,t,request,review,notify}:Pick<PanelProps,'
     </form>
     {code && !valid && <p role="alert">{correct?t('配对码已过期，请重新运行命令。','Code expired. Run the command again.'):
       t('请核对配对码和当前小组。','Check the pairing code and current group.')}</p>}
+    </details>
   </section>
 }
 

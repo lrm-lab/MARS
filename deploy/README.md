@@ -191,8 +191,10 @@ installation behind HTTPS. Existing read or write grants cannot be reused.
 1. The deployment owner opts in with `MARS_PUBLISHED_CLIENTS=enabled` in hosted
    mode. Registration alone does not enable it. Never log request headers or
    queries. The shipped staging configuration leaves the option off.
-2. On a compatible build, start `mars pair-published ORIGIN GROUP` separately
-   on each device. The device generates its own key. GET
+2. On a compatible build, the agent runs `mars pair-published ORIGIN GROUP --browser Pi`
+   or uses `Codex` on its own device. The device opens a one-use loopback page in
+   the signed-in local browser. The portal removes the fragment before routing.
+   Manual pairing without `--browser` is for human operators only. The device generates its own key. GET
    `/v1/published/{group}/pairing` returns a signed ten-minute code. The group
    owner or a human member with read or write access confirms their own code
    in Clients under `/app/`. The browser submits `name`, `role=published` and
@@ -202,7 +204,10 @@ installation behind HTTPS. Existing read or write grants cannot be reused.
 3. The device polls the pairing endpoint with `?status=1` and saves its profile
    only after verifying group, role and credential ID. Follow the
    [client steps](../docs/spaces.md#小组设备配对) for Pi or Codex. Check the
-   grant in Clients and disconnect it if the device did not finish.
+   grant in Clients and disconnect it if the device did not finish. Browser mode
+   checks a published record using the saved profile. An empty result verifies
+   access only. Run `python3 tests/device_agent.py /path/to/installer.pyz` with
+   its matching checksum, Chromium, Pi and Codex for the scripted local smoke test.
 4. For older connectors, manual setup still accepts a name and published role
    without a code. Store the one-time credential in a protected local file and
    configure a distinct profile for each device.

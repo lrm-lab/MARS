@@ -132,7 +132,7 @@ async function check(width, colorScheme) {
   await seen('Device disconnected.')
   await seen('id-b')
   assert.equal(await row('id-a').count(),0)
-  await page.locator('.manual-device summary').click()
+  await page.locator('.manual-device summary').last().click()
   await page.getByPlaceholder('Pi / Codex').fill('Codex')
   await button('Connect device').click()
   await confirm()

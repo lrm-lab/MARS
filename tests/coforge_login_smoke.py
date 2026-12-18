@@ -449,7 +449,6 @@ class BrowserLoginSmoke(unittest.TestCase):
         preview = owner(publish, draft)
         self.assertIn(grant, preview["recipients"])
         saved = owner(publish, {**draft, "confirmation": preview["confirmation"]})
-        read = search + "/" + saved["entry"]
         self.assertEqual(exchange(self.endpoint, listing, token),
                          (200, {"items": [{"id": group, "name": "Release", "kind": "shared"}]}))
         unpublished = self.catalog.store(group).save({"title": "Checklist", "body": "Unsynced draft"})
@@ -457,8 +456,21 @@ class BrowserLoginSmoke(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual([row["id"] for row in found["items"]], [saved["entry"]])
         self.assertIsNone(found["next_offset"])
+        for field in ("memory.read", "provenance.space", "--param space=", "provenance.entry", "--param id="):
+            self.assertIn(field, found["read_hint"])
+        ref = found["items"][0]["provenance"]
+        read = f"{listing}/{ref['space']}/entries/{ref['entry']}"
+        other_group = owner("", {"name": "Other", "kind": "shared"})["space"]
+        owner(f"/{other_group}/members", grant)
+        wrong = f"{listing}/{other_group}/entries/{ref['entry']}"
+        self.assertEqual(exchange(self.endpoint, wrong, token)[0], 404)
+        status, empty = exchange(self.endpoint, f"{listing}/{other_group}/entries", token)
+        self.assertEqual(status, 200)
+        self.assertEqual(empty["items"], [])
+        self.assertNotIn("read_hint", empty)
         status, item = exchange(self.endpoint, read, token)
         self.assertEqual(status, 200)
+        self.assertNotIn("read_hint", item)
         self.assertEqual(item["body"], draft["body"])
         self.assertEqual(item["provenance"], {"space": group, "entry": saved["entry"], "revision": 1})
         for value in (source, note, "Private original", "Private title", "Unsynced draft"):

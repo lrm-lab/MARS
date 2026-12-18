@@ -715,6 +715,12 @@ class ScopedHandler(JsonHandler):
                 raise RequestError(409, "Team memory changed during read")
         if app_only:
             self.attach_evidence(store, space, kind, result)
+            if kind == "publication" and not entry and result["items"]:
+                # Keep the mapping visible even if the CLI caps a long result.
+                hint = ("For memory.read use both values from the same hit. "
+                        "Replace SPACE in --param space=SPACE with provenance.space "
+                        "and ID in --param id=ID with provenance.entry. Omit revision for the current record.")
+                result = {"read_hint": hint, **result}
             if version is not None and result["citation"]["revision"] != version:
                 raise RequestError(409, "Evidence revision changed. Search again.")
         return result

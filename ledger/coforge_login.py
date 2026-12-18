@@ -22,6 +22,12 @@ LOGOUT = "/coforge/logout"
 FLOW_COOKIE = "__Host-mars_flow"
 SESSION_COOKIE = "__Host-mars_session"
 OPAQUE = re.compile(r"[a-zA-Z0-9_-]{43}")
+# These are portal navigation hints only. Never accept URLs, arbitrary
+# fragments (notably device codes), or parameters for the identity provider.
+_ROUTE_ID = r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"
+GROUP_RETURN = re.compile(
+    rf"/app/#/(?:w/{_ROUTE_ID}/{_ROUTE_ID}/(?:memory|graph|access|clients)|join/{_ROUTE_ID}/{_ROUTE_ID})"
+)
 FLOW_SECONDS = 300
 SESSION_SECONDS = 3600
 MAX_ACTIVE = 4096
@@ -74,11 +80,13 @@ class BrowserLogin:
                 raise OSError("Login capacity temporarily unavailable")
             collection[key] = (expires, data)
 
-    def begin(self):
+    def begin(self, return_to=None):
+        if return_to is not None and not GROUP_RETURN.fullmatch(return_to):
+            raise ValueError("Invalid group return path")
         state = token_urlsafe(32)
         nonce = token_urlsafe(32)
         verifier = token_urlsafe(32)
-        self.retain(self.flows, state, monotonic() + FLOW_SECONDS, (nonce, verifier))
+        self.retain(self.flows, state, monotonic() + FLOW_SECONDS, (nonce, verifier, return_to))
         params = {"client_id": self.verifier.audience, "redirect_uri": self.origin + CALLBACK,
                   "response_type": "code", "scope": "openid profile identity", "state": state,
                   "nonce": nonce, "code_challenge_method": "S256",
@@ -119,7 +127,7 @@ class BrowserLogin:
             flow = self.flows.pop(expected, None)
         if flow is None or flow[0] <= monotonic():
             raise LoginDenied("CoForge sign-in expired or already completed")
-        nonce, pkce = flow[1]
+        nonce, pkce, return_to = flow[1]
         data = self.provider("/token", self.client_auth, {
             "grant_type": "authorization_code", "code": code, "code_verifier": pkce,
             "redirect_uri": self.origin + CALLBACK,
@@ -135,7 +143,7 @@ class BrowserLogin:
         secret = token_urlsafe(32)
         lifetime = min(expires, SESSION_SECONDS)
         self.retain(self.sessions, secret, monotonic() + lifetime, (access, subject))
-        return set_cookie(SESSION_COOKIE, secret, lifetime)
+        return set_cookie(SESSION_COOKIE, secret, lifetime), return_to
 
     def subject(self, token, nonce, access):
         signing = self.verifier

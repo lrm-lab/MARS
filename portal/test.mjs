@@ -43,7 +43,7 @@ async function check(width, colorScheme) {
     if (path === '/') return route.fulfill({status:302,headers:{location:'/app/'}})
     if (path === '/coforge/login') {
       status = 200
-      return route.fulfill({status:303,headers:{location:'/app/'}})
+      return route.fulfill({status:303,headers:{location:new URL(req.url()).searchParams.get('return_to') || '/app/'}})
     }
     if (assets.has(path)) return route.fulfill({path:resolve(assets.get(path))})
     if (path === '/coforge/session') return route.fulfill({status, json:status === 200 ?
@@ -90,9 +90,17 @@ async function check(width, colorScheme) {
     console.log('Touch targets', sizes.length, 'minimum width and height',
       Math.min(...sizes.map(row=>row[1])),Math.min(...sizes.map(row=>row[2])))
   }
-  await page.goto(deep)
+  await page.goto(app)
   await show('Sign in to view your spaces')
   assert.equal(await page.locator('main a').getAttribute('href'),'/coforge/login')
+  await page.getByRole('link',{name:'Sign in with CoForge'}).click()
+  await show('Engineering · Morgan')
+  await page.getByRole('button',{name:'Sign out'}).click()
+  await show('Sign in to view your spaces')
+  reads.length=0
+  await page.goto(deep)
+  await show('Sign in to view your spaces')
+  assert.equal(await page.locator('main a').getAttribute('href'),'/coforge/login?return_to='+encodeURIComponent(deep.slice(site.length)))
   assert.equal(await page.locator('main a').getAttribute('target'),null)
   await checkTargets()
   for (const [code,label] of [[403,'Access denied'],[412,'Account or workspace changed'],[503,'App unavailable']]) {
@@ -103,8 +111,18 @@ async function check(width, colorScheme) {
   status = 200
   items = []
   await page.getByRole('button',{name:'Reload'}).click()
+  await show('Page missing or access denied')
+  await page.getByText('Show available spaces').click()
   await show('No spaces yet')
   items = [group,other]
+  const mismatched = deep.replace(workspace,member)
+  await page.goto(mismatched)
+  await show('This link belongs to another workspace')
+  await show(member)
+  const retry = page.getByRole('link',{name:'Sign in again with CoForge'})
+  assert.equal(await retry.getAttribute('href'),'/coforge/login?return_to='+encodeURIComponent(mismatched.slice(site.length)))
+  await fits()
+  await checkTargets()
   await page.goto(deep.replace(workspace,'other'))
   await page.reload()
   await show('This link belongs to another workspace')
@@ -188,6 +206,7 @@ async function check(width, colorScheme) {
   await page.goto(invite+'&space='+group.space+'&name=Unverified')
   await show('Sign in to view your spaces')
   await noLeak(member)
+  assert.equal(await page.locator('main a').getAttribute('href'),'/coforge/login')
   await page.getByRole('link',{name:'Sign in with CoForge'}).click()
   await show('Review invitation')
   await noLeak('Unverified')

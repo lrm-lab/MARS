@@ -11,7 +11,7 @@ npm run build
 npm test
 ```
 
-The hosted image redirects the root to `/app/`. Sign-in returns to that path in the same tab. The tab can restore a recent invitation or deep link, always subject to the current identity. A legacy `#workspace=…&member=…&kind=…&role=…` link suggests a user or ordinary Agent only. The owner must choose a group and confirm. App read grants remain separate. New `#/join/…` links let a person ask for owner approval.
+The hosted image redirects the root to `/app/`. Ordinary sign-in returns there. For a group page or join link with canonical workspace and space UUIDs, the portal supplies an internal `return_to` path to the MARS login endpoint. The server binds it to the one-time five-minute flow. A callback in another tab works if the same browser still has the flow cookie. A new sign-in replaces that cookie. Other invitations still use the original tab. A legacy `#workspace=…&member=…&kind=…&role=…` link suggests a user or ordinary Agent only. The owner must choose a group and confirm. App read grants remain separate. New `#/join/…` links let a person ask for owner approval.
 
 Chromium tests exercise the built assets with simulated API responses. A second test runs Python 3 and the hosted handler on loopback with two synthetic identities and a temporary SQLite catalog. It enables published-only device grants in that fixture. They cover 390 and 1440 px, keyboard and touch, both themes, old invitations, account changes, late replies and deep links. Set MARS_SHOTS to an existing directory to save screenshots.
 
@@ -33,7 +33,7 @@ Run `node records.test.mjs` after building to exercise both pages with one data 
 
 ## Integration
 
-The hosted image serves dist at /app/ in hosted mode. Registration mode returns 503 here. Unknown asset and API paths keep their own error statuses. Keep /, /coforge/ routes and the public App manifest on the existing service. The sign-in link opens in a new tab. The callback still returns to / and the classic invitation prefill remains there. Return to the original tab to recheck the session on the current deep link, or press Reload if the browser kept both tabs visible. A real sign-in and this return path on staging still need verification after the static mount.
+The hosted image serves dist at /app/ in hosted mode. Registration mode returns 503 here. Unknown asset and API paths keep their own error statuses. Keep /, /coforge/ routes and the public App manifest on the existing service. A workspace mismatch shows the target UUID for group links. Switch workspaces in CoForge and use Sign in again to keep the link. The portal checks the current workspace before listing spaces, then checks group access before fetching records. The provider still controls workspace selection and consent. No workspace hint is sent.
 
 Use /app/#/w/:workspace/:space/memory, /access or /clients as the last segment. A hash refresh requests /app/ from the server. Identity comes from /coforge/session. Deep links select only spaces in the current user's list. The workspace and member headers are preconditions checked by the service. They cannot confer access.
 

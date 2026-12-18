@@ -1,10 +1,19 @@
-// Only the current tab's internal route crosses the sign-in round trip.
+// Only legacy launches use tab storage. Group routes travel with the login flow.
 // A launch link may suggest a recipient, never a group or a grant.
 const key = 'mars-portal-return'
 export const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i
 export type Invitation = {member:string; kind:'user'|'agent'; role:'read'|'write'}
 
+export function groupLogin(workspace?:string, space?:string, page?:string) {
+  if (!workspace || !space || !uuid.test(workspace) || !uuid.test(space)) return
+  if (page && !['memory','graph','access','clients'].includes(page)) return
+  const ids = workspace.toLowerCase()+'/'+space.toLowerCase()
+  const target = '/app/#/'+(page ? 'w/'+ids+'/'+page : 'join/'+ids)
+  return '/coforge/login?return_to='+encodeURIComponent(target)
+}
+
 export function rememberRoute() {
+  if (!/^#\/(private|invite|workspace)\//.test(location.hash)) return
   try {
     sessionStorage.setItem(key, JSON.stringify({hash:location.hash, at:Date.now()}))
   } catch { /* Storage is optional. The user can reopen the original link. */ }
@@ -17,7 +26,7 @@ export function prepareLaunch() {
     sessionStorage.removeItem(key)
     if (!hash && saved) {
       const {hash:hint,at} = JSON.parse(saved)
-      if (typeof hint==='string' && /^#\/(w|join|private|invite|workspace)\//.test(hint) &&
+      if (typeof hint==='string' && /^#\/(private|invite|workspace)\//.test(hint) &&
           Date.now()-at >= 0 && Date.now()-at < 300000) hash = hint
     }
   } catch { /* Continue at the ordinary portal entry. */ }

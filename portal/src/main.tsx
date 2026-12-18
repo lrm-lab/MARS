@@ -11,7 +11,7 @@ import Memory from './Memory'
 import HostedGraph from './HostedGraph'
 import Management, {Join, DeviceReview} from './Management'
 import CreateSpace from './CreateSpace'
-import {prepareDevice,localDevice,prepareLaunch,rememberRoute,uuid,type Invitation} from './launch'
+import {prepareDevice,localDevice,prepareLaunch,rememberRoute,groupLogin,uuid,type Invitation} from './launch'
 import './style.css'
 
 const pages = {
@@ -45,9 +45,10 @@ function Panel({ user, space, t, page, invalidate, invite }: Omit<PanelProps, 'r
 }
 
 type Identity = {user: User; items: Space[]; teamSources?:boolean}
-async function loadIdentity({signal}: {signal: AbortSignal}): Promise<Identity> {
+async function loadIdentity(signal: AbortSignal, workspace?: string): Promise<Identity> {
   const {user} = await getJSON<{user: User}>('/coforge/session', {signal})
   if (!user?.workspace_id || !user.sub) throw new ApiError(401)
+  if (workspace && workspace !== user.workspace_id) return {user, items:[]}
   const {items,teamSources} = await getJSON<Omit<Identity,"user">>(spacesPath, {signal}, user)
   if (!Array.isArray(items)) throw new ApiError(503)
   return {user, items, teamSources}
@@ -79,7 +80,9 @@ function Workspace({t, refresh, join, privateSource, pair}: {pair?:boolean; t: T
   const params = useParams()
   const client = useQueryClient()
   const navigate = useNavigate()
-  const session = useQuery({queryKey:['identity'], queryFn:loadIdentity, retry:false,
+  const login = groupLogin(params.workspace, params.space, params.page)
+  const identityKey = ['identity',params.workspace]
+  const session = useQuery({queryKey:identityKey, queryFn:({signal})=>loadIdentity(signal,params.workspace), retry:false,
     gcTime:0, refetchOnWindowFocus:false, refetchOnReconnect:false, staleTime:Infinity})
   const [failure, setFailure] = useState<ApiError>()
   const [leaving, setLeaving] = useState(false)
@@ -93,22 +96,35 @@ function Workspace({t, refresh, join, privateSource, pair}: {pair?:boolean; t: T
       : t('无法加载空间，请检查网络','Unable to load spaces. Check your connection.')
     return <main className="notice" role="alert"><CircleAlert/><h1>{message}</h1>
       {status === 401 ? <>
-        <a className="primary" href="/coforge/login" onClick={rememberRoute}>{t('使用 CoForge 登录','Sign in with CoForge')}</a>
+        <a className="primary" href={login || '/coforge/login'} onClick={login ? undefined : rememberRoute}>{t('使用 CoForge 登录','Sign in with CoForge')}</a>
         <Button onPress={refresh}>{t('已登录，重新加载','Signed in? Reload')}</Button>
       </>
         : <Button className="primary" onPress={refresh}>{t('重新加载','Reload')}</Button>}</main>
   }
   if (!session.data || leaving) return <main className="notice" role="status">{t('正在核对身份…','Checking account…')}</main>
   const {user, items} = session.data
-  const back = <Link to="/" className="primary">{t('查看可用空间','Show available spaces')}</Link>
+  const back = <Link to="/" className={login?'legacy':'primary'}>{t('查看可用空间','Show available spaces')}</Link>
   if (pair) {
     const target=items.find(item=>item.space===localDevice?.space && item.kind==='shared' && item.published_clients)
     if (!target || !localDevice)
       return <main className="notice" role="alert"><h1>{t('请在本机登录正确的账号后让 Agent 重新发起配对。','Sign in locally with the right account and ask the agent to restart pairing.')}</h1>{back}</main>
     return <DeviceReview user={user} space={target} t={t} device={localDevice}/>
   }
+  const retry = login && <a className="primary" href={login}>{t('重新登录 CoForge','Sign in again with CoForge')}</a>
   if (params.workspace && params.workspace !== user.workspace_id)
-    return <main className="notice"><h1>{t('此链接属于其他工作区','This link belongs to another workspace')}</h1>{back}</main>
+    return <main className="notice" role="alert">
+      <h1>{t('此链接属于其他工作区','This link belongs to another workspace')}</h1>
+      {login && <>
+        <dl className="workspace-info">
+          <dt>{t('当前工作区','Current workspace')}</dt><dd>{user.workspace_slug || user.workspace_id}</dd>
+          <dt>{t('目标工作区 ID','Target workspace ID')}</dt><dd>{params.workspace}</dd>
+        </dl>
+        <p>{t('请在 CoForge 切换到目标工作区，再重新登录。系统会保留这条链接。',
+          'Switch to the target workspace in CoForge and sign in again. We’ll keep this link.')}</p>
+        {retry}
+      </>}
+      {back}
+    </main>
   if (privateSource) return <PrivateSource key={JSON.stringify([user.workspace_id,user.sub])} teamSources={session.data.teamSources} user={user} t={t}/>
   const privateLink=<NavLink className="private-nav legacy" to={'/private/'+encodeURIComponent(user.workspace_id)}>
     <HardDrive size={18} aria-hidden/>{t('Agent 私有记忆','Agent private memory')}</NavLink>
@@ -129,7 +145,7 @@ function Workspace({t, refresh, join, privateSource, pair}: {pair?:boolean; t: T
   }
   const create = <CreateSpace key={JSON.stringify(params)} user={user} items={items} t={t} invalidate={setFailure}
     created={(items,saved)=>{
-      client.setQueryData(['identity'],{...session.data,items})
+      client.setQueryData(identityKey,{...session.data,items})
       if (!params.member) navigate(route(user,saved,'memory'))
     }}/>
   if (params.member) {
@@ -139,11 +155,17 @@ function Workspace({t, refresh, join, privateSource, pair}: {pair?:boolean; t: T
     return <Invite key={JSON.stringify(params)} user={user} items={items} t={t} create={create}
       invalidate={setFailure} invite={{member,kind,role}}/>
   }
+  const space = items.find(item => item.space === params.space)
+  if (login && !space)
+    return <main className="notice" role="alert">
+      <h1>{t('页面不存在或无权访问','Page missing or access denied')}</h1>
+      <p>{t('请确认登录的账号是否有权访问此小组。','Check that your account has access to this group.')}</p>
+      {retry}{back}
+    </main>
   if (!items.length) return <main className="notice"><h1>{t('还没有可用空间','No spaces yet')}</h1>
     <p className="meta">{user.sub} · {user.workspace_id}</p>
     {create}{privateLink}<Button onPress={signOut}>{t('退出登录','Sign out')}</Button></main>
   if (!params.space) return <Navigate replace to={route(user,items[0],'memory')}/>
-  const space = items.find(item => item.space === params.space)
   if (!space || (params.page==='graph' && !space.graph) || !Object.hasOwn(pages, params.page ?? ''))
     return <main className="notice" role="alert"><h1>{t('页面不存在或无权访问','Page missing or access denied')}</h1>{back}</main>
   const page = params.page as Page

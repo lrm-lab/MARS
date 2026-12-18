@@ -98,8 +98,8 @@ class BrowserLoginSmoke(unittest.TestCase):
         with response:
             return response.code, response.headers, json.load(response)
 
-    def begin(self):
-        status, headers, body = self.fetch(LOGIN)
+    def begin(self, path=LOGIN):
+        status, headers, body = self.fetch(path)
         self.assertEqual(status, 302)
         self.assertEqual(body, {})
         self.assertEqual(urlsplit(headers["Location"]).hostname, "coforge.test")
@@ -187,6 +187,56 @@ class BrowserLoginSmoke(unittest.TestCase):
             cookie = headers["Set-Cookie"].split(";", 1)[0]
             self.assertEqual(self.fetch(SESSION, cookie=cookie)[2]["user"]["sub"], "human-a")
             self.assertEqual(self.fetch("/coforge/portal.js")[0], 404)
+
+    def test_hosted_login_binds_only_group_routes_to_one_flow(self):
+        from deploy.hosted import HostedHandler
+        workspace, group = str(uuid4()), str(uuid4())
+        prefix = f"/app/#/w/{workspace}/{group}/"
+        targets = [prefix + page for page in ("memory", "access", "clients", "graph")]
+        targets.append(f"/app/#/join/{workspace}/{group}")
+        with scoped_server(self.catalog, manifest(ORIGIN), browser_login=self.login, handler=HostedHandler) as endpoint:
+            self.endpoint = endpoint
+            for target in targets:
+                flow, callback = self.begin(LOGIN + "?" + urlencode({"return_to": target}))
+                auth = self.provider.redirect
+                self.assertEqual(auth["redirect_uri"], [ORIGIN + CALLBACK])
+                self.assertEqual(set(auth), {"client_id", "redirect_uri", "response_type", "scope", "state",
+                                             "nonce", "code_challenge_method", "code_challenge"})
+                self.assertNotIn(workspace, str(auth))
+                self.assertNotIn(group, str(auth))
+                status, headers, _ = self.fetch(callback, cookie=flow)
+                self.assertEqual((status, headers["Location"]), (303, target))
+                self.assertEqual(self.fetch(callback, cookie=flow)[0], 401)
+
+    def test_hosted_login_rejects_bad_routes_and_callback_substitution(self):
+        from deploy.hosted import HostedHandler
+        prefix = f"/app/#/w/{uuid4()}/{uuid4()}/"
+        target = prefix + "memory"
+        query = urlencode({"return_to": target})
+        self.assertEqual(self.fetch(LOGIN + "?" + query)[0], 404)  # No /app/ on classic server.
+        with scoped_server(self.catalog, manifest(ORIGIN), browser_login=self.login, handler=HostedHandler) as endpoint:
+            self.endpoint = endpoint
+            for bad in ("", ORIGIN + target, "//other.test", "/app/#device=example", "/app/#/join/bad/id",
+                        prefix + "..", prefix + "other", target + "?x", target + "#x", target + "\\",
+                        target + "%2F", target + "\r\n"):
+                status, headers, _ = self.fetch(LOGIN + "?" + urlencode({"return_to": bad}))
+                self.assertEqual(status, 400, bad)
+                self.assertNotIn("Location", headers)
+                self.assertNotIn("Set-Cookie", headers)
+            for extra in ("&" + query, "&workspace=x", "&return_to="):
+                self.assertEqual(self.fetch(LOGIN + "?" + query + extra)[0], 400)
+            self.assertFalse(self.login.flows)
+            flow, callback = self.begin(LOGIN + "?" + query)
+            for suffix in ("&state=", "&code=", "&error=access_denied",
+                           "&" + urlencode({"return_to": prefix + "graph"})):
+                self.assertEqual(self.fetch(callback + suffix, cookie=flow)[0], 401)
+            self.assertEqual(self.fetch(callback, cookie=flow.replace("=", "=x"))[0], 401)
+            state = self.provider.redirect["state"][0]
+            self.assertEqual(self.fetch(callback.replace(state, state[::-1]), cookie=flow)[0], 401)
+            self.login.flows[state] = (0, self.login.flows[state][1])
+            self.assertEqual(self.fetch(callback, cookie=flow)[0], 401)
+            self.assertEqual(self.provider.token_requests, 0)
+            self.assertFalse(self.login.sessions)
 
     def test_hosted_portal_serves_its_own_login_entrypoint(self):
         with self.opener.open(self.endpoint + "/", timeout=5) as response:

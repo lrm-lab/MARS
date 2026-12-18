@@ -21,7 +21,7 @@ the authorization redirect without sending a user to an identity provider.
 Publish only a reviewed image built from the intended commit. Record its digest.
 Use a dedicated Compose project and volume, one replica, and a private network
 shared with the HTTPS proxy. The application has no host port. The gateway must
-accept only its approved hostname, omit callback URLs, cookies, Authorization and
+accept only its approved hostname, omit login queries, callback URLs, cookies, Authorization and
 request bodies from logs, and forward to `mars-scoped:14244`. Avoid sharing the
 network alias with another deployment.
 
@@ -51,7 +51,7 @@ file is readable by container UID 10001 under the host's user namespace mapping.
 
 Add `-f deploy/hosted.compose.yaml` after the base file. Validate both files together
 before switching modes. The service refuses to start in hosted mode without the file.
-Verify the manifest, the temporary redirect from `/` to `/app/`, and a real login in the intended Workspace. The successful callback returns to `/app/` in the same tab.
+Verify the manifest, the temporary redirect from `/` to `/app/`, and a real login in the intended Workspace. Ordinary sign-in returns to /app/. A group link also restores the validated route when the callback uses the same browser cookie within five minutes. Keep login and callback on the same replica. Check both a permitted group and a revoked account.
 The standard App needs no MARS-specific settings in CoForge Web or Daemon.
 Installation leaves native memory unchanged. The Agent must choose one permitted Space for each read.
 

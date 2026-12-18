@@ -59,6 +59,34 @@ class ScopedHttpMcpSmoke(unittest.TestCase):
     def tool_content(result):
         return json.loads(result["content"][0]["text"])
 
+    def test_short_correction_retains_identity_across_transports(self):
+        self.space = self.catalog.create_space("testing", "user", "owner")["space"]
+        writer = self.catalog.issue(self.space, "owner", "write")
+        config = profile(self.root, self.url, "short", {"me": (writer, True)})
+        text = "周四🌏e\u0301"
+        args = dict(title="Decision", body=text)
+        saved = self.tool_content(self.call(writer, "mars_remember", args))
+        key = saved["id"]
+        first = self.tool_content(self.call(writer, "mars_read", dict(id=key)))
+        self.assertEqual((first["body_length"], first["version"]), (5, 1))
+        edit = dict(id=key, action="correct", expected_version=1, reason="changed", body="周五")
+        _, (conflict, current) = call_tools(config, [
+            ("mars_revise", dict(edit, space="me", expected_body_length=6)),
+            ("mars_read", dict(space="me", id=key))])
+        self.assertIn("HTTP 409", conflict)
+        self.assertIn("same ID", conflict)
+        self.assertEqual(current["body_length"], 5)
+        change = dict(edit, expected_body_length=current["body_length"])
+        updated = self.tool_content(self.call(writer, "mars_revise", change))
+        self.assertEqual((updated["id"], updated["version"]), (key, 2))
+        stale = self.call(writer, "mars_revise", dict(change, expected_body_length=2))
+        self.assertTrue(stale["isError"])
+        _, (latest, old) = call_tools(config, [
+            ("mars_read", dict(space="me", id=key)),
+            ("mars_read", dict(space="me", id=key, version=1))])
+        self.assertEqual((latest["version"], latest["body_length"], old["body_length"]), (2, 2, 5))
+        self.assertEqual([i["id"] for i in self.catalog.store(self.space).search(query="")["items"]], [key])
+
     def test_long_memory_across_transports_and_versions(self):
         self.space = self.catalog.create_space("testing", "user", "owner")["space"]
         writer = self.catalog.issue(self.space, "owner", "write")

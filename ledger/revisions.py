@@ -91,10 +91,10 @@ def revise(store, space, key, data, *, client, scoped=False):
         if scoped and not db.execute("SELECT 1 FROM scoped_creates WHERE entry=?", (key,)).fetchone():
             raise KeyError("Memory not found")
         if version_number(db, key) != expected:
-            raise Conflict("Memory changed, read again before revising")
+            raise Conflict("Memory changed, read the same ID again and reconcile changes. Do not create a duplicate.")
         size = len(row["body"])
         if length is not None and length != size:
-            raise Conflict("Body length changed, read the current version again")
+            raise Conflict("Body length mismatch. Re-read the same ID and copy its current body_length. Do not create a duplicate.")
         if edit and size > BODY_PAGE_SIZE and len(edit["body"]) < size and length is None:
             raise Conflict("Read all body pages before shortening a long memory and supply expected_body_length")
         if edit and row["title"] == row["body"]:

@@ -63,7 +63,7 @@ class PublishedClients(TestCase):
                     ("mars_read", {"space": "shared", "id": entry})])
                 self.assertNotIn("mars_remember", tools)
                 self.assertEqual([r["provenance"] for r in page["items"]], [app["provenance"]])
-                self.assertEqual(detail, {**app, "space_alias": "shared"})
+                self.assertEqual(detail, {**app, "body_length": len(app["body"]), "space_alias": "shared"})
                 self.assertNotIn("Private original", json.dumps(page))
         token = first["token"]
         for path in [self.path + "/" + hidden, self.path.replace(self.space, self.other),

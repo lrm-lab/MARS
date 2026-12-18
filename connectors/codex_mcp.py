@@ -26,7 +26,7 @@ if "MARS_PRIVATE_STARTUP" not in os.environ:
 TOOLS = {
     "ledger_revise": ("After reading a memory, correct its full body or withdraw it on explicit instruction. "
                       "Supply expected_version from read, reason, and new title if the old title is obsolete. "
-                      "Do not send title/body for withdrawal. Re-read on conflict.",
+                      "Do not send title/body for withdrawal. On conflict re-read the same ID and reconcile changes. Never create a duplicate.",
                       REVISION, ["id", "expected_version", "action", "reason"]),
     "ledger_search": ("Search memories, threads and library notes. For past decisions only, use include_history=true to search memory versions by old words.",
                       {"query": TEXT, "collection": TEXT, "source": TEXT, "include_history": {"type": "boolean"}}, ["query"]),

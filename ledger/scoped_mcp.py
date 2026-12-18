@@ -11,7 +11,15 @@ REVISION = {"id": TEXT, "action": {"type": "string", "enum": ["correct", "withdr
             "expected_version": VERSION, "expected_body_length": VERSION, "reason": TEXT, "title": TEXT, "body": TEXT}
 REQUIRED = ["id", "action", "expected_version", "reason"]
 HELP = ("Only on explicit instruction. Correct (full body) or withdraw a memory using version from read. "
+        "Only for personal or agent corrections copy body_length into expected_body_length. "
+        "Omit it for withdrawals and group proposals. On conflict re-read the same ID "
+        "and reconcile changes. Never use mars_remember to retry an edit. "
         "In a group this returns a draft only. Give it to the publisher to review. Never claim it was published.")
+
+
+SAVE_HELP = ("Save a new memory only. Use mars_revise for corrections. Omit request_id for automatic "
+             "deduplication or supply a lowercase hyphenated UUID and reuse it on retry. "
+             "After withdrawal, use a fresh UUID only for an explicit new save.")
 
 
 def valid_types(args, fields):
@@ -24,7 +32,7 @@ TOOLS = {
     "mars_search": ("Search memories. include_history is for writable personal or agent Spaces only.", {"include_history": {"type": "boolean"}, "q": {**TEXT, "maxLength": 400}}, ["q"]),
     "mars_read": ("Read one memory returned by this Space." + READ_HELP,
                   {"id": TEXT, "version": VERSION, "body_offset": BODY_OFFSET}, ["id"]),
-    "mars_remember": ("Save durable memory. Reuse request_id on retry. After withdrawal, use a fresh UUID only for an explicit new save.",
+    "mars_remember": (SAVE_HELP,
                       {"title": TEXT, "body": TEXT, "request_id": TEXT}, ["title", "body"]),
 }
 

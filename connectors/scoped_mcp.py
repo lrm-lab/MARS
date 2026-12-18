@@ -16,7 +16,7 @@ import uuid
 from codex_mcp import TEXT, respond, serve
 from ledger.mcp_rpc import BODY_OFFSET, READ_HELP, body_page
 from ledger.protocol import space_credential
-from ledger.scoped_mcp import HELP, REVISION, REQUIRED, VERSION, valid_types
+from ledger.scoped_mcp import HELP, REVISION, REQUIRED, SAVE_HELP, VERSION, valid_types
 from ledger import published_pairing
 from ledger.personal_devices import pairing_code
 
@@ -153,7 +153,7 @@ class Profiles:
             ])
         if writable["enum"]:
             definitions.append(("mars_revise", HELP, {"space": writable, **REVISION}, ["space", *REQUIRED], False))
-            definitions.append(("mars_remember", "Save one durable memory to a selected writable Space.",
+            definitions.append(("mars_remember", SAVE_HELP,
                                 {"space": writable, "title": TEXT, "body": TEXT, "request_id": TEXT},
                                 ["space", "title", "body"], False))
         return [
@@ -176,6 +176,10 @@ class Profiles:
             if error.code == 409 and data and "request_id" in data:
                 raise ValueError("Create conflict. Check for a changed request or withdrawn record. "
                                  "Use a new request_id only for an explicit new save (HTTP 409)") from None
+            if error.code == 409 and path.endswith("/revise"):
+                raise ValueError("Revision conflict (HTTP 409). Re-read the same ID with mars_read, "
+                                 "check the current version and body_length and reconcile changes. "
+                                 "Do not create a new entry.") from None
             raise ValueError(f"MARS rejected the request (HTTP {error.code})") from None
 
     def call(self, tool, args):

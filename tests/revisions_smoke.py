@@ -49,7 +49,7 @@ class RevisionTest(unittest.TestCase):
     def test_body_page_boundaries_and_shortening(self):
         from ledger.mcp_rpc import body_page
         body = "长" * 12000
-        self.assertEqual(body_page({"body": body}), {"body": body})
+        self.assertEqual(body_page({"body": body}), {"body": body, "body_length": 12000})
         self.revise(1, body + "附录")
         for size in (None, False, -1, 0, "12002", 12000):
             with self.assertRaises(ValueError):

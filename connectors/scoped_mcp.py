@@ -16,7 +16,7 @@ import uuid
 from codex_mcp import TEXT, respond, serve
 from ledger.mcp_rpc import BODY_OFFSET, READ_HELP, body_page
 from ledger.protocol import space_credential
-from ledger.scoped_mcp import HELP, REVISION, REQUIRED, SAVE_HELP, VERSION, valid_types
+from ledger.scoped_mcp import CURRENT_READ, CURRENT_SEARCH, HELP, REVISION, REQUIRED, SAVE_HELP, VERSION, valid_types
 from ledger import published_pairing
 from ledger.personal_devices import pairing_code
 
@@ -145,11 +145,20 @@ class Profiles:
         writable = {**TEXT, "enum": [name for name, (_, _, write) in self.spaces.items() if write]}
         definitions = [("mars_spaces", "List this client's configured Spaces.", {}, [], True)]
         if self.spaces:
+            search = {"space": alias, "q": TEXT}
+            read = {"space": alias, "id": TEXT, "body_offset": BODY_OFFSET}
+            search_help, read_help = CURRENT_SEARCH, CURRENT_READ
+            if writable["enum"]:
+                search["include_history"] = {"type": "boolean"}
+                read["version"] = VERSION
+                limits = (" Omit version and include_history for read-only and group Spaces. "
+                          "Use them only for writable personal or agent history. "
+                          "A publication revision is output only.")
+                search_help = "Search one selected Space." + limits
+                read_help = "Read the current result by id." + limits + READ_HELP
             definitions.extend([
-                ("mars_search", "Search one selected MARS Space.", {"space": alias, "q": TEXT, "include_history": {"type": "boolean"}}, ["space", "q"], True),
-                ("mars_read", "Read a result from the same selected Space." + READ_HELP,
-                 {"space": alias, "id": TEXT, "version": VERSION, "body_offset": BODY_OFFSET},
-                 ["space", "id"], True),
+                ("mars_search", search_help, search, ["space", "q"], True),
+                ("mars_read", read_help, read, ["space", "id"], True),
             ])
         if writable["enum"]:
             definitions.append(("mars_revise", HELP, {"space": writable, **REVISION}, ["space", *REQUIRED], False))
@@ -198,8 +207,8 @@ class Profiles:
         space, token_file, writable = self.spaces[alias]
         namespace = self.routes[alias]
         path = f"/v1/{namespace}/{space}/entries"
-        if not writable and (args.get("include_history") or "version" in args or tool == "mars_revise"):
-            raise ValueError("Revision access requires a writable Space")
+        if not writable and ("include_history" in args or "version" in args or tool == "mars_revise"):
+            raise ValueError("Read-only Space. Retry by id without version or include_history")
         if tool == "mars_search":
             params = {"q": args["q"], "limit": 12}
             if args.get("include_history"):

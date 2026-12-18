@@ -43,20 +43,30 @@ def request_id(value):
     return value
 
 
-def mcp_reply(request, *, space, read, write, revise):
-    names = TOOLS.keys() if write else ("mars_search", "mars_read")
+CURRENT_READ = ("Read the current record by id. Omit version and include_history. "
+                "A publication revision is output only. For more text pass next_body_offset as body_offset.")
+CURRENT_SEARCH = "Search current records only. Omit include_history."
+
+
+def mcp_reply(request, *, space, read, write, revise, history):
+    tools = dict(TOOLS) if write else {name: TOOLS[name] for name in ("mars_search", "mars_read")}
+    if not history:
+        for name, help_text, omit in (("mars_read", CURRENT_READ, "version"),
+                                      ("mars_search", CURRENT_SEARCH, "include_history")):
+            _, fields, required = tools[name]
+            tools[name] = help_text, {k:v for k,v in fields.items() if k != omit}, required
 
     def list_tools():
-        return [{"name": name, "description": TOOLS[name][0], "inputSchema": {
-            "type": "object", "properties": TOOLS[name][1], "required": TOOLS[name][2],
+        return [{"name": name, "description": tools[name][0], "inputSchema": {
+            "type": "object", "properties": tools[name][1], "required": tools[name][2],
             "additionalProperties": False,
         }, "annotations": {"readOnlyHint": name not in ("mars_remember", "mars_revise"), "destructiveHint": name == "mars_revise",
-                           "idempotentHint": name != "mars_revise"}} for name in names]
+                           "idempotentHint": name != "mars_revise"}} for name in tools]
 
     def call(name, args):
-        if name not in names:
+        if name not in tools:
             raise ValueError("Unknown or unauthorized MARS tool")
-        _, properties, required = TOOLS[name]
+        _, properties, required = tools[name]
         if (not isinstance(args, dict) or args.keys() - properties.keys() or set(required) - args.keys()
                 or not valid_types(args, properties)):
             raise ValueError("Invalid MARS tool arguments")

@@ -681,7 +681,7 @@ class ScopedHandler(JsonHandler):
                 return page
             return self.read_entries(store, space, kind, entry, query)
 
-        reply = mcp_reply(request, space=space, read=read,
+        reply = mcp_reply(request, space=space, read=read, history=writable and kind in ("user", "agent"),
                           revise=lambda key, data: self.revise(store, space, kind, key, data),
                           write=(lambda data: {**save_memory(store, data), "space": space}) if writable else None)
         if reply is None:

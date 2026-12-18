@@ -32,10 +32,17 @@
   .grant-form button {grid-column:1/-1}
 }
 
-.management .personal-pair code {
+.management .personal-pair code, .published-pair code {
   display:block;padding:12px;margin:12px 0;background:var(--canvas);
   border:1px solid var(--line);border-radius:8px;overflow-wrap:anywhere;user-select:all
 }
 .pending-invite {margin-top:16px;padding:16px;border:1px solid var(--line);border-radius:12px;overflow-wrap:anywhere}
-.pending-invite textarea {width:100%;display:block;resize:vertical;margin:8px 0;padding:10px;font:inherit;line-height:1.5;border:1px solid var(--line);border-radius:8px;color:var(--text);background:var(--canvas)}
+.pending-invite textarea,.published-pair textarea {width:100%;display:block;resize:vertical;margin:8px 0;padding:10px;font:inherit;line-height:1.5;border:1px solid var(--line);border-radius:8px;color:var(--text);background:var(--canvas)}
 .pending-invite .review-actions {flex-wrap:wrap;padding-bottom:0}
+
+.published-pair {display:grid;gap:12px;min-width:0}
+.published-pair h3 {font-weight:600}
+.published-pair>button {justify-self:start}
+.published-pair code {margin:0}
+.manual-device {margin-top:16px}
+.manual-device summary {cursor:pointer;min-height:44px;padding-block:10px}

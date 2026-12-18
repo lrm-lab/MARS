@@ -191,15 +191,21 @@ installation behind HTTPS. Existing read or write grants cannot be reused.
 1. The deployment owner opts in with `MARS_PUBLISHED_CLIENTS=enabled` in hosted
    mode. Registration alone does not enable it. Never log request headers or
    queries. The shipped staging configuration leaves the option off.
-2. A signed-in member explicitly authorizes each device separately via the
-   browser API. POST to `/coforge/personal-spaces/{group}/clients` with the
-   current workspace and member preconditions and JSON
-   `{"name":"Pi on laptop","role":"published"}`. Only shared groups are
-   eligible. Store the one-time result in the local connector's protected file.
-   The existing connections list can revoke it. The Clients page under `/app/` issues only published
-   read access for a shared group and lets the user revoke one device at a time.
-3. Use the existing Pi extension or the Codex stdio bridge. Give each device
-   a distinct profile, for example:
+2. On a compatible build, start `mars pair-published ORIGIN GROUP` separately
+   on each device. The device generates its own key. GET
+   `/v1/published/{group}/pairing` returns a signed ten-minute code. The group
+   owner or a human member with read or write access confirms their own code
+   in Clients under `/app/`. The browser submits `name`, `role=published` and
+   `code` to `/coforge/personal-spaces/{group}/clients` with current workspace
+   and member preconditions. Never log pairing bodies or codes. The signing key
+   is process-local. Complete approval on the same instance before restart.
+3. The device polls the pairing endpoint with `?status=1` and saves its profile
+   only after verifying group, role and credential ID. Follow the
+   [client steps](../docs/spaces.md#小组设备配对) for Pi or Codex. Check the
+   grant in Clients and disconnect it if the device did not finish.
+4. For older connectors, manual setup still accepts a name and published role
+   without a code. Store the one-time credential in a protected local file and
+   configure a distinct profile for each device.
 
 ```json
 {"endpoint":"https://mars.example.org","spaces":{"decisions":{
@@ -218,7 +224,8 @@ queries, results or private source identifiers are written to that audit table.
 Removing membership revokes the member's devices. Turning off the feature
 suspends access, so revoke individual devices before re-enabling if needed.
 
-Run `python3 tests/published_clients_smoke.py` and the native client smoke test.
+Run `python3 tests/group_pairing_smoke.py`, `python3 tests/published_clients_smoke.py`
+and the native client smoke test.
 Before rollout, repeat with two machines and separate grants, compare a revised
 publication across both devices and the App, then revoke each independently.
 External writes remain unavailable. Publication requires a separate signed-in

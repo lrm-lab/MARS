@@ -206,6 +206,76 @@ function AgentInvites({space,t,request,items,readers,review,notify}:Pick<PanelPr
   </section>
 }
 
+function PublishedPairing({user,space,t,request,review,notify}:Pick<PanelProps,'user'|'space'|'t'|'request'> & {
+  review:(choice:Decision)=>void; notify:(message:[string,string])=>void
+}) {
+  const [device,setDevice] = useState('')
+  const [code,setCode] = useState('')
+  const [copy,setCopy] = useState<'copied'|'manual'>()
+  const instructionRef = useRef<HTMLTextAreaElement>(null)
+  useEffect(()=>setCopy(undefined),[t])
+  const name = device.trim()
+  const match = /^G1\.([a-f0-9-]{36})\.([0-9]{10})\.[a-f0-9]{64}\.[a-f0-9]{64}$/.exec(code)
+  const expires = Number(match?.[2])*1000
+  const [now,setNow] = useState(Date.now)
+  useEffect(()=>{
+    if (!Number.isFinite(expires) || expires<=now) return
+    const timer=window.setTimeout(()=>setNow(Date.now()), Math.min(600000,Math.max(0,expires-Date.now())))
+    return ()=>window.clearTimeout(timer)
+  },[expires,now])
+  const correct = match?.[1]===space.space
+  const valid = correct && expires>now
+  const command = '~/.local/bin/mars pair-published '+location.origin+' '+space.space
+  const instruction = t(
+    '请在这台 Pi 或 Codex 上检查 MARS 是否支持 pair-published。缺少时按官方安装说明核对兼容版本。请让我在本机终端运行 '+command+'，由我在小组页面确认配对码。配置自动保存后，只核对本组已发布条目的编号和版本。不要在聊天中发送配对码、凭据或正文。',
+    'Check this Pi or Codex device for MARS pair-published support. If missing, follow the official installation guide for a compatible release. Let me run '+command+' in my local terminal and approve the code on the group page. After the profile is saved, verify a published entry ID and revision. Keep codes, credentials and content out of chat.')
+  return <section className="published-pair">
+    <h3>{t('连接独立 Pi 或 Codex','Pair Pi or Codex')}</h3>
+    <p>{t('每台设备单独确认，只能读取本组现有和后续发布的内容。','Approve each device separately for read-only access to current and future publications in this group.')}</p>
+    <label>{t('设备接入指令','Device instructions')}
+      <textarea ref={instructionRef} rows={4} readOnly value={instruction} onFocus={e=>e.target.select()}/></label>
+    <button onClick={async()=>{
+      try {
+        await navigator.clipboard.writeText(instruction)
+        setCopy('copied')
+      } catch {
+        instructionRef.current?.focus()
+        instructionRef.current?.select()
+        setCopy('manual')
+      }
+    }}>{t('复制接入指令','Copy instructions')}</button>
+    {copy==='copied' && <p role="status">{t('已复制接入指令。','Instructions copied.')}</p>}
+    {copy==='manual' && <p role="alert">{t('请手动复制选中的指令。','Copy the selected instructions manually.')}</p>}
+    <p className="meta">{t('在自己的设备上运行以下命令。配对码 10 分钟内有效，只确认自己生成的码。','Run on your own device. Only approve a code you generated. It expires in 10 minutes.')}</p>
+    <code>{command}</code>
+    <a href="https://github.com/lrm-lab/MARS/blob/main/docs/install.md" target="_blank" rel="noreferrer">{t('安装与版本说明','Installation and versions')}</a>
+    <form onSubmit={e=>{
+      e.preventDefault()
+      if (!valid || !name || expires<=Date.now()) {setNow(Date.now());return}
+      review({action:t('确认设备只读本组发布内容','Confirm published-only access'),
+        detail:[user.sub,space.owner?t('组主','Owner'):roleLabel(space.role,t),name,
+          roleLabel('published',t),code.slice(-12),new Date(expires).toLocaleString()].join(' · '),
+        apply:async()=>{
+          if (expires<=Date.now()) throw new ApiError(409)
+          const grant=await request<Device & {space:string}>(spacesPath+'/'+encodeURIComponent(space.space)+'/clients',
+            {method:'POST',body:JSON.stringify({role:'published',name,code})})
+          if (grant.space!==space.space || grant.role!=='published' || grant.name!==name ||
+              !uuid.test(grant.credential) || 'token' in grant) throw new Error()
+          setCode('');setDevice('')
+          notify(['已批准。请核对设备终端显示的配置路径和授权 ID。如未保存，请断开后重新配对。',
+                  'Approved. Check the profile path and grant ID in your terminal. If saving failed, disconnect and pair again.'])
+        }})
+    }}>
+      <label>{t('设备名称','Device name')}<input required maxLength={80} value={device} onChange={e=>setDevice(e.target.value)}/></label>
+      <label>{t('小组配对码','Group pairing code')}<input type="password" autoComplete="off" required maxLength={220}
+        value={code} onChange={e=>{setCopy(undefined);setCode(e.target.value.trim());setNow(Date.now())}}/></label>
+      <button className="primary" disabled={!valid || !name}>{t('核对设备','Review device')}</button>
+    </form>
+    {code && !valid && <p role="alert">{correct?t('配对码已过期，请重新运行命令。','Code expired. Run the command again.'):
+      t('请核对配对码和当前小组。','Check the pairing code and current group.')}</p>}
+  </section>
+}
+
 export default function Management({user,space,request,t,page,invite}:PanelProps & {page:'access'|'clients'; invite?:Invitation}) {
   const group = space.kind==='shared'
   const owner = group && space.owner
@@ -345,25 +415,31 @@ export default function Management({user,space,request,t,page,invite}:PanelProps
         </form>
         {code && !validCode && <p role="alert">{t('请核对配对码和当前空间。','Check the pairing code and current space.')}</p>}
       </section>}
-      {group && !issued && devices.data && <form onSubmit={e=>{
-        e.preventDefault()
-        const name = device.trim()
-        if (name) setChoice({action:t('连接设备','Connect device'),detail:name+' · '+roleLabel('published',t),apply:async()=>{
-          const result = await request<Device & {token:string;space:string}>(base+'/clients',
-            {method:'POST',body:JSON.stringify({role:'published',name})})
-          if (!result.token || result.role!=='published' || result.space!==space.space || result.name!==name) throw new Error()
-          setIssued(result.token);setDevice('')
-        }})
-      }}>
-        <label>{t('仅允许读取已发布结论','Allow published conclusions only')}
-          <input required maxLength={80} value={device} placeholder="Pi / Codex" onChange={e=>setDevice(e.target.value)}/></label>
-        <button className="primary" disabled={!device.trim()}>{t('连接设备','Connect device')}</button>
-      </form>}
-      {issued && <div><label>{t('仅显示一次，请存入该设备的私有配置。','Shown once. Save in the device’s private configuration.')}
-        <input type="password" autoComplete="off" readOnly value={issued} onFocus={e=>e.target.select()}/></label>
-        <button onClick={()=>navigator.clipboard.writeText(issued).then(()=>setNotice(t('已复制。','Copied.')),
-          ()=>setError(t('无法复制，请检查浏览器权限。','Clipboard unavailable. Check browser permissions.')))}>{t('复制','Copy')}</button>
-        <button onClick={()=>setIssued(undefined)}>{t('隐藏','Dismiss')}</button></div>}
+      {group && space.published_clients && <>
+        <PublishedPairing user={user} space={space} request={request} t={t} review={setChoice} notify={setNotice}/>
+        <details className="manual-device">
+          <summary>{t('旧版连接器 · 手动配置','Legacy connector · Manual setup')}</summary>
+          {!issued && <form onSubmit={e=>{
+            e.preventDefault()
+            const name = device.trim()
+            if (name) setChoice({action:t('连接设备','Connect device'),detail:name+' · '+roleLabel('published',t),apply:async()=>{
+              const result = await request<Device & {token:string;space:string}>(base+'/clients',
+                {method:'POST',body:JSON.stringify({role:'published',name})})
+              if (!result.token || result.role!=='published' || result.space!==space.space || result.name!==name) throw new Error()
+              setIssued(result.token);setDevice('')
+            }})
+          }}>
+            <label>{t('仅允许读取已发布结论','Allow published conclusions only')}
+              <input required maxLength={80} value={device} placeholder="Pi / Codex" onChange={e=>setDevice(e.target.value)}/></label>
+            <button className="primary" disabled={!device.trim()}>{t('连接设备','Connect device')}</button>
+          </form>}
+          {issued && <div><label>{t('仅显示一次，请存入该设备的私有配置。','Shown once. Save in the device’s private configuration.')}
+            <input type="password" autoComplete="off" readOnly value={issued} onFocus={e=>e.target.select()}/></label>
+            <button onClick={()=>navigator.clipboard.writeText(issued).then(()=>setNotice(t('已复制。','Copied.')),
+              ()=>setError(t('无法复制，请检查浏览器权限。','Clipboard unavailable. Check browser permissions.')))}>{t('复制','Copy')}</button>
+            <button onClick={()=>setIssued(undefined)}>{t('隐藏','Dismiss')}</button></div>}
+        </details>
+      </>}
     </section>}
     {choice && <Confirm choice={choice} scope={scope} t={t} finish={e=>{
       setChoice(undefined)

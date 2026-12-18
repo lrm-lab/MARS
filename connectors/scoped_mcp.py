@@ -2,7 +2,10 @@
 import argparse
 import json
 import os
+import re
 import secrets
+import sys
+import time
 from functools import partial
 from pathlib import Path
 from urllib.error import HTTPError
@@ -14,6 +17,7 @@ from codex_mcp import TEXT, respond, serve
 from ledger.mcp_rpc import BODY_OFFSET, READ_HELP, body_page
 from ledger.protocol import space_credential
 from ledger.scoped_mcp import HELP, REVISION, REQUIRED, VERSION, valid_types
+from ledger import published_pairing
 from ledger.personal_devices import pairing_code
 
 
@@ -49,6 +53,70 @@ def pair(directory, origin, space):
         with os.fdopen(os.open(directory / name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as f:
             f.write(content + "\n")
     return pairing_code(space, token)
+
+
+def pair_published(origin, space, directory):
+    """Wait for a signed-in member to approve this device. Never print its key."""
+    origin = endpoint(origin)
+    space = canonical_uuid(space)
+    if directory is None:
+        directory = Path.home() / ".config/mars" / ("group-" + str(uuid.uuid4()))
+    directory = directory.expanduser().absolute()
+    if directory.exists() or directory.is_symlink():
+        raise FileExistsError(directory)
+    token = "mars_" + secrets.token_urlsafe(32)
+    url = f"{origin}/v1/published/{space}/pairing"
+    opener = build_opener(ProxyHandler({}), NoRedirect())
+
+    def fetch(suffix=""):
+        request = Request(url + suffix, headers={"Authorization": "Bearer " + token})
+        with opener.open(request, timeout=8) as response:
+            result = json.loads(response.read(4096))
+            if response.status != 200 or not isinstance(result, dict):
+                raise ValueError("Unexpected pairing response")
+            return result
+
+    challenge = fetch()
+    code = challenge["code"]
+    expected = published_pairing.fingerprint(space, token)
+    if (not isinstance(code, str) or type(challenge["expires"]) is not int or
+            not re.fullmatch(r"G1\." + re.escape(space) + r"\." + str(challenge["expires"])
+                             + r"\." + expected + r"\.[a-f0-9]{64}", code)):
+        raise ValueError("Unexpected pairing code")
+    deadline = time.monotonic() + published_pairing.TTL
+    print("Confirm this code privately in the group's Clients page within 10 minutes.", file=sys.stderr)
+    print(code, flush=True)
+    while time.monotonic() < deadline:
+        try:
+            grant = fetch("?status=1")
+        except HTTPError as error:
+            error.close()
+            if error.code != 403:
+                raise
+            time.sleep(2)
+            continue
+        if (grant.get("space") != space or grant.get("role") != "published" or
+                canonical_uuid(grant["credential"]) != published_pairing.device_id(expected)):
+            raise ValueError("Unexpected device authorization")
+        config = {"endpoint": origin, "spaces": {"project": {
+            "id": space, "token_file": "device.token", "view": "published", "write": False}}}
+        directory.mkdir(mode=0o700, parents=True, exist_ok=False)
+        created = []
+        try:
+            for name, data in (("device.token", token), ("profile.json", json.dumps(config))):
+                path = directory / name
+                with os.fdopen(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "w") as f:
+                    created.append(path)
+                    f.write(data + "\n")
+        except BaseException:
+            for path in created:
+                path.unlink(missing_ok=True)
+            directory.rmdir()
+            raise
+        print(json.dumps({"space": space, "role": "published", "credential": grant["credential"],
+                          "profile": str(directory / "profile.json")}), flush=True)
+        return
+    raise TimeoutError("Device approval timed out")
 
 
 class Profiles:
@@ -158,7 +226,21 @@ def main():
     mode.add_argument("--profile", type=Path)
     mode.add_argument("--pair", nargs=3, metavar=("ORIGIN", "SPACE", "NEW_DIRECTORY"),
                       help="Create an isolated read-only profile. Confirm the device code in MARS.")
+    mode.add_argument("--pair-published", nargs=2, metavar=("ORIGIN", "GROUP"),
+                      help="Confirm a device in the browser, then save a published-only profile.")
+    parser.add_argument("--directory", type=Path, help="New private directory for --pair-published")
     args = parser.parse_args()
+    if args.pair_published:
+        try:
+            pair_published(*args.pair_published, args.directory)
+        except FileExistsError:
+            parser.exit(1, "Choose a new directory. Existing configuration was not replaced. Check Clients for unused grants.\n")
+        except (OSError, KeyError, TypeError, ValueError, KeyboardInterrupt) as error:
+            parser.exit(1, f"Pairing stopped ({type(error).__name__}). Check Clients and disconnect "
+                           "any unused grant before retrying with a fresh code.\n")
+        return
+    if args.directory:
+        parser.error("--directory requires --pair-published")
     try:
         if args.pair:
             origin, space, directory = args.pair

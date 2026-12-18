@@ -4,7 +4,7 @@ from hashlib import sha256
 import json
 from uuid import uuid4
 
-from . import agent_invites, personal_devices
+from . import agent_invites, personal_devices, published_pairing
 from .store import string
 
 PERSONAL_SPACES = "/coforge/personal-spaces"
@@ -146,7 +146,8 @@ class BrowserSpaces:
 
     def issue(self, space, data):
         device = isinstance(data, dict) and data.get("role") == "personal"
-        keys = {"name", "role", "code"} if device else {"name", "role"}
+        pairing = isinstance(data, dict) and data.get("role") == "published" and "code" in data
+        keys = {"name", "role", "code"} if device or pairing else {"name", "role"}
         if not isinstance(data, dict) or data.keys() != keys or data["role"] not in ("read", "write", "published", "personal"):
             raise ValueError("Expected a client name and role")
         name = string(data["name"], "name", 80, True)
@@ -159,6 +160,11 @@ class BrowserSpaces:
             if access["role"] == "read" and data["role"] == "write":
                 raise KeyError(space)
             subject = self.subject(access)
+            if pairing:
+                credential, created = published_pairing.approve(
+                    db, self.catalog.preview_key, space, subject, name, data["code"])
+                if not created:
+                    return credential
             count = db.execute("""SELECT count(*) FROM browser_personal_clients m
                 JOIN credentials c ON c.id=m.credential WHERE c.space=? AND c.subject=?""",
                                (space, subject)).fetchone()[0]
@@ -168,13 +174,13 @@ class BrowserSpaces:
                 if self.owner[1:] not in self.catalog.personal_accounts or access["kind"] != "user" or not access["owns"]:
                     raise KeyError(space)
                 credential = personal_devices.register(db, subject, space, data["code"])
-            else:
+            elif not pairing:
                 credential = self.catalog.mint_credential(db, space, subject, data["role"])
             db.execute("INSERT INTO browser_personal_clients VALUES (?, ?)", (credential["credential"], name))
             if data["role"] == "published":
                 db.execute("INSERT INTO published_client_events(space,credential,event) VALUES(?,?,'issued')",
                            (space, credential["credential"]))
-            if device:
+            if device or pairing:
                 return {**credential, "name": name}
             return {key: credential[key] for key in ("credential", "space", "role", "token")} | {"name": name}
 

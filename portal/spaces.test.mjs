@@ -3,7 +3,9 @@ import {spawn} from 'node:child_process'
 import {once} from 'node:events'
 import {createInterface} from 'node:readline'
 import {createRequire} from 'node:module'
-import {resolve} from 'node:path'
+import {resolve,join as joinPath} from 'node:path'
+import {mkdtemp,rm,access,readFile} from 'node:fs/promises'
+import {tmpdir} from 'node:os'
 
 const {chromium} = createRequire(import.meta.url)(process.env.LEDGER_PLAYWRIGHT || 'playwright')
 const browser = await chromium.launch()
@@ -20,6 +22,74 @@ async function confirm(p) {
 async function shot(p,width,topic) {
   assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth))
   if (process.env.MARS_SHOTS) await p.screenshot({path:resolve(process.env.MARS_SHOTS,topic+'-'+width+'.png'),fullPage:true})
+}
+
+async function pairDevice(page,width,group,origin) {
+  const temp = await mkdtemp(joinPath(tmpdir(),'mars-pair-'))
+  const target = joinPath(temp,'device')
+  const terminal = spawn('python3',['../connectors/scoped_mcp.py','--pair-published',origin,group,'--directory',target],
+    {stdio:['ignore','pipe','pipe']})
+  const done = once(terminal,'exit')
+  const lines = createInterface({input:terminal.stdout})[Symbol.asyncIterator]()
+  try {
+    const {value:code} = await lines.next()
+    assert.ok(code?.startsWith('G1.'+group+'.'))
+    const panel = page.locator('.published-pair')
+    await panel.waitFor()
+    const instruction = await panel.locator('textarea').inputValue()
+    assert.ok(instruction.includes('mars pair-published '+origin+' '+group))
+    assert.ok(!instruction.includes(code) && !instruction.includes('mars_'))
+    await page.evaluate(()=>Object.defineProperty(navigator,'clipboard',{configurable:true,
+      value:{writeText:async text=>{window.copied=text}}}))
+    await button(page,'Copy instructions').click()
+    assert.equal(await page.evaluate(()=>window.copied),instruction)
+    await button(page,'Switch to Chinese').click()
+    await button(page,'复制接入指令').click()
+    const cn = await panel.locator('textarea').inputValue()
+    assert.ok(cn.includes(group) && cn.includes('配对码') && !cn.includes(code))
+    assert.equal(await page.evaluate(()=>window.copied),cn)
+    await shot(page,width,'group-device-zh')
+    await button(page,'切换为英文').click()
+    await page.evaluate(()=>Object.defineProperty(navigator,'clipboard',{value:undefined}))
+    await button(page,'Copy instructions').click()
+    await visible(page,'Copy the selected instructions manually.')
+    await panel.getByLabel('Device name').fill('Paired Pi')
+    const input = panel.getByLabel('Group pairing code')
+    const review = button(page,'Review device')
+    await input.fill(code.replace(group,'10000000-0000-4000-8000-000000000001'))
+    assert.ok(await review.isDisabled())
+    await input.fill(code.replace(/\.[0-9]{10}\./,'.1000000000.'))
+    await visible(page,'Code expired. Run the command again.')
+    assert.ok(await review.isDisabled())
+    await input.fill(code)
+    await review.click()
+    const dialog = page.getByRole('dialog')
+    const summary = await dialog.innerText()
+    for (const text of ['guest','Read only','Paired Pi','Published conclusions only',group,'workspace-test',code.slice(-12)])
+      assert.ok(summary.includes(text))
+    await button(dialog,'Cancel').click()
+    await access(target).then(()=>assert.fail('Profile before approval'),e=>assert.equal(e.code,'ENOENT'))
+    await shot(page,width,'group-device')
+    await review.click()
+    await confirm(page)
+    const grant = JSON.parse((await lines.next()).value)
+    assert.equal((await done)[0],0)
+    assert.equal(grant.space,group)
+    assert.equal(grant.role,'published')
+    assert.equal(grant.profile,joinPath(target,'profile.json'))
+    const profile=JSON.parse(await readFile(grant.profile,'utf8'))
+    assert.equal(profile.endpoint,origin)
+    assert.deepEqual(profile.spaces.project,{id:group,token_file:'device.token',view:'published',write:false})
+    const device=row(page,grant.credential)
+    await device.waitFor()
+    await button(device,'Disconnect').click()
+    await confirm(page)
+    await device.waitFor({state:'detached'})
+    console.log(width,'group approval, saved profile and disconnect passed')
+  } finally {
+    if (terminal.exitCode===null) {terminal.kill();await done}
+    await rm(temp,{recursive:true,force:true})
+  }
 }
 
 async function run(width) {
@@ -220,6 +290,8 @@ async function run(width) {
     assert.ok(!(await b.locator('body').innerText()).includes('Private details'))
     assert.equal(await b.locator('#space option').count(),1)
     await link(b,'Clients').click()
+    await pairDevice(b,width,group,origins.guest)
+    await b.locator('.manual-device summary').click()
     await b.getByPlaceholder('Pi / Codex').fill('Pi test')
     await button(b,'Connect device').click()
     await confirm(b)

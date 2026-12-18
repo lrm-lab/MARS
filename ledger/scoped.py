@@ -14,7 +14,7 @@ from time import monotonic, time
 from urllib.parse import parse_qs, urlencode, urlsplit
 import uuid
 
-from . import agent_invites, app_evidence, hosted_graph, hosted_search, personal_devices, revisions
+from . import agent_invites, app_evidence, hosted_graph, hosted_search, personal_devices, published_pairing, revisions
 from .browser_spaces import ApplicationChanged, BrowserSpaces, PERSONAL_SPACES, SCHEMA as BROWSER_SPACE_SCHEMA
 from .coforge_app import APP_PREFIX, MANIFEST_PATH, manifest
 from .coforge_identity import (
@@ -263,9 +263,10 @@ class SpaceCatalog:
                 JOIN browser_personal_clients b ON b.credential=c.id
                 JOIN browser_personal_spaces p ON p.space=c.space
                 JOIN spaces s ON s.id=p.space
-                WHERE c.token_digest=? AND c.role='published' AND c.space=? AND s.kind='shared'
+                WHERE c.token_digest IN (?,?) AND c.role='published' AND c.space=? AND s.kind='shared'
                 AND (p.member=c.subject OR EXISTS (SELECT 1 FROM browser_space_members m
-                    WHERE m.space=c.space AND m.member=c.subject))""", (digest(match[1]), space)).fetchone()
+                    WHERE m.space=c.space AND m.member=c.subject))""", (digest(match[1]),
+                    published_pairing.fingerprint(space, match[1]), space)).fetchone()
             if not row or (self.coforge and row["issuer"] != self.coforge.issuer):
                 raise RequestError(403, "Published client access denied")
             if event:
@@ -450,6 +451,20 @@ class ScopedHandler(JsonHandler):
             except InvalidAgentToken:
                 raise RequestError(403, "Task recall denied") from None
             self.result(200, result)
+            return
+        pairing = published_pairing.ROUTE.fullmatch(path)
+        if pairing and login and catalog.published_clients and self.command == "GET":
+            space = uuid_argument(pairing[1], "space")
+            bearer = TOKEN.fullmatch(authorization)
+            if not bearer:
+                raise RequestError(403, "Expected a device key")
+            if not url.query:
+                self.result(200, published_pairing.challenge(catalog.preview_key, space, bearer[1]))
+            elif url.query == "status=1":
+                credential = catalog.published_client(authorization, space)
+                self.result(200, {"credential": credential, "role": "published", "space": space})
+            else:
+                raise ValueError("Unexpected pairing query")
             return
         device = personal_devices.ROUTE.fullmatch(path)
         if device and catalog.personal_accounts and self.command == "GET":
@@ -892,6 +907,8 @@ class ScopedHandler(JsonHandler):
                     item["graph"] = True
                 if item["kind"] == "shared" and item["owner"] and item["space"] in catalog.invite_groups:
                     item["agent_invites"] = True
+                if item["kind"] == "shared" and catalog.published_clients:
+                    item["published_clients"] = True
                 if item["space"] in catalog.group_search:
                     item["published_search"] = True
         elif space is None and self.command == "POST":
@@ -943,7 +960,8 @@ class ScopedHandler(JsonHandler):
             data = {"items": viewer.clients(space)}
         elif resource == "clients" and child is None and self.command == "POST":
             payload = self.read_memory()
-            if isinstance(payload, dict) and payload.get("role") == "personal" and (not expected or not member):
+            if (isinstance(payload, dict) and ("code" in payload or payload.get("role") == "personal")
+                    and (not expected or not member)):
                 raise RequestError(412, "Confirm the current account and workspace")
             data = viewer.issue(space, payload)
         elif resource == "clients" and child and self.command == "DELETE":

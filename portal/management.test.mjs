@@ -8,7 +8,7 @@ const assets = new Map([['/app/', 'dist/index.html']])
 for (const f of await readdir('dist/assets')) assets.set('/app/assets/' + f, 'dist/assets/' + f)
 const site = 'https://mars.test'
 const root = '/coforge/personal-spaces'
-const group = {space:'aaaaaaaa-0000-4000-8000-000000000001',kind:'shared',owner:true,name:'Atlas',role:'write'}
+const group = {space:'aaaaaaaa-0000-4000-8000-000000000001',kind:'shared',owner:true,name:'Atlas',role:'write',published_clients:true}
 const other = {...group,space:'bbbbbbbb-0000-4000-8000-000000000002',owner:false,role:'read'}
 const base = root+'/'+group.space
 const url = site+'/app/#/w/ws/'+group.space
@@ -132,15 +132,16 @@ async function check(width, colorScheme) {
   await seen('Device disconnected.')
   await seen('id-b')
   assert.equal(await row('id-a').count(),0)
+  await page.locator('.manual-device summary').click()
   await page.getByPlaceholder('Pi / Codex').fill('Codex')
   await button('Connect device').click()
   await confirm()
   await seen('id-c')
-  assert.equal(await page.locator('input[type=password]').inputValue(),'illustrative-only')
+  assert.equal(await page.locator('input[type=password][readonly]').inputValue(),'illustrative-only')
   await fits()
   await page.selectOption('#space',other.space)
   await seen('No connections.')
-  assert.equal(await page.locator('input[type=password]').count(),0)
+  assert.equal(await page.locator('input[type=password][readonly]').count(),0)
   assert.equal(await page.getByText('CoForge App readers').count(),0)
   await page.getByRole('link',{name:'Members'}).click()
   await seen('Only the group owner can manage grants.')

@@ -9,7 +9,7 @@ from http.server import ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from ledger import agent_invites, hosted_graph, hosted_search, personal_devices, staging_private
+from ledger import agent_invites, hosted_graph, hosted_search, personal_devices, published_pairing, staging_private
 from ledger.protocol import ROOT
 from ledger.coforge_app import APP_PREFIX, MANIFEST_PATH, manifest
 from ledger.coforge_identity import CoForgeVerifier
@@ -75,6 +75,7 @@ class HostedHandler(ScopedHandler):
                 or BROWSER_SPACES_ROUTE.fullmatch(path)
                 or (self.command == "GET" and personal_devices.ROUTE.fullmatch(path))
                 or (self.command == "GET" and PUBLISHED_ROUTE.fullmatch(path))
+                or (self.command == "GET" and published_pairing.ROUTE.fullmatch(path))
                 or path.startswith(APP_PREFIX + "/")
                 or path == "/v1/agent-shared-spaces"):
             return super().respond()

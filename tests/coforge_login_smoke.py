@@ -344,6 +344,100 @@ class BrowserLoginSmoke(unittest.TestCase):
         return jwt.encode(claims, self.provider.signing, algorithm="ES256",
                           headers={"typ": "at+jwt", "kid": "fixture"})
 
+    def test_hosted_graph_publication_clocks(self):
+        from unittest.mock import patch
+        owner, viewer = self.browser("writer"), self.browser("reader")
+        source, note = self.private_note(owner)
+        group, other = [owner("", dict(name=n, kind="shared"))["space"] for n in ("A", "B")]
+        route = f"/{source}/publications/{note}"
+        graph = f"/{group}/graph"
+        members = f"/{group}/members"
+        owner(members, dict(member="reader", role="read"))
+        draft = dict(title="Review", body="Atlas -> uses -> Nova", target=group)
+        timed = dict(draft, event_time="2022-01-06T00:30:00+08:00")
+        owner(route, timed, expected=400)
+        self.catalog.graph_groups = {group}
+        owner(route, dict(timed, target=other), expected=400)
+        viewer(route, timed, expected=404)
+        owner(route, timed, member=None, expected=412)
+        owner(route, timed, member="stale", expected=412)
+        for bad in ("", None, "2022-01-05", "2022-01-05T09:00", "not-a-date"):
+            owner(route, dict(draft, event_time=bad), expected=400)
+        for bad in ("axis=other", "until=2022-01-01", "axis=event&until=2022-01-01T09:00",
+                    "axis=event&axis=recorded", "axis=recorded&include_history=1"):
+            viewer(graph+"?"+bad, expected=400)
+        def commit(payload, when):
+            preview = owner(route, payload)
+            with patch("ledger.store.now", return_value=when):
+                return owner(route, dict(payload, confirmation=preview["confirmation"]))
+        # Even a dated private record cannot contribute a clock implicitly.
+        private = self.catalog.store(source)
+        with private.connect(write=True) as db:
+            private.save_entry(db, {"event_time": "2001-01-01T10:00:00Z"}, note)
+        preview = owner(route, timed)
+        self.assertEqual(preview["event_time"], "2022-01-05T16:30:00.000000+00:00")
+        owner(route, dict(draft, confirmation=preview["confirmation"]), expected=409)
+        owner(route, dict(timed, event_time="2022-01-06T00:30:00Z",
+                          confirmation=preview["confirmation"]), expected=409)
+        created, changed = "2025-01-01T00:00:00.000000+00:00", "2025-02-01T00:00:00.000000+00:00"
+        entry = commit(timed, created)["entry"]
+        def view(axis, until="", offset=0):
+            data = viewer(graph+"?"+urlencode(dict(axis=axis, until=until, q="Atlas", offset=offset)))
+            for hidden in (source, note, "Private original", "Private title", "2001-01-01"):
+                self.assertNotIn(hidden, json.dumps(data))
+            return data["sources"]
+        self.assertEqual(view("event", "2022-01-05T23:59:59.999999+08:00"), [])
+        self.assertEqual(view("event", "2022-01-05T16:30:00Z"), [
+            dict(id=entry, revision=1, space=group, event_time=preview["event_time"],
+                 recorded_at=created, effective_at=created)])
+        self.assertEqual(view("recorded", "2022-01-05T23:59:59Z"), [])
+        self.assertEqual(view("recorded", created)[0]["id"], entry)
+        correct = dict(timed, entry=entry, expected_version=1, action="correct", reason="move",
+                       event_time="2022-01-04T00:00:00Z")
+        self.assertEqual(commit(correct, changed)["entry"], entry)
+        self.assertEqual(view("recorded", created), [])
+        self.assertEqual(view("recorded", changed)[0]["recorded_at"], created)
+        self.assertEqual(view("event")[0]["effective_at"], changed)
+        self.assertEqual(view("event")[0]["event_time"], "2022-01-04T00:00:00.000000+00:00")
+        viewer(graph+"/"+entry+"?revision=1", expected=409)
+        self.assertEqual(viewer(graph+"/"+entry+"?revision=2")["body"], draft["body"])
+        owner(route, correct, expected=409)
+        viewer(graph+"?axis=event", member="stale", expected=412)
+        second = dict(draft, action="correct", entry=entry, expected_version=2, reason="uncertain")
+        latest = "2025-03-01T00:00:00.000000+00:00"
+        self.assertEqual(commit(second, latest)["revision"], 3)
+        viewer(graph+"/"+entry+"?revision=2", expected=409)
+        self.assertEqual(view("recorded", changed), [])
+        self.assertEqual(view("recorded", latest), [
+            dict(id=entry, revision=3, space=group, event_time=None, recorded_at=created, effective_at=latest)])
+        self.assertIsNone(view("event")[0]["event_time"])
+        self.assertEqual(view("event", "2026-01-01T00:00Z"), [])
+        withdrawal = dict(target=group, entry=entry, expected_version=3, action="withdraw", reason="cancel")
+        owner(route, dict(withdrawal, event_time=timed["event_time"]), expected=400)
+        self.assertTrue(commit(withdrawal, "2025-04-01T00:00:00.000000+00:00")["withdrawn"])
+        self.assertEqual(view("recorded", "2026-01-01T00:00Z"), [])
+        viewer(graph+"/"+entry+"?revision=3", expected=404)
+        owner(members, dict(member="reader", role=None))
+        viewer(graph+"?axis=event", expected=404)
+
+    def test_hosted_graph_filter_before_paging(self):
+        owner = self.browser("owner")
+        group = owner("", dict(name="Test", kind="shared"))["space"]
+        self.catalog.graph_groups = {group}
+        keys = []
+        for day in range(1, 12):
+            source, note = self.private_note(owner)
+            path = f"/{source}/publications/{note}"
+            draft = dict(title="Same", body=f"Atlas -> links -> R{day}", target=group,
+                         event_time=f"2022-01-{day:02d}T12:00:00Z")
+            keys.append(owner(path, dict(draft, confirmation=owner(path, draft)["confirmation"]))["entry"])
+        path = f"/{group}/graph?axis=event&until=2022-01-09T23:59:59Z&q=Atlas&offset="
+        first, last = owner(path+"0"), owner(path+"8")
+        self.assertEqual(first["next_offset"], 8)
+        self.assertIsNone(last["next_offset"])
+        self.assertEqual([s["id"] for s in first["sources"]+last["sources"]], keys[:9][::-1])
+        self.assertEqual([s["id"] for s in owner(f"/{group}/graph?axis=recorded")["sources"]], keys[::-1][:8])
+
     def test_graph_group_config(self):
         from ledger.hosted_graph import configure
         app = manifest("https://mars-staging.coforge.cn")
@@ -426,6 +520,7 @@ class BrowserLoginSmoke(unittest.TestCase):
         read(signed=self.app_token(agent, "workspace-b"),status=403)
         read(app+"?q=test&q=x",400)
         read(app+"?include_history=1",400)
+        read(app+"?axis=event",400)
         browser(f"/{other}/graph",expected=404)
         browser(path,member="stale",expected=412)
         self.catalog.store(group).save({"title":"Internal", "body":"Hidden -> cannot -> leak"})
@@ -459,8 +554,8 @@ class BrowserLoginSmoke(unittest.TestCase):
         self.assertEqual(len(read(app+"?offset=8")["nodes"]),3)
         self.assertEqual(read(app+"?q=Alpha")["nodes"],[])
         original = hosted_graph.page
-        def revoke(*args):
-            page = original(*args)
+        def revoke(*args, **kwargs):
+            page = original(*args, **kwargs)
             if revoke.first:
                 revoke.first = False
                 owner(members,dict(grant,role=None))

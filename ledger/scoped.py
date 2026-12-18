@@ -842,7 +842,7 @@ class ScopedHandler(JsonHandler):
         else:
             raise RequestError(404, "Endpoint not found")
 
-    def group_graph(self, space, query, check, entry=None):
+    def group_graph(self, space, query, check, entry=None, *, portal=False):
         catalog = self.server.catalog
         groups = getattr(catalog, "graph_groups", ())
         if not groups:
@@ -851,8 +851,8 @@ class ScopedHandler(JsonHandler):
         if space not in groups:
             raise RequestError(403, "Graph unavailable")
         store = catalog.store(space)
-        result = hosted_graph.page(store, space, query, entry)
-        if result != hosted_graph.page(store, space, query, entry):
+        result = hosted_graph.page(store, space, query, entry, portal=portal)
+        if result != hosted_graph.page(store, space, query, entry, portal=portal):
             raise revisions.Conflict("Graph changed during read")
         check()
         return result
@@ -891,7 +891,7 @@ class ScopedHandler(JsonHandler):
                 with closing(catalog.connect()) as db:
                     if viewer.require_space(db, space)["kind"] != "shared":
                         raise KeyError(space)
-            data = self.group_graph(space, raw_query, check, child)
+            data = self.group_graph(space, raw_query, check, child, portal=True)
         elif resource == "entries" and self.command == "GET":
             with closing(catalog.connect()) as db:
                 kind = viewer.require_space(db, space)["kind"]
@@ -943,7 +943,10 @@ class ScopedHandler(JsonHandler):
             data = revisions.revise(catalog.store(space), "default", child, self.read_memory(),
                                     client="personal-web", scoped=True)
         elif resource == "publications" and child and self.command == "POST":
-            data = publish(viewer, space, child, self.read_memory())
+            payload = self.read_memory()
+            if isinstance(payload, dict) and "event_time" in payload and (not expected or not member):
+                raise RequestError(412, "Confirm the current account and workspace")
+            data = publish(viewer, space, child, payload)
         elif resource == "agent-invites" and space in catalog.invite_groups:
             if not member or not expected:
                 raise RequestError(412, "Confirm the current account and workspace")

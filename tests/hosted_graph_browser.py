@@ -28,13 +28,18 @@ try:
         draft = dict(target=group,title=title,body=body)
         preview = owner(route,draft)
         owner(route,dict(draft,confirmation=preview["confirmation"]))
+    owner(f"/{space}/entries",dict(title="Late private note",body="Private original",request_id=str(uuid4())))
     case.catalog.graph_groups = {group}
     app = manifest(ORIGIN)
     app["actions"].append(ACTION)
     login = SimpleNamespace(origin=ORIGIN, verifier=case.login.verifier,
                             current=lambda cookie: {"workspace_id":"workspace-a","sub":viewer,"name":"River"})
-    with scoped_server(case.catalog, app, login, handler=HostedHandler) as base:
-        with Popen(["node","hosted-graph.test.mjs",base,group],cwd=root/"portal",text=True,
+    writer = SimpleNamespace(verifier=case.login.verifier,
+                             current=lambda cookie: {"workspace_id":"workspace-a","sub":"owner","name":"Owner"})
+    with (scoped_server(case.catalog, app, login, handler=HostedHandler) as base,
+          scoped_server(case.catalog, app, writer, handler=HostedHandler) as publisher):
+        writer.origin = publisher
+        with Popen(["node","hosted-graph.test.mjs",base,group,publisher,space],cwd=root/"portal",text=True,
                    stdin=PIPE,stdout=PIPE) as proc:
             for line in proc.stdout:
                 if line.strip()=="revoke":

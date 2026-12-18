@@ -37,3 +37,35 @@ No model is called. This view excludes private IDs, archived versions, native
 team mirrors and unconfirmed group notes. Offset pages reflect current data.
 Repeat the search after writes. Graph results do not assert that competing
 claims have been resolved.
+
+## Group publication timeline
+
+Only the hosted browser in a graph-enabled group has these controls. No new
+migration, App action, grant, or production configuration is needed. The
+original graph request without an axis and the App contract are unchanged.
+
+- A person who owns the private source and can publish to the group may enter
+  an optional event time in the browser's local time zone. Check the offset in
+  the preview before confirming. The server normalizes it to UTC and binds it
+  to the publication, revision and audience. Each new version needs its own
+  confirmation. Omitting the time clears it, including on repeat publication
+  and correction. Existing undated publications remain unconfirmed.
+- The browser graph accepts axis=event or axis=recorded and optional until
+  (an inclusive ISO instant with offset). The browser converts local end of
+  day to UTC. Event order uses only the confirmed instant. Undated records
+  sort last and drop out with a date filter. Recording order uses the group's
+  first publication time. A recording cutoff excludes versions created or
+  edited after that instant. Both views use only the current live publication.
+  Neither reconstructs an older body. Withdrawal removes the record from both.
+- Time filtering precedes evidence pagination. The timeline lists each source
+  once per page, so a publication with many relations can span pages. Open its
+  ID and revision to recheck the current shared text. The portal discards stale
+  detail on refresh, focus or the next 30-second check. The first record in a
+  different workspace, private messages and the publisher's version history
+  are never fallback sources.
+
+Run python3 tests/hosted_graph_browser.py after building the portal. The
+synthetic writer enters 00:30 on January 6 in Shanghai. It falls on January 5
+in Los Angeles. Check correction and withdrawal in place and repeat with a
+revoked reader. The signed login suite also covers same-title paging, the old
+revision conflict, publication confirmation and separate App access.

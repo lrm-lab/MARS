@@ -5,12 +5,18 @@ import { MapView } from './MapView'
 import type { Graph } from './Timeline'
 
 type Source = { id:string; revision:number; space:string }
-type Page = Omit<Graph,'edges'> & { edges:(Graph['edges'][number] & {entry:string})[]; space:string; sources:Source[]; next_offset:number|null }
+type TimedSource = Source & { event_time:string|null; recorded_at:string; effective_at:string }
+type Axis = 'recorded'|'event'
+const zone = Intl.DateTimeFormat().resolvedOptions().timeZone
+function localTime(value:string) {
+  return new Date(value).toLocaleString(undefined,{timeZoneName:'shortOffset'})
+}
+type Page = Omit<Graph,'edges'> & { edges:(Graph['edges'][number] & {entry:string})[]; space:string; sources:TimedSource[]; next_offset:number|null }
 type Detail = Source & { title:string; body:string }
 
 export default function HostedGraph({space,request,t}:PanelProps) {
   const [text,setText] = useState('')
-  const [filter,setFilter] = useState({q:'',offset:0})
+  const [filter,setFilter] = useState({q:'',offset:0,axis:'recorded' as Axis,day:''})
   const [page,setPage] = useState<Page>()
   const [selection,select] = useState<{id:string;revision?:number}>()
   const selected = selection?.id
@@ -18,12 +24,12 @@ export default function HostedGraph({space,request,t}:PanelProps) {
   const [error,setError] = useState(false)
   const url = spacesPath+'/'+encodeURIComponent(space.space)+'/graph'
 
-  function search(q:string,offset=0) {
+  function search(q:string,offset=0,axis=filter.axis,day=filter.day) {
     setPage(undefined)
     setDetail(undefined)
     select(undefined)
     setError(false)
-    setFilter({q,offset})
+    setFilter({q,offset,axis,day})
   }
   function inspect(id:string) {
     setDetail(undefined)
@@ -39,7 +45,11 @@ export default function HostedGraph({space,request,t}:PanelProps) {
       if (busy || signal.aborted) return
       busy = true
       try {
-        const params = new URLSearchParams({q:filter.q, offset:String(filter.offset)})
+        const params = new URLSearchParams({q:filter.q, offset:String(filter.offset),axis:filter.axis})
+        if (filter.day) {
+          const end = new Date(filter.day+'T23:59:59.999')
+          params.set('until',end.toISOString().replace('.999Z','.999999Z'))
+        }
         const data = await request<Page>(url+'?'+params,{signal})
         if (signal.aborted) return
         if (data.space!==space.space || data.sources.some(s=>s.space!==space.space || !Number.isSafeInteger(s.revision) || s.revision<1))
@@ -86,13 +96,35 @@ export default function HostedGraph({space,request,t}:PanelProps) {
     const code = same.some(n=>n.id!==id && n.id.startsWith(short)) ? id : short
     return [title,relation?.relation,other?.title,code].filter(Boolean).join(' · ')
   }
+  function times(s:TimedSource) {
+    const event = t('发生','Event')+' · '+(s.event_time ? localTime(s.event_time) : t('未确认','Unconfirmed'))
+    const recorded = t('首次录入','First recorded')+' · '+localTime(s.recorded_at)
+    return <div className="group-clocks">
+      <span>{filter.axis==='event'?event:recorded}</span>
+      <span>{filter.axis==='event'?recorded:event}</span>
+      <span>{t('当前版生效','Current version effective')} · {localTime(s.effective_at)}</span>
+    </div>
+  }
+  const current = page?.sources.find(s=>s.id===selected)
   const hint = t('查询实体、关系或发布内容','Find entities, relations or publications')
   return <section className="kg">
     <form className="kg-tools" role="search" onSubmit={e=>{e.preventDefault();search(text.trim())}}>
       <input type="search" aria-label={hint} placeholder={hint} value={text} maxLength={160} onChange={e=>setText(e.target.value)}/>
       <button><Search size={16}/>{t('查询','Search')}</button>
     </form>
-    <small>{t('仅展示本组当前已发布的结论。选择节点查看出处。','Current publications in this group only. Select a node to inspect its source.')}</small>
+    <div className="kg-tools group-filter">
+      <select aria-label={t('回看视角','Time axis')} value={filter.axis}
+        onChange={e=>search(text.trim(),0,e.target.value as Axis)}>
+        <option value="recorded">{t('按录入时间','Recorded time')}</option>
+        <option value="event">{t('按发生时间','Event time')}</option>
+      </select>
+      <label>{t('截至','Through')} <input aria-label={t('截至日期','Through date')} type="date" value={filter.day}
+        onChange={e=>search(text.trim(),0,filter.axis,e.target.value)}/></label>
+      {filter.day && <button onClick={()=>search(text.trim(),0,filter.axis,'')}>{t('清除日期','Clear date')}</button>}
+    </div>
+    <small>{zone} · {t('截至当地当日结束，仅看当前发布版。','Through local end of day. Current publications only.')}{' '}
+      {filter.axis==='event' ? t('按发生时间可见补录，选日期后排除未确认时间。','Includes late entries. A date excludes unconfirmed events.')
+        : t('当前版在截止日后才生效的记录不显示，不回放旧版。','Versions effective after the cutoff are excluded. Earlier versions are not replayed.')}</small>
     {error ? <p role="alert">{t('图谱或出处已变化，或访问权限已失效。请重新查询。','Graph, source or access changed. Search again.')}</p>
       : !page ? <p role="status">{t('正在加载…','Loading…')}</p>
       : node ? <article className="kg-focus" aria-live="polite">
@@ -105,10 +137,18 @@ export default function HostedGraph({space,request,t}:PanelProps) {
           </button>)}
         </> : detail ? <>
           <small>{t('发布记录','Publication')} · {detail.id} · v{detail.revision}</small>
+          {current && times(current)}
           <p className="kg-body">{detail.body}</p>
         </> : <p>{t('正在核对出处…','Checking source…')}</p>}
       </article> : <>
         <MapView graph={page} inspect={inspect} t={t}/>
+        {!!page.sources.length && <section className="group-timeline">
+          <h2>{t('本页时间线','Timeline for this page')}</h2>
+          <ol>{page.sources.map(s=><li key={s.id}>
+            <button className="kg-link" onClick={()=>inspect(s.id)}>{sourceTitle(s.id)} · v{s.revision}</button>
+            {times(s)}
+          </li>)}</ol>
+        </section>}
         {(filter.offset>0 || page.next_offset!=null) && <div className="kg-tools">
           <button disabled={!filter.offset} onClick={()=>search(filter.q,Math.max(0,filter.offset-8))}>
             <ChevronLeft size={16}/>{t('上一页','Previous')}</button>

@@ -4,7 +4,7 @@ from hashlib import sha256
 import json
 from uuid import uuid4
 
-from . import personal_devices
+from . import agent_invites, personal_devices
 from .store import string
 
 PERSONAL_SPACES = "/coforge/personal-spaces"
@@ -65,7 +65,7 @@ CREATE TABLE IF NOT EXISTS browser_space_agents (
     role TEXT NOT NULL CHECK(role IN ('read', 'write')),
     PRIMARY KEY (space, member)
 );
-"""
+""" + agent_invites.SCHEMA
 MAX_SPACES = 50
 MAX_CLIENTS = 30
 
@@ -282,6 +282,9 @@ class BrowserSpaces:
                     raise ApplicationChanged("Membership changed")
             # Existing task grants must never become direct App access on upgrade.
             if kind == "app_agent":
+                # A direct decision supersedes both outstanding invitations and retry receipts.
+                if self.catalog.has_invite_table:
+                    db.execute("DELETE FROM browser_agent_invites WHERE space=? AND member=?", (space, member))
                 if role:
                     db.execute("INSERT OR IGNORE INTO browser_app_readers VALUES (?, ?)", (space, member))
                 else:

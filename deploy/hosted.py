@@ -9,7 +9,7 @@ from http.server import ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from ledger import hosted_graph, hosted_search, personal_devices, staging_private
+from ledger import agent_invites, hosted_graph, hosted_search, personal_devices, staging_private
 from ledger.protocol import ROOT
 from ledger.coforge_app import APP_PREFIX, MANIFEST_PATH, manifest
 from ledger.coforge_identity import CoForgeVerifier
@@ -99,6 +99,7 @@ def main():
     trial = staging_private.configure(os.environ, app)
     personal_accounts = personal_devices.configure(os.environ, app)
     graph_groups = hosted_graph.configure(os.environ, app)
+    invite_groups = agent_invites.configure(os.environ, app)
     if sys.argv[1:] == ["check"]:
         connection = HTTPConnection("127.0.0.1", PORT, timeout=3)
         try:
@@ -136,6 +137,9 @@ def main():
     catalog.personal_accounts = personal_accounts
     catalog.published_clients = bool(login) and os.environ.get("MARS_PUBLISHED_CLIENTS") == "enabled"
     catalog.graph_groups = graph_groups
+    if invite_groups and not catalog.has_invite_table:
+        raise SystemExit("Upgrade the hosted invitation table offline first")
+    catalog.invite_groups = invite_groups
     stop = threading.Event()
     if os.environ.get("MARS_SEARCH") == "enabled":
         if not login:

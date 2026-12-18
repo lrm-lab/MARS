@@ -12,7 +12,7 @@ from tempfile import TemporaryDirectory
 import psycopg
 from psycopg import sql
 
-from . import pg_schema as layout
+from . import agent_invites, pg_schema as layout
 from .postgres import read_config
 from .scoped import SpaceCatalog
 from .store import Store
@@ -64,7 +64,8 @@ def compare(pg, local, schema, *, load=False, export=False):
     catalog = schema == layout.CATALOG
     expected = CATALOG if catalog else SPACE
     present = {row[0] for row in local.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-    if present - set(expected) - (set() if catalog else FTS) or set(expected) - present - LAZY:
+    optional = {"browser_agent_invites"} if catalog else LAZY
+    if present - set(expected) - (set() if catalog else FTS) or set(expected) - present - optional:
         raise Mismatch("Unsupported SQLite tables or missing required tables")
     remote = {row[0] for row in pg.execute(
         "SELECT tablename FROM pg_tables WHERE schemaname=%s", (schema,))}
@@ -165,6 +166,10 @@ def migrate(dsn, action, directory):
         elif layout.CATALOG not in existing or pg.execute(
                 "SELECT version FROM mars_catalog.schema_version").fetchall() != [(layout.VERSION,)]:
             raise Mismatch("Missing or unsupported catalog")
+        if action == "add-invites":
+            pg.execute("SET LOCAL search_path TO mars_catalog, pg_temp")
+            pg.execute(agent_invites.SCHEMA.replace(" INTEGER", " BIGINT"))
+            return {}
         if action in ("verify", "import"):
             # A retry against an initialized database is verification only.
             return inventory(pg, directory, load=not existing)
@@ -182,7 +187,7 @@ def migrate(dsn, action, directory):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("init", "import", "export", "verify"))
+    parser.add_argument("action", choices=("init", "import", "export", "verify", "add-invites"))
     parser.add_argument("--offline", action="store_true", required=True)
     parser.add_argument("--directory", type=Path, default=Path("/data"))
     args = parser.parse_args()

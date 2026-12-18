@@ -49,6 +49,34 @@ class Migration(unittest.TestCase):
         self.root = Path(self.enterContext(TemporaryDirectory()))
         self.dsn = self.enterContext(database())
 
+    def test_invite_addition_to_existing_catalog_and_roundtrip(self):
+        from ledger import agent_invites
+        migrate(self.dsn, "init", self.root)
+        with psycopg.connect(self.dsn) as db:
+            db.execute("DROP TABLE mars_catalog.browser_agent_invites")
+        with closing(PostgresCatalog(self.root, self.dsn)) as pg:
+            self.assertFalse(pg.has_invite_table)
+            group = owner(pg).create(dict(name="Existing", kind="shared"))["space"]
+            owner(pg).grant(group, dict(kind="app_agent", member="existing", role="read"))
+            with self.assertRaises(Mismatch):
+                migrate(self.dsn, "add-invites", self.root)
+        wait_for_shutdown(self.dsn)
+        migrate(self.dsn, "add-invites", self.root)
+        actor = str(uuid4())
+        with closing(PostgresCatalog(self.root, self.dsn)) as pg:
+            self.assertTrue(pg.has_invite_table)
+            self.assertEqual(owner(pg).members(group)[0]["member"], "existing")
+            invite = agent_invites.create(owner(pg), group, dict(member=actor))
+        wait_for_shutdown(self.dsn)
+        migrate(self.dsn, "add-invites", self.root)
+        reverse = self.root / "with-invites"
+        result = migrate(self.dsn, "export", reverse)
+        self.assertEqual(result, migrate(self.dsn, "verify", reverse))
+        restored = SpaceCatalog(reverse)
+        self.assertEqual(agent_invites.pending(owner(restored), group), [invite])
+        with database() as other:
+            self.assertEqual(result, migrate(other, "import", reverse))
+
     def test_import_retry_reconcile_and_reverse_with_new_writes(self):
         catalog = SpaceCatalog(self.root)
         catalog.published_clients = True

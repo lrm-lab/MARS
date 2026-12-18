@@ -269,12 +269,12 @@ class BrowserLoginSmoke(unittest.TestCase):
         self.assertEqual(status, 303)
         session = headers["Set-Cookie"].split(";", 1)[0]
 
-        def request(path="", data=None, *, expected=200, member=subject):
+        def request(path="", data=None, *, expected=200, member=subject, method=None):
             self.provider.override_profile = {"sub": subject}
             status, _, result = self.fetch("/coforge/personal-spaces" + path, cookie=session,
-                                           origin=ORIGIN, method="GET" if data is None else "POST",
+                                           origin=ORIGIN, method=method or ("GET" if data is None else "POST"),
                                            data=data, workspace="workspace-a", member=member)
-            self.assertEqual(status, expected, result.get("error"))
+            self.assertIn(status, expected if isinstance(expected, tuple) else (expected,), result.get("error"))
             return result
 
         return request

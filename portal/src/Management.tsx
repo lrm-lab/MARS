@@ -3,7 +3,7 @@ import {Link} from 'react-router'
 import {useQuery} from '@tanstack/react-query'
 import {Laptop, ShieldCheck, UserRound} from 'lucide-react'
 import {ApiError, getJSON, spacesPath, type PanelProps, type User, type Translate} from './api'
-import type {Invitation} from './launch'
+import {uuid, type Invitation} from './launch'
 import './management.css'
 
 type Role = 'read'|'write'
@@ -121,13 +121,98 @@ function DirectGrant({user,t,items,invite,review}:{
   </section>
 }
 
+type PendingInvite = {space:string; member:string; invite:string; expires:number}
+
+function AgentInvites({space,t,request,items,readers,review,notify}:Pick<PanelProps,'space'|'t'|'request'> & {
+  items:PendingInvite[]; readers:Member[]; review:(choice:Decision)=>void; notify:(message:[string,string])=>void
+}) {
+  const [input,setInput] = useState('')
+  const [copyStatus,setCopyStatus] = useState<{id:string;manual:boolean}>()
+  const [now,setNow] = useState(Date.now)
+  useEffect(()=>{
+    const next = Math.min(...items.map(i=>i.expires*1000).filter(ms=>ms>now))
+    if (!Number.isFinite(next)) return
+    const timer = window.setTimeout(()=>setNow(Date.now()),Math.max(0,next-Date.now()))
+    return ()=>window.clearTimeout(timer)
+  },[items,now])
+  const member = input.trim().toLowerCase()
+  const base = spacesPath+'/'+encodeURIComponent(space.space)+'/agent-invites'
+  const pending = items.filter(i=>i.space===space.space && uuid.test(i.member) && uuid.test(i.invite) && i.expires*1000>now)
+  const granted = readers.some(r=>r.kind==='app_agent' && r.member===member)
+  const duplicate = pending.some(i=>i.member===member)
+  const valid = uuid.test(member) && !granted && !duplicate
+  const rules = t('此 Agent 只能读取本组已有和后续发布的内容。领取后可在下方撤销读权。',
+    'This Agent gets read-only access to current and future publications from this group. Revoke access below after joining.')
+  function instruction(invite:string) {
+    const args = 'spaces.join --param space='+space.space+' --param invite='+invite+' --idempotency-key '+invite
+    return t(
+      '请用你自己的 CoForge 身份和服务地址为 '+location.origin+' 的 MARS App，使用该应用的实际键，通过 coforge app invoke 调用 '+args+'，再用 spaces.list 核对小组，用 memory.search 和 memory.read 核对一条已发布记录，只回复加入和读回状态，不转发正文。',
+      'Use your own CoForge identity and the installed MARS App at '+location.origin+' with its actual key to call coforge app invoke for '+args+', then check the group with spaces.list and one publication with memory.search and memory.read. Report only the join and read status, without quoting content.')
+  }
+  return <section className="agent-invites">
+    <h2>{t('邀请 CoForge Agent','Invite a CoForge Agent')}</h2>
+    <p className="meta">{t('核对同一工作区内已启用 MARS 的 Agent。邀请在 24 小时内有效，频道成员不会自动加入。',
+      'Check the Agent has MARS enabled in this workspace. Invitations expire after 24 hours. Channel members do not join automatically.')}</p>
+    <form onSubmit={e=>{
+      e.preventDefault()
+      if (!valid) return
+      review({action:t('确认邀请 Agent','Confirm Agent invitation'),detail:member+' · '+rules+' '+t('24 小时内领取。','Accept within 24 hours.'),
+        apply:async()=>{
+          const row = await request<PendingInvite>(base,{method:'POST',body:JSON.stringify({member})})
+          if (row.space!==space.space || row.member!==member || !uuid.test(row.invite)) throw new Error()
+          notify(['邀请已创建。请将下方指令私发给指定 Agent。','Invitation created. Send the instruction privately to the selected Agent.'])
+        }})
+    }}>
+      <label>{t('接收 Agent 的完整 ID','Recipient Agent ID')}
+        <input required autoComplete="off" spellCheck={false} maxLength={200} placeholder="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"
+          value={input} onChange={e=>setInput(e.target.value)}/></label>
+      <button className="primary" disabled={!valid}>{t('核对邀请','Review invitation')}</button>
+    </form>
+    {member && !valid && <p role="alert">{granted?t('该 Agent 已是 App 读者。','Already an App reader.'):
+      duplicate?t('已有待领取邀请。','An invitation is already pending.'):t('请填写完整的 Agent UUID。','Enter the complete Agent UUID.')}</p>}
+    <p className="meta">{rules}</p>
+    {pending.map(i=>{
+      const text = instruction(i.invite)
+      const expiry = new Date(i.expires*1000).toLocaleString()
+      return <div className="pending-invite" key={i.invite}>
+        <strong>{i.member}</strong><p className="meta">{t('待领取，到期时间 ','Pending until ')}{expiry}</p>
+        <label>{t('加入指令','Join instruction')}
+          <textarea readOnly rows={3} value={text} onFocus={e=>e.target.select()}/></label>
+        <div className="review-actions">
+          <button className="primary" onClick={async e=>{
+            if (i.expires*1000<=Date.now()) {setNow(Date.now());return}
+            const field = e.currentTarget.closest('.pending-invite')?.querySelector('textarea')
+            try {
+              await navigator.clipboard.writeText(text)
+              setCopyStatus({id:i.invite,manual:false})
+            } catch {
+              field?.focus()
+              field?.select()
+              setCopyStatus({id:i.invite,manual:true})
+            }
+          }}>{t('复制邀请','Copy invitation')}</button>
+          <button onClick={()=>review({action:t('取消待领取邀请','Cancel pending invitation'),detail:i.member+' · '+expiry,
+            apply:async()=>{
+              const result=await request<{invite:string;cancelled:boolean}>(base+'/'+i.invite,{method:'DELETE'})
+              if (result.invite!==i.invite || !result.cancelled) throw new Error()
+              notify(['已取消邀请。','Invitation cancelled.'])
+            }})}>{t('取消邀请','Cancel invitation')}</button>
+        </div>
+        {copyStatus?.id===i.invite && (copyStatus.manual
+          ? <p role="alert">{t('剪贴板不可用，请手动复制选中的指令。','Clipboard unavailable. Copy the selected instruction manually.')}</p>
+          : <p role="status">{t('已复制。请私发给 ','Copied. Send privately to ')+i.member}</p>)}
+      </div>
+    })}
+  </section>
+}
+
 export default function Management({user,space,request,t,page,invite}:PanelProps & {page:'access'|'clients'; invite?:Invitation}) {
   const group = space.kind==='shared'
   const owner = group && space.owner
   const clients = page==='clients'
   const base = spacesPath+'/'+encodeURIComponent(space.space)
   const [choice,setChoice] = useState<Decision>()
-  const [notice,setNotice] = useState('')
+  const [notice,setNotice] = useState<string|[string,string]>('')
   const [error,setError] = useState('')
   const [device,setDevice] = useState('')
   const [code,setCode] = useState('')
@@ -142,6 +227,8 @@ export default function Management({user,space,request,t,page,invite}:PanelProps
   })
   const members = useQuery(query<Member>('members',owner))
   const apps = useQuery(query<Application>('applications',owner && !clients && !invite))
+  const showInvites = owner && !!space.agent_invites && !clients && !invite
+  const pending = useQuery(query<PendingInvite>('agent-invites',showInvites))
   const devices = useQuery(query<Device>('clients',clients))
   const scope = user.workspace_id+' / '+space.name+' · '+space.space
   const link = location.origin+'/app/#/join/'+encodeURIComponent(user.workspace_id)+'/'+encodeURIComponent(space.space)
@@ -196,7 +283,10 @@ export default function Management({user,space,request,t,page,invite}:PanelProps
   return <div className="management">
     <div className="grant"><ShieldCheck size={18}/><div>{scope}</div>
       <button onClick={()=>{setError('');setNotice('');refresh()}}>{t('刷新','Refresh')}</button></div>
-    {error && <p role="alert">{error}</p>}{notice && <p role="status">{notice}</p>}
+    {error && <p role="alert">{error}</p>}{notice && <p role="status">{typeof notice==='string'?notice:t(...notice)}</p>}
+    {showInvites && (pending.isError ? <p role="alert">{errorText(pending.error,t)}</p> :
+      pending.data && members.data && <AgentInvites key={'agent-invites-'+generation} space={space} t={t} request={request}
+        items={pending.data.items} readers={members.data.items} review={setChoice} notify={setNotice}/>)}
     {!clients && members.data && !(invite && notice) && <DirectGrant key={generation} user={user} t={t} items={members.data.items} invite={invite} review={m=>reviewGrant(m)}/>}
     {invite && notice && <Link className="legacy" replace to={'/w/'+encodeURIComponent(user.workspace_id)+'/'+encodeURIComponent(space.space)+'/access'}>
       {t('查看小组成员','View members')}</Link>}

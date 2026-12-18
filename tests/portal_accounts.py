@@ -20,9 +20,17 @@ class LocalProfile:
         return {"workspace_id": "workspace-test", "sub": self.member, "name": "Morgan"}
 
 
+class InviteCatalog(SpaceCatalog):
+    def insert_space(self, db, workspace, kind, owner, issuer=None):
+        group = super().insert_space(db, workspace, kind, owner, issuer)
+        if kind == "shared":
+            self.invite_groups = frozenset([group])
+        return group
+
+
 if __name__ == "__main__":
     with ExitStack() as stack:
-        catalog = SpaceCatalog(stack.enter_context(TemporaryDirectory()))
+        catalog = InviteCatalog(stack.enter_context(TemporaryDirectory()))
         catalog.published_clients = True
         origins = {}
         for member in ("owner", "guest"):

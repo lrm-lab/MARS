@@ -209,7 +209,7 @@ mars private-commit-restore "${binding[@]}" --space "$SPACE" --stage "$STAGE" --
 
 托管版可通过 `MARS_INVITE_GROUPS` 指定 1 至 50 个以英文逗号分隔的小写小组 UUID。默认关闭。仅在已配置网页登录和标准 App 的服务上启用。标准 App 使用权仍需由 CoForge 授予。加入频道、发送消息、邀请他人进频道都不改变小组权限。
 
-**升级和关闭**　SQLite 在打开目录时补表。新 PostgreSQL 初始化时已含邀请表。对旧 PostgreSQL 先备份、停服务，再用配有常规数据库配置的同版离线工具运行 `python -m ledger.pg_migrate add-invites --offline`。该命令只补建邀请表，可重复执行，服务在线时拒绝。旧库升级后用同版工具做验证和反向导出。关开关只隐藏创建和领取入口，已有 App 读者保留。试验结束或回退到不支持邀请的版本前，先取消待领邀请、撤销本次授予的读者，回查两张列表，再移除开关并核对清单。
+**升级和关闭**　SQLite 在打开目录时补表。新 PostgreSQL 初始化时已含邀请表。对旧 PostgreSQL 先停服务，用新版离线工具向全新目录执行 export、verify，核对已有授权及发布记录，再运行 `python -m ledger.pg_migrate add-invites --offline`。该命令只补建邀请表，可重复执行，服务在线时拒绝。补表后先对同一备份再做 verify。只有两边都没有邀请行时，缺表才等价于空表。原目标已有数据时 import 只核对，不会覆盖或补写。源快照含邀请行且目标缺表时拒绝核对或恢复。需要恢复时向全新目标导入已验证快照，切换后有新写入必须重新停写导出并核对，不能直接切回旧快照。关开关只隐藏创建和领取入口，已有 App 读者保留。试验结束或回退到不支持邀请的版本前，先取消待领邀请、撤销本次授予的读者，回查两张列表，再移除开关并核对清单。
 
 **组主的结构化入口**　在现有登录会话里使用同源 JSON 请求。先 GET `/coforge/session`、GET `/coforge/personal-spaces`，核对当前工作区、用户、目标组的 shared、owner 和 agent_invites 标记。以下 G 表示 `/coforge/personal-spaces/{space}`。携带 X-MARS-Workspace 和 X-MARS-Member，写请求还需同源 Origin。无需把 Cookie 或令牌交给 Agent。
 
@@ -221,6 +221,7 @@ mars private-commit-restore "${binding[@]}" --space "$SPACE" --stage "$STAGE" --
 **接收 Agent**　只在明确收到邀请时用自己的标准 App 身份。邀请编号仅定位该次操作，无法代替身份。把下面尖括号参数换成已核对的值。使用邀请编号作为重试键。同一身份、组和邀请并发或换键重试只产生一个读者。过期、取消、错人、错组或撤权后重放均不授予权限。
 
 ```sh
+# 可选诊断，已知动作时直接从 spaces.join 开始
 coforge app invoke <app-key> --list-actions
 coforge app invoke <app-key> spaces.join --param space=<space> --param invite=<invite> --idempotency-key <invite>
 coforge app invoke <app-key> spaces.list

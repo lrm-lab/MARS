@@ -69,6 +69,14 @@ def compare(pg, local, schema, *, load=False, export=False):
         raise Mismatch("Unsupported SQLite tables or missing required tables")
     remote = {row[0] for row in pg.execute(
         "SELECT tablename FROM pg_tables WHERE schemaname=%s", (schema,))}
+    # Only pre-invitation catalogs can omit this table. All other PG tables
+    # (including per-space tables that were lazy on SQLite) stay mandatory.
+    legacy = catalog and "browser_agent_invites" not in remote
+    if legacy:
+        if "browser_agent_invites" in present and local.execute(
+                "SELECT 1 FROM browser_agent_invites LIMIT 1").fetchone():
+            raise Mismatch("Cannot reconcile invitation rows with pre-invitation PostgreSQL")
+        remote.add("browser_agent_invites")
     if remote != set(expected) | ({"schema_version"} if catalog else set()):
         raise Mismatch("Unsupported PostgreSQL schema")
     if export:
@@ -77,6 +85,9 @@ def compare(pg, local, schema, *, load=False, export=False):
             local.execute("DELETE FROM spaces")  # Empty destination has a default row.
     report = {}
     for table in expected:
+        if legacy and table == "browser_agent_invites":
+            report[table] = fingerprint(())
+            continue
         # Table names come exclusively from the bundled DDL. Columns are
         # selected in PostgreSQL order so older SQLite ALTERs don't affect hashes.
         query = sql.SQL("SELECT * FROM {}").format(sql.Identifier(table))

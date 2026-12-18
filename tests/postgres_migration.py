@@ -58,11 +58,31 @@ class Migration(unittest.TestCase):
             self.assertFalse(pg.has_invite_table)
             group = owner(pg).create(dict(name="Existing", kind="shared"))["space"]
             owner(pg).grant(group, dict(kind="app_agent", member="existing", role="read"))
+            source = owner(pg).create(dict(name="Private"))["space"]
+            note = pg.store(source).save(dict(title="Original", body="Private"))["id"]
+            entry = commit(pg, source, group, note, "Before upgrade")["entry"]
             with self.assertRaises(Mismatch):
                 migrate(self.dsn, "add-invites", self.root)
         wait_for_shutdown(self.dsn)
-        migrate(self.dsn, "add-invites", self.root)
+        before = self.root / "before-upgrade"
+        backup = migrate(self.dsn, "export", before)
+        self.assertEqual(backup, migrate(self.dsn, "verify", before))
+        old = SpaceCatalog(before)
+        self.assertEqual(owner(old).members(group)[0]["member"], "existing")
+        self.assertEqual(old.store(group).get(entry)["body"], "Before upgrade")
+        self.assertEqual(backup["catalog"]["browser_agent_invites"][0], 0)
+        # An existing target never imports new rows. Nonempty invitations cannot
+        # be silently reconciled with a legacy catalog lacking the table.
+        altered = self.root / "with-local-invite"
+        migrate(self.dsn, "export", altered)
         actor = str(uuid4())
+        agent_invites.create(owner(SpaceCatalog(altered)), group, dict(member=actor))
+        for operation in ("import", "verify", "export"):
+            with self.assertRaisesRegex(Mismatch, "invitation"):
+                migrate(self.dsn, operation, altered)
+        migrate(self.dsn, "add-invites", self.root)
+        self.assertEqual(backup, migrate(self.dsn, "verify", before))
+        self.assertEqual(backup, migrate(self.dsn, "export", self.root / "after-upgrade"))
         with closing(PostgresCatalog(self.root, self.dsn)) as pg:
             self.assertTrue(pg.has_invite_table)
             self.assertEqual(owner(pg).members(group)[0]["member"], "existing")

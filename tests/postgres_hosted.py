@@ -8,6 +8,7 @@ from uuid import uuid4
 import psycopg
 from psycopg import sql
 
+import agent_invites_smoke
 import coforge_access_sync_smoke as access
 import coforge_identity_smoke as identity
 import coforge_login_smoke as login
@@ -56,7 +57,7 @@ class Contracts(unittest.TestCase):
 
 
 def add_contracts():
-    for suite in (personal_devices_smoke.PersonalDevices, staging_private_smoke.Trial, login.BrowserLoginSmoke, hosted_search_smoke.HostedSearch,
+    for suite in (agent_invites_smoke.Invitations, personal_devices_smoke.PersonalDevices, staging_private_smoke.Trial, login.BrowserLoginSmoke, hosted_search_smoke.HostedSearch,
                   published_clients_smoke.PublishedClients, team_source_smoke.Choice, access.AccessSyncSmoke):
         for method in unittest.defaultTestLoader.getTestCaseNames(suite):
             setattr(Contracts, method, lambda self, cls=suite, name=method: self.run_contract(cls(name)))

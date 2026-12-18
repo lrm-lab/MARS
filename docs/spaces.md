@@ -204,3 +204,29 @@ mars private-commit-restore "${binding[@]}" --space "$SPACE" --stage "$STAGE" --
 暂存不动现有目录。提交时再次核对绑定、冻结、目标和原文件，分别替换两个目录，保留 `$STAGE/previous`。中断后保持停写及冻结，用同一组参数重试提交，核对实盘清单后再恢复使用。不要移除未完成标记或备份。旧工具已开始的交换须先用对应旧版完成，不可伪造本工具的附加回执。恢复成功后 MARS 副本保持冻结。再次切入时 `private-prepare` 加 `--freeze-id "$FREEZE_ID" --activate` 并保留所有历史。命令不会切换宿主运行配置或启动 Agent。
 
 合成金样见 `tests/fixtures/computer-0.1.48.json`。数据包和回执来自 0.1.48 的实际导出，设置快照按旧版配置结构构造，涵盖默认、切换中、启用及回滚中。可通过 `python3 tests/workspace_transfer_smoke.py` 离线复验。
+
+## 指定一个 CoForge Agent 领取本组只读邀请
+
+托管版可通过 `MARS_INVITE_GROUPS` 指定 1 至 50 个以英文逗号分隔的小写小组 UUID。默认关闭。仅在已配置网页登录和标准 App 的服务上启用。标准 App 使用权仍需由 CoForge 授予。加入频道、发送消息、邀请他人进频道都不改变小组权限。
+
+**升级和关闭**　SQLite 在打开目录时补表。新 PostgreSQL 初始化时已含邀请表。对旧 PostgreSQL 先停服务，用新版离线工具向全新目录执行 export、verify，核对已有授权及发布记录，再运行 `python -m ledger.pg_migrate add-invites --offline`。该命令只补建邀请表，可重复执行，服务在线时拒绝。补表后先对同一备份再做 verify。只有两边都没有邀请行时，缺表才等价于空表。原目标已有数据时 import 只核对，不会覆盖或补写。源快照含邀请行且目标缺表时拒绝核对或恢复。需要恢复时向全新目标导入已验证快照，切换后有新写入必须重新停写导出并核对，不能直接切回旧快照。关开关只隐藏创建和领取入口，已有 App 读者保留。试验结束或回退到不支持邀请的版本前，先取消待领邀请、撤销本次授予的读者，回查两张列表，再移除开关并核对清单。
+
+**组主的结构化入口**　在现有登录会话里使用同源 JSON 请求。先 GET `/coforge/session`、GET `/coforge/personal-spaces`，核对当前工作区、用户、目标组的 shared、owner 和 agent_invites 标记。以下 G 表示 `/coforge/personal-spaces/{space}`。携带 X-MARS-Workspace 和 X-MARS-Member，写请求还需同源 Origin。无需把 Cookie 或令牌交给 Agent。
+
+- POST `G/agent-invites` 只接收 `{"member":"<同工作区的完整 Agent UUID>"}`。组主先核对接收者、组和只读范围。响应包含 space、member、invite、expires（Unix 秒）。同一待领邀请重复创建不延长 24 小时有效期。
+- GET `G/agent-invites` 列待领取项。DELETE `G/agent-invites/{invite}` 取消指定项。如果已被领取，返回 409，重新核对读者并单独撤销。
+- GET `G/members` 核对 app_agent。撤销时 POST `G/members` 提交 `{"member":"<Agent UUID>","kind":"app_agent","role":null,"expected_role":"read"}`。直接变更该 App 读者同时作废关联邀请。领取后读权持续至撤销，邀请过期不会自动撤回已授予的读权。
+- 发布仍由具备目标组写权的来源所有者通过 `/coforge/personal-spaces/{source}/publications/{entry}` 预览、核对受众后确认。读者变化会使旧预览失效。普通 App Agent 无权代为确认。
+
+**接收 Agent**　只在明确收到邀请时用自己的标准 App 身份。邀请编号仅定位该次操作，无法代替身份。把下面尖括号参数换成已核对的值。使用邀请编号作为重试键。同一身份、组和邀请并发或换键重试只产生一个读者。过期、取消、错人、错组或撤权后重放均不授予权限。
+
+```sh
+# 可选诊断，已知动作时直接从 spaces.join 开始
+coforge app invoke <app-key> --list-actions
+coforge app invoke <app-key> spaces.join --param space=<space> --param invite=<invite> --idempotency-key <invite>
+coforge app invoke <app-key> spaces.list
+coforge app invoke <app-key> memory.search --param space=<space> --param limit=1
+coforge app invoke <app-key> memory.read --param space=<space> --param id=<shared-entry>
+```
+
+领取使用 POST `/coforge/actions/spaces/join`。仅授予指定组当前和后续已发布结论的读取权限，不开放私库、其他组、写入或转授。读回时核对共享 ID、版本、出处和组内原文，回复时只报状态。空组只能验证加入，不能声称已读通。独立 Pi 和 Codex 设备仍需分别授权。

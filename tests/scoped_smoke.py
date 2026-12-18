@@ -41,9 +41,9 @@ def url(space, suffix=""):
     return f"/v1/spaces/{space}/entries{suffix}"
 
 
-def exchange(endpoint, path, token="", data=None, method=None):
+def exchange(endpoint, path, token="", data=None, method=None, *, headers=None):
     request = Request(endpoint + path, method=method, data=json.dumps(data).encode() if data is not None else None,
-                      headers={"Authorization": "Bearer " + token, "Content-Type": "application/json"})
+                      headers={"Authorization": "Bearer " + token, "Content-Type": "application/json", **(headers or {})})
     try:
         response = urlopen(request, timeout=5)
     except HTTPError as error:

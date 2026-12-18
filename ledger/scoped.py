@@ -14,7 +14,7 @@ from time import monotonic, time
 from urllib.parse import parse_qs, urlencode, urlsplit
 import uuid
 
-from . import app_evidence, hosted_graph, hosted_search, personal_devices, revisions
+from . import agent_invites, app_evidence, hosted_graph, hosted_search, personal_devices, revisions
 from .browser_spaces import ApplicationChanged, BrowserSpaces, PERSONAL_SPACES, SCHEMA as BROWSER_SPACE_SCHEMA
 from .coforge_app import APP_PREFIX, MANIFEST_PATH, manifest
 from .coforge_identity import (
@@ -49,7 +49,7 @@ PRIVATE_MANIFEST_ROUTE = re.compile(r"/v1/spaces/([a-f0-9-]{36})/private-memory/
 MCP_ROUTE = re.compile(r"/v1/spaces/([a-f0-9-]{36})/mcp")
 GRAPH_ROUTE = re.compile(r"/spaces/([a-f0-9-]{36})/graph")
 BROWSER_SPACES_ROUTE = re.compile(PERSONAL_SPACES
-                                  + r"(?:/([a-f0-9-]{36})/(clients|entries|members|publications|applications|graph)(?:/([a-f0-9-]{36}))?)?")
+                                  + r"(?:/([a-f0-9-]{36})/(clients|entries|members|publications|applications|agent-invites|graph)(?:/([a-f0-9-]{36}))?)?")
 ENTRY_FIELDS = {"title", "body", "kind", "tags", "pinned"}
 SPACE_ROLES = {
     "user": {"read", "write"},
@@ -108,6 +108,8 @@ def digest(value):
 
 class SpaceCatalog:
     personal_accounts = frozenset()
+    invite_groups = frozenset()
+    has_invite_table = True
 
     def __init__(self, directory, *, coforge=None):
         self.root = Path(directory) / "scoped"
@@ -487,6 +489,15 @@ class ScopedHandler(JsonHandler):
             return
         app_only = app is not None and path.startswith(APP_PREFIX + "/")
         if app_only:
+            if (self.command == "POST" and path == APP_PREFIX + "/spaces/join" and not url.query
+                    and catalog.invite_groups and agent_invites.ACTION in app["actions"]):
+                try:
+                    identity = catalog.coforge.verify(authorization)
+                except InvalidAgentToken:
+                    raise RequestError(401, "Invalid CoForge Agent credential") from None
+                self.result(200, agent_invites.redeem(catalog, identity, self.read_memory(),
+                                                       self.headers.get("Idempotency-Key", "")))
+                return
             if self.command != "GET":
                 raise RequestError(404, "Endpoint not found")
             path = path[len(APP_PREFIX):]
@@ -879,6 +890,8 @@ class ScopedHandler(JsonHandler):
                     item["personal_clients"] = True
                 if item["kind"] == "shared" and item["space"] in getattr(catalog, "graph_groups", ()):
                     item["graph"] = True
+                if item["kind"] == "shared" and item["owner"] and item["space"] in catalog.invite_groups:
+                    item["agent_invites"] = True
                 if item["space"] in catalog.group_search:
                     item["published_search"] = True
         elif space is None and self.command == "POST":
@@ -905,6 +918,17 @@ class ScopedHandler(JsonHandler):
                                     client="personal-web", scoped=True)
         elif resource == "publications" and child and self.command == "POST":
             data = publish(viewer, space, child, self.read_memory())
+        elif resource == "agent-invites" and space in catalog.invite_groups:
+            if not member or not expected:
+                raise RequestError(412, "Confirm the current account and workspace")
+            if not child and self.command == "GET":
+                data = {"items": agent_invites.pending(viewer, space)}
+            elif not child and self.command == "POST":
+                data = agent_invites.create(viewer, space, self.read_memory())
+            elif child and self.command == "DELETE":
+                data = agent_invites.cancel(viewer, space, child)
+            else:
+                raise RequestError(404, "Endpoint not found")
         elif resource == "applications":
             if not member or not expected:
                 raise RequestError(412, "Confirm the current account and workspace")

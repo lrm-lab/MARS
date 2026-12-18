@@ -36,3 +36,6 @@
   display:block;padding:12px;margin:12px 0;background:var(--canvas);
   border:1px solid var(--line);border-radius:8px;overflow-wrap:anywhere;user-select:all
 }
+.pending-invite {margin-top:16px;padding:16px;border:1px solid var(--line);border-radius:12px;overflow-wrap:anywhere}
+.pending-invite textarea {width:100%;display:block;resize:vertical;margin:8px 0;padding:10px;font:inherit;line-height:1.5;border:1px solid var(--line);border-radius:8px;color:var(--text);background:var(--canvas)}
+.pending-invite .review-actions {flex-wrap:wrap;padding-bottom:0}

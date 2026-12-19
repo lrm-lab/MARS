@@ -9,7 +9,7 @@ from http.server import ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from ledger import agent_invites, hosted_graph, hosted_search, personal_devices, published_pairing, staging_private
+from ledger import agent_invites, delegated_dm, hosted_graph, hosted_search, personal_devices, published_pairing, staging_private
 from ledger.protocol import ROOT
 from ledger.coforge_app import APP_PREFIX, MANIFEST_PATH, manifest
 from ledger.coforge_identity import CoForgeVerifier
@@ -62,6 +62,13 @@ class HostedHandler(ScopedHandler):
                 self.result(404, {"error": "Web asset unavailable"})
                 return
             self.result(200, filename.read_bytes(), mime)
+            return
+        if path.startswith(delegated_dm.PREFIX):
+            receiver = getattr(self.server.catalog, "dm_receiver", None)
+            if receiver is None or self.server.server_address[0] != "127.0.0.1":
+                self.result(404, {"error": "Endpoint not found"})
+                return
+            self.result(200, receiver.invoke(self, path, urlsplit(self.path).query))
             return
         if path.startswith(staging_private.PREFIX) and getattr(self.server.catalog, "private_trial", None):
             result = staging_private.invoke(self, path[len(staging_private.PREFIX):], urlsplit(self.path).query)

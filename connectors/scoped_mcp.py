@@ -16,7 +16,8 @@ import uuid
 from codex_mcp import TEXT, respond, serve
 from ledger.mcp_rpc import BODY_OFFSET, READ_HELP, body_page
 from ledger.protocol import space_credential
-from ledger.scoped_mcp import CURRENT_READ, CURRENT_SEARCH, HELP, REVISION, REQUIRED, SAVE_HELP, VERSION, valid_types
+from ledger.scoped_mcp import (CURRENT_READ, CURRENT_SEARCH, HELP, REVISION, REQUIRED, SAVE_HELP, VERSION,
+                               current_search_args, valid_types)
 from ledger import published_pairing
 from ledger.personal_devices import pairing_code
 
@@ -208,6 +209,7 @@ class Profiles:
         specs = {spec["name"]: spec["inputSchema"] for spec in self.tools()}
         if tool not in specs:
             raise ValueError("Unknown MARS tool")
+        args = current_search_args(tool, args)
         schema = specs[tool]
         if (not isinstance(args, dict) or args.keys() - schema["properties"].keys()
                 or set(schema["required"]) - args.keys() or not valid_types(args, schema["properties"])):

@@ -35,7 +35,7 @@ Run `node records.test.mjs` after building to exercise both pages with one data 
 
 ## Integration
 
-The hosted image serves dist at /app/ in hosted mode. Registration mode returns 503 here. Unknown asset and API paths keep their own error statuses. Keep /, /coforge/ routes and the public App manifest on the existing service. A workspace mismatch shows the target UUID for group links. Switch workspaces in CoForge and use Sign in again to keep the link. The portal checks the current workspace before listing spaces, then checks group access before fetching records. The provider still controls workspace selection and consent. No workspace hint is sent.
+The hosted image serves dist at /app/ in hosted mode. Registration mode returns 503 here. Unknown asset and API paths keep their own error statuses. Keep /, /coforge/ routes and the public App manifest on the existing service. For a group or join link, MARS sends the validated workspace UUID as `workspace_hint` and keeps the group route on the server. CoForge controls eligibility, selection and consent. A mismatch shows the target UUID. Use **Choose workspace or switch account** to reopen the authorization page, even with one remembered workspace. The portal checks the current workspace before listing spaces, then checks group access before fetching records.
 
 Use /app/#/w/:workspace/:space/memory, /access or /clients as the last segment. A hash refresh requests /app/ from the server. Identity comes from /coforge/session. Deep links select only spaces in the current user's list. The workspace and member headers are preconditions checked by the service. They cannot confer access.
 

@@ -22,6 +22,13 @@ SAVE_HELP = ("Save a new memory only. Use mars_revise for corrections. Omit requ
              "After withdrawal, use a fresh UUID only for an explicit new save.")
 
 
+def current_search_args(tool, args):
+    """Older clients send an explicit false even when history is not advertised."""
+    if tool == "mars_search" and isinstance(args, dict) and args.get("include_history") is False:
+        return {key: value for key, value in args.items() if key != "include_history"}
+    return args
+
+
 def valid_types(args, fields):
     types = {"string": str, "boolean": bool, "integer": int}
     return all(type(value) is types[fields[k]["type"]] for k, value in args.items())
@@ -66,6 +73,7 @@ def mcp_reply(request, *, space, read, write, revise, history):
     def call(name, args):
         if name not in tools:
             raise ValueError("Unknown or unauthorized MARS tool")
+        args = current_search_args(name, args)
         _, properties, required = tools[name]
         if (not isinstance(args, dict) or args.keys() - properties.keys() or set(required) - args.keys()
                 or not valid_types(args, properties)):

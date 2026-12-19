@@ -73,7 +73,7 @@ def change(db, store, key, edit, event):
         db.execute("DELETE FROM embedding_cache WHERE entry=?", (key,))
 
 
-def revise(store, space, key, data, *, client, scoped=False):
+def revise(store, space, key, data, *, client, scoped=False, connection=None):
     # Only full memory edits support this precondition, never withdrawals or group proposals.
     length = None
     if isinstance(data, dict) and "expected_body_length" in data:
@@ -82,11 +82,11 @@ def revise(store, space, key, data, *, client, scoped=False):
         if data.get("action") != "correct" or type(length) is not int or length < 1:
             raise ValueError("Invalid expected_body_length")
     expected, event, edit = revision_input(data, sources=not scoped)
-    with store.connect(write=True) as db:
+    with store.connect(write=True) if connection is None else nullcontext(connection) as db:
         row = store.need_entry(db, key)
         if row["space"] != space or row["collection"] != "memories":
             raise KeyError("Memory not found")
-        if client == "personal-web" and row["source"]:
+        if client in ("personal-web", "coforge-dm") and row["source"] not in ("", "coforge-dm"):
             raise KeyError("Not a direct personal note")
         if scoped and not db.execute("SELECT 1 FROM scoped_creates WHERE entry=?", (key,)).fetchone():
             raise KeyError("Memory not found")

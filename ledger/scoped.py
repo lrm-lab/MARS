@@ -1,6 +1,6 @@
 """Opt-in, space-scoped memory API and local credential administration."""
 import argparse
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, nullcontext
 from functools import lru_cache
 from hashlib import sha256
 from http.server import ThreadingHTTPServer
@@ -135,6 +135,10 @@ class SpaceCatalog:
     @staticmethod
     def begin_write(db, scope, *related):
         db.execute("BEGIN IMMEDIATE")
+
+    def catalog_view(self, space, records=None):
+        # SQLite stores the catalog in a separate file from every Space.
+        return closing(self.connect())
 
     def locked_records(self, acl, space):
         """Serialize a private operation under an existing catalog write lock."""
@@ -351,15 +355,17 @@ class SpaceCatalog:
         return {"manifest": expected, **modes}
 
 
-def save_memory(store, data):
+def save_memory(store, data, *, source="", connection=None):
     if not isinstance(data, dict):
         raise ValueError("Expected a JSON object")
     if data.keys() - ENTRY_FIELDS - {"request_id"}:
         raise ValueError("Unknown memory field")
     request_id = uuid_argument(data.get("request_id"), "request_id")
     fields = {key: value for key, value in data.items() if key in ENTRY_FIELDS}
+    if source:
+        fields["source"] = source  # Only a trusted adapter can label the original write.
     payload_digest = digest(json.dumps(fields, sort_keys=True, allow_nan=False))
-    with store.connect(write=True) as db:
+    with store.connect(write=True) if connection is None else nullcontext(connection) as db:
         previous = db.execute("SELECT payload_digest, entry FROM scoped_creates WHERE request_id=?",
                               (request_id,)).fetchone()
         if previous:

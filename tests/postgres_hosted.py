@@ -1,4 +1,6 @@
 """Run the same signed-login and published-only contracts against disposable PostgreSQL."""
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
 from contextlib import closing, contextmanager, ExitStack
 import os
 import unittest
@@ -9,6 +11,7 @@ import psycopg
 from psycopg import sql
 
 import agent_invites_smoke
+import delegated_dm_smoke
 import group_pairing_smoke
 import coforge_access_sync_smoke as access
 import coforge_identity_smoke as identity
@@ -19,7 +22,9 @@ import team_source_smoke
 import published_clients_smoke
 import personal_devices_smoke
 from ledger import pg_schema
-from ledger.postgres import PostgresCatalog
+from ledger.postgres import ConnectionPool, PostgresCatalog
+from ledger import delegated_dm
+from scoped_smoke import exchange
 
 
 @contextmanager
@@ -43,11 +48,95 @@ def database():
 
 
 class Contracts(unittest.TestCase):
-    def run_contract(self, case):
+    class PoolCase(delegated_dm_smoke.DelegatedDM):
+        def test_dm_pool_concurrent(self):
+            # The two inserts must hold both pool slots *before* either final status check.
+            # Distinct Spaces avoid serializing on the same advisory lock.
+            inserted = Barrier(2, timeout=3)
+            save = delegated_dm.save_memory
+
+            def meet(*args, **kwargs):
+                item = save(*args, **kwargs)
+                inserted.wait()
+                return item
+
+            def create(user):
+                return exchange(self.host, delegated_dm.ENTRIES, self.token(user),
+                                {"title": "probe", "body": user}, headers={"Idempotency-Key": "probe"})
+
+            pool = self.catalog.pool
+            pool.pop_stats()
+            with patch.object(delegated_dm, "save_memory", meet), ThreadPoolExecutor(2) as workers:
+                results = list(workers.map(create, self.users))
+            codes = [code for code, _ in results]
+            stats = pool.get_stats()
+            print("Concurrent DM", codes, "pool", stats["pool_max"], "checkouts", stats["requests_num"],
+                  "pool errors", stats.get("requests_errors", 0), flush=True)
+            self.assertEqual(codes, [200, 200])
+            self.assertEqual(stats["requests_num"], 4)  # Preflight + write per request.
+            self.assertEqual(stats.get("requests_errors", 0), 0)
+            self.assertEqual(len(self.status.calls), 4)
+            for user, (_, item) in zip(self.users, results):
+                self.assertEqual(item["space"], self.spaces[user])
+                self.assertEqual(self.personal(user, "/"+item["id"])["body"], user)
+
+        def test_dm_owner_changed(self):
+            # Commit an independent directory change after insert, before final authorization.
+            # The existing READ COMMITTED transaction must see it and discard the new note.
+            space = self.spaces["alice"]
+            save = delegated_dm.save_memory
+
+            def update_owner(member):
+                with closing(self.catalog.connect()) as db, db:
+                    self.assertEqual(db.execute("UPDATE browser_personal_spaces SET member=? WHERE space=?",
+                                                (member, space)).rowcount, 1)
+
+            def move(*args, **kwargs):
+                item = save(*args, **kwargs)
+                update_owner("replacement")
+                return item
+
+            with patch.object(delegated_dm, "save_memory", move):
+                self.personal(data=dict(title="private", body="cancelled"), idem="owner", expect=403)
+            update_owner("alice")
+            self.assertEqual(self.personal()["items"], [])
+            saved = self.personal(data=dict(title="new", body="kept"), idem="owner")
+            self.assertEqual(saved["version"], 1)
+
+        def test_dm_pool_single(self):
+            data = dict(title="Solo", body="First")
+            first = self.personal(data=data, idem="solo")
+            self.assertEqual(self.personal(data=data, idem="solo"), first)
+            path = "/"+first["id"]
+            self.personal(suffix=path, data=dict(action="correct", expected_version=1, reason="change", body="Second"))
+            self.assertEqual(self.personal(suffix=path)["body"], "Second")
+            self.assertEqual(self.catalog.pool.get_stats().get("requests_errors", 0), 0)
+
+    def test_dm_one_slot(self):
+        self.run_contract(self.PoolCase("test_dm_pool_single"), size=1)
+
+    def test_dm_two_slots(self):
+        self.run_contract(self.PoolCase("test_dm_pool_concurrent"), size=2)
+
+    def test_dm_recheck_directory(self):
+        self.run_contract(self.PoolCase("test_dm_owner_changed"), size=2)
+
+    def test_dm_one_slot_status_denied(self):
+        self.run_contract(self.PoolCase("test_dm_status_uncached_strict_and_write_rollback"), size=1)
+
+    def test_dm_one_slot_status_timeout(self):
+        self.run_contract(self.PoolCase("test_dm_status_timeout_rolls_back"), size=1)
+
+    def run_contract(self, case, size=None):
         with database() as dsn:
             with psycopg.connect(dsn) as conn:
                 pg_schema.create(conn, pg_schema.CATALOG)
             with ExitStack() as stack:
+                if size:
+                    def small_pool(*args, **kwargs):
+                        return ConnectionPool(*args, **dict(kwargs, min_size=size, max_size=size, timeout=0.5))
+                    stack.enter_context(patch("ledger.postgres.ConnectionPool", small_pool))
+
                 def factory(root, **kwargs):
                     return stack.enter_context(closing(PostgresCatalog(root, dsn, **kwargs)))
 
@@ -58,7 +147,9 @@ class Contracts(unittest.TestCase):
 
 
 def add_contracts():
-    for suite in (group_pairing_smoke.GroupPairing, agent_invites_smoke.Invitations, personal_devices_smoke.PersonalDevices, staging_private_smoke.Trial, login.BrowserLoginSmoke, hosted_search_smoke.HostedSearch,
+    for suite in (delegated_dm_smoke.DelegatedDM, group_pairing_smoke.GroupPairing,
+                  agent_invites_smoke.Invitations, personal_devices_smoke.PersonalDevices,
+                  staging_private_smoke.Trial, login.BrowserLoginSmoke, hosted_search_smoke.HostedSearch,
                   published_clients_smoke.PublishedClients, team_source_smoke.Choice, access.AccessSyncSmoke):
         for method in unittest.defaultTestLoader.getTestCaseNames(suite):
             setattr(Contracts, method, lambda self, cls=suite, name=method: self.run_contract(cls(name)))

@@ -11,7 +11,7 @@ const site = 'https://mars.test'
 const root = '/coforge/personal-spaces'
 const group = { space:'engineering', name:'研发小组', role:'write', owner:true, kind:'shared' }
 const other = { ...group, space:'design', name:'设计小组', role:'read', owner:false }
-const personal = { ...group, space:'mine', name:'个人记录', kind:'user' }
+const personal = { ...group, space:'mine', name:'个人记录', kind:'user', personal_clients:true }
 
 async function check(width, colorScheme) {
   const mobile = width <= 768
@@ -73,7 +73,7 @@ async function check(width, colorScheme) {
       const later = searchParams.get('offset') === '10'
       const mine = {id:'my-note',title:'仅自己可见',space:id,revision:0,excerpt:original}
       let data
-      if (id === 'mine') data = path.endsWith('/my-note') ? {...mine,body:original,source:'Notes'} : {items:[mine],next_offset:null}
+      if (id === 'mine') data = path.endsWith('/my-note') ? {...mine,body:original,version:1,source:mobile?'coforge-dm':'Notes'} : {items:[mine],next_offset:null}
       else {
         assert.ok(req.url().includes('?published=1&'))
         const item = {id:'one',title:id==='design'?'设计稿':later?'第二页':'周五例会 · '+member,
@@ -182,7 +182,14 @@ async function check(width, colorScheme) {
   await note.waitFor({state:'detached'})
   assert.equal(creates.length,2)
   await row.click()
-  await show('Notes')
+  await show(mobile?'coforge-dm':'Notes')
+  if (mobile) {
+    await button('更正个人记忆').click()
+    await note.getByLabel('正文').waitFor()
+    await button('取消').click()
+  } else {
+    assert.equal(await button('更正个人记忆').count(),0)
+  }
   await button('向小组发布结论').click()
   const dialog = page.getByRole('dialog')
   await dialog.locator('select').selectOption(group.space)

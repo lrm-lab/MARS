@@ -61,7 +61,7 @@ def authorized(catalog, space, token):
 
 
 def snapshot(store, space, key, query):
-    """Only direct, current personal notes. Never include links or underlying message text."""
+    """Current notes with a creation receipt, from the owner or a delegated DM. No raw threads."""
     def view(item):
         fields = ("id", "title", "body", "excerpt", "updated_at")
         return {**{k: item[k] for k in fields if k in item}, "space": space,
@@ -73,7 +73,7 @@ def snapshot(store, space, key, query):
             if query:
                 raise ValueError("Current records only")
             row = db.execute("""SELECT id, title, body, updated_at FROM entries e
-                WHERE e.id=? AND e.space='default' AND e.collection='memories' AND e.source=''
+                WHERE e.id=? AND e.space='default' AND e.collection='memories' AND e.source IN ('','coforge-dm')
                   AND EXISTS (SELECT 1 FROM scoped_creates WHERE entry=e.id)""", (key,)).fetchone()
             if not row:
                 raise KeyError(key)

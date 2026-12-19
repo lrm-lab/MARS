@@ -83,6 +83,27 @@ class PublishedClients(TestCase):
         self.catalog.published_clients = False
         self.assertEqual(exchange(self.host, self.path, second["token"])[0], 404)
 
+    def test_legacy_false_only_searches_current_publications(self):
+        self.catalog.published_clients = True
+        grant = self.issue("Pi")
+        root = Path(self.enterContext(TemporaryDirectory()))
+        cfg = profile(root, self.host, "pi", {"group": (grant, False)})
+        key = self.publish("Monday")
+        self.assertEqual(self.publish("Friday"), key)
+        search = ("mars_search", dict(space="group", q="Plan", include_history=False))
+        _, (current, legacy, past, version) = call_tools(cfg, [
+            ("mars_search", dict(space="group", q="Plan")), search,
+            ("mars_search", dict(space="group", q="Plan", include_history=True)),
+            ("mars_read", dict(space="group", id=key, version=1))])
+        self.assertEqual(current, legacy)
+        self.assertEqual([row["provenance"]["revision"] for row in legacy["items"]], [2])
+        self.assertNotIn("Monday", json.dumps(legacy))
+        self.assertIsInstance(past, str)
+        self.assertIsInstance(version, str)
+        self.viewer.revoke(self.space, grant["credential"])
+        _, (revoked,) = call_tools(cfg, [search])
+        self.assertIn("HTTP 403", revoked)
+
     def test_revocation_during_search(self):
         self.catalog.published_clients = True
         client = self.issue("Pi")

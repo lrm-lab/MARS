@@ -823,15 +823,17 @@ class ScopedHandler(JsonHandler):
         cookie = self.headers.get("Cookie", "")
         if self.command == "GET" and path == CALLBACK:
             params = parse_qs(raw_query, keep_blank_values=True, max_num_fields=6)
-            if "return_to" in params or "error" in params or any(len(values) != 1 for values in params.values()):
+            if {"return_to", "retry_to", "error"} & params.keys() or any(len(values) != 1 for values in params.values()):
                 raise LoginDenied("Invalid CoForge callback")
             session, target = login.finish(cookie, params.get("state", [None])[0], params.get("code", [None])[0])
             self.result(303, {}, headers={"Location": target or self.login_destination, "Set-Cookie": session})
         elif self.command == "GET" and path == LOGIN and (not raw_query or self.login_destination == "/app/"):
             params = parse_qs(raw_query, keep_blank_values=True, strict_parsing=True, max_num_fields=1)
-            if params.keys() - {"return_to"}:
+            if params.keys() - {"return_to", "retry_to"}:
                 raise RequestError(404, "Endpoint not found")
-            location, state_cookie = login.begin(params.get("return_to", [None])[0])
+            retry = "retry_to" in params
+            target = params.get("retry_to" if retry else "return_to", [None])[0]
+            location, state_cookie = login.begin(target, select_account=retry)
             self.result(302, {}, headers={"Location": location, "Set-Cookie": state_cookie})
         elif self.command == "GET" and path == SESSION and not raw_query:
             self.result(200, {"user": login.current(cookie)})

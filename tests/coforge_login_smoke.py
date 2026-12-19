@@ -182,6 +182,8 @@ class BrowserLoginSmoke(unittest.TestCase):
             status, headers, _ = self.fetch("/")
             self.assertEqual((status, headers["Location"]), (302, "/app/"))
             flow, callback = self.begin()
+            self.assertNotIn("workspace_hint", self.provider.redirect)
+            self.assertNotIn("prompt", self.provider.redirect)
             status, headers, _ = self.fetch(callback, cookie=flow)
             self.assertEqual((status, headers["Location"]), (303, "/app/"))
             cookie = headers["Set-Cookie"].split(";", 1)[0]
@@ -201,12 +203,36 @@ class BrowserLoginSmoke(unittest.TestCase):
                 auth = self.provider.redirect
                 self.assertEqual(auth["redirect_uri"], [ORIGIN + CALLBACK])
                 self.assertEqual(set(auth), {"client_id", "redirect_uri", "response_type", "scope", "state",
-                                             "nonce", "code_challenge_method", "code_challenge"})
-                self.assertNotIn(workspace, str(auth))
+                                             "nonce", "code_challenge_method", "code_challenge", "workspace_hint"})
+                self.assertEqual(auth["workspace_hint"], [workspace])
                 self.assertNotIn(group, str(auth))
                 status, headers, _ = self.fetch(callback, cookie=flow)
                 self.assertEqual((status, headers["Location"]), (303, target))
                 self.assertEqual(self.fetch(callback, cookie=flow)[0], 401)
+
+    def test_group_retry_requests_account_selection_without_binding_identity(self):
+        from deploy.hosted import HostedHandler
+        workspace, group = str(uuid4()), str(uuid4())
+        target = f"/app/#/w/{workspace}/{group}/graph"
+        query = urlencode({"retry_to": target})
+        with scoped_server(self.catalog, manifest(ORIGIN), browser_login=self.login, handler=HostedHandler) as endpoint:
+            self.endpoint = endpoint
+            for invalid in ("retry_to=", "retry_to=/app/", query + "&" + query,
+                            query + "&" + urlencode({"return_to": target}),
+                            query + "&prompt=none", query + "&workspace_hint=" + workspace):
+                self.assertEqual(self.fetch(LOGIN + "?" + invalid)[0], 400)
+            self.assertFalse(self.login.flows)
+            flow, callback = self.begin(LOGIN + "?" + query)
+            auth = self.provider.redirect
+            self.assertEqual(auth["workspace_hint"], [workspace])
+            self.assertEqual(auth["prompt"], ["select_account"])
+            self.assertNotIn(group, str(auth))
+            self.assertEqual(self.fetch(callback + "&" + query, cookie=flow)[0], 401)
+            status, headers, _ = self.fetch(callback, cookie=flow)
+            self.assertEqual((status, headers["Location"]), (303, target))
+            cookie = headers["Set-Cookie"].split(";", 1)[0]
+            self.assertEqual(self.fetch(SESSION, cookie=cookie)[2]["user"]["workspace_id"], "workspace-a")
+            self.assertEqual(self.fetch(callback, cookie=flow)[0], 401)
 
     def test_hosted_login_rejects_bad_routes_and_callback_substitution(self):
         from deploy.hosted import HostedHandler

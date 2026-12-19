@@ -13,6 +13,8 @@ npm test
 
 The hosted image redirects the root to `/app/`. Ordinary sign-in returns there. For a group page or join link with canonical workspace and space UUIDs, the portal supplies an internal `return_to` path to the MARS login endpoint. The server binds it to the one-time five-minute flow. A callback in another tab works if the same browser still has the flow cookie. A new sign-in replaces that cookie. Other invitations still use the original tab. A legacy `#workspace=…&member=…&kind=…&role=…` link suggests a user or ordinary Agent only. The owner must choose a group and confirm. App read grants remain separate. New `#/join/…` links let a person ask for owner approval.
 
+For group links, the server derives CoForge's optional `workspace_hint` from the validated workspace UUID. It keeps the group and route in MARS. A remembered eligible workspace can open directly. If CoForge returns a different workspace, or the group is missing from the signed-in account's spaces, the retry link uses `retry_to` instead of `return_to`. It accepts the same routes and sets `prompt=select_account` to show the authorization page even for a single remembered workspace. Sign out there to use another account. Only the returned identity and current grants determine access.
+
 Chromium tests exercise the built assets with simulated API responses. A second test runs Python 3 and the hosted handler on loopback with two synthetic identities and a temporary SQLite catalog. It enables published-only device grants in that fixture. They cover 390 and 1440 px, keyboard and touch, both themes, old invitations, account changes, late replies and deep links. Set MARS_SHOTS to an existing directory to save screenshots.
 
 ## Personal Web entry

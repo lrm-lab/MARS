@@ -52,6 +52,8 @@ file is readable by container UID 10001 under the host's user namespace mapping.
 Add `-f deploy/hosted.compose.yaml` after the base file. Validate both files together
 before switching modes. The service refuses to start in hosted mode without the file.
 Verify the manifest, the temporary redirect from `/` to `/app/`, and a real login in the intended Workspace. Ordinary sign-in returns to /app/. A group link also restores the validated route when the callback uses the same browser cookie within five minutes. Keep login and callback on the same replica. Check both a permitted group and a revoked account.
+Verify CoForge supports `workspace_hint` and `prompt=select_account`. Test both a previously approved target among multiple workspaces and a single wrong account. On retry, sign out on the authorization page and return with the right account. Confirm an account outside the group still cannot read it.
+Before rollout, check isolated gateway access and error logs with synthetic login and callback queries on both success and upstream refusal. Omit the request URI from both log streams where necessary.
 The standard App needs no MARS-specific settings in CoForge Web or Daemon.
 Installation leaves native memory unchanged. The Agent must choose one permitted Space for each read.
 

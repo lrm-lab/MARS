@@ -96,7 +96,7 @@ function Workspace({t, refresh, join, privateSource, pair}: {pair?:boolean; t: T
       : t('无法加载空间，请检查网络','Unable to load spaces. Check your connection.')
     return <main className="notice" role="alert"><CircleAlert/><h1>{message}</h1>
       {status === 401 ? <>
-        <a className="primary" href={login || '/coforge/login'} onClick={login ? undefined : rememberRoute}>{t('使用 CoForge 登录','Sign in with CoForge')}</a>
+        <a className="primary" href={login?.initial || '/coforge/login'} onClick={login ? undefined : rememberRoute}>{t('使用 CoForge 登录','Sign in with CoForge')}</a>
         <Button onPress={refresh}>{t('已登录，重新加载','Signed in? Reload')}</Button>
       </>
         : <Button className="primary" onPress={refresh}>{t('重新加载','Reload')}</Button>}</main>
@@ -110,7 +110,7 @@ function Workspace({t, refresh, join, privateSource, pair}: {pair?:boolean; t: T
       return <main className="notice" role="alert"><h1>{t('请在本机登录正确的账号后让 Agent 重新发起配对。','Sign in locally with the right account and ask the agent to restart pairing.')}</h1>{back}</main>
     return <DeviceReview user={user} space={target} t={t} device={localDevice}/>
   }
-  const retry = login && <a className="primary" href={login}>{t('重新登录 CoForge','Sign in again with CoForge')}</a>
+  const retry = login && <a className="primary" href={login.retry}>{t('选择工作区或切换账号','Choose workspace or switch account')}</a>
   if (params.workspace && params.workspace !== user.workspace_id)
     return <main className="notice" role="alert">
       <h1>{t('此链接属于其他工作区','This link belongs to another workspace')}</h1>
@@ -119,8 +119,8 @@ function Workspace({t, refresh, join, privateSource, pair}: {pair?:boolean; t: T
           <dt>{t('当前工作区','Current workspace')}</dt><dd>{user.workspace_slug || user.workspace_id}</dd>
           <dt>{t('目标工作区 ID','Target workspace ID')}</dt><dd>{params.workspace}</dd>
         </dl>
-        <p>{t('请在 CoForge 切换到目标工作区，再重新登录。系统会保留这条链接。',
-          'Switch to the target workspace in CoForge and sign in again. We’ll keep this link.')}</p>
+        <p>{t('请在 CoForge 选择目标工作区。若账号不对，请在授权页退出后换账号登录。',
+          'Choose the target workspace in CoForge. To switch accounts, sign out on the authorization page and sign in again.')}</p>
         {retry}
       </>}
       {back}
@@ -159,7 +159,7 @@ function Workspace({t, refresh, join, privateSource, pair}: {pair?:boolean; t: T
   if (login && !space)
     return <main className="notice" role="alert">
       <h1>{t('页面不存在或无权访问','Page missing or access denied')}</h1>
-      <p>{t('请确认登录的账号是否有权访问此小组。','Check that your account has access to this group.')}</p>
+      <p>{t('请确认账号有权访问此小组。换账号时，请在 CoForge 授权页退出后重新登录。','Check your group access. To switch accounts, sign out on the CoForge authorization page and sign in again.')}</p>
       {retry}{back}
     </main>
   if (!items.length) return <main className="notice"><h1>{t('还没有可用空间','No spaces yet')}</h1>

@@ -9,7 +9,8 @@ export function groupLogin(workspace?:string, space?:string, page?:string) {
   if (page && !['memory','graph','access','clients'].includes(page)) return
   const ids = workspace.toLowerCase()+'/'+space.toLowerCase()
   const target = '/app/#/'+(page ? 'w/'+ids+'/'+page : 'join/'+ids)
-  return '/coforge/login?return_to='+encodeURIComponent(target)
+  const path = encodeURIComponent(target)
+  return {initial:'/coforge/login?return_to='+path, retry:'/coforge/login?retry_to='+path}
 }
 
 export function rememberRoute() {

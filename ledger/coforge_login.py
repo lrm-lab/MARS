@@ -23,10 +23,11 @@ FLOW_COOKIE = "__Host-mars_flow"
 SESSION_COOKIE = "__Host-mars_session"
 OPAQUE = re.compile(r"[a-zA-Z0-9_-]{43}")
 # These are portal navigation hints only. Never accept URLs, arbitrary
-# fragments (notably device codes), or parameters for the identity provider.
+# fragments (notably device codes), or arbitrary provider parameters.
 _ROUTE_ID = r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"
 GROUP_RETURN = re.compile(
-    rf"/app/#/(?:w/{_ROUTE_ID}/{_ROUTE_ID}/(?:memory|graph|access|clients)|join/{_ROUTE_ID}/{_ROUTE_ID})"
+    rf"/app/#/(?:w/(?P<space_ws>{_ROUTE_ID})/{_ROUTE_ID}/(?:memory|graph|access|clients)"
+    rf"|join/(?P<join_ws>{_ROUTE_ID})/{_ROUTE_ID})"
 )
 FLOW_SECONDS = 300
 SESSION_SECONDS = 3600
@@ -80,8 +81,9 @@ class BrowserLogin:
                 raise OSError("Login capacity temporarily unavailable")
             collection[key] = (expires, data)
 
-    def begin(self, return_to=None):
-        if return_to is not None and not GROUP_RETURN.fullmatch(return_to):
+    def begin(self, return_to=None, *, select_account=False):
+        target = GROUP_RETURN.fullmatch(return_to) if return_to is not None else None
+        if (return_to is not None or select_account) and not target:
             raise ValueError("Invalid group return path")
         state = token_urlsafe(32)
         nonce = token_urlsafe(32)
@@ -91,6 +93,12 @@ class BrowserLogin:
                   "response_type": "code", "scope": "openid profile identity", "state": state,
                   "nonce": nonce, "code_challenge_method": "S256",
                   "code_challenge": base64url(sha256(verifier.encode()).digest())}
+        if target:
+            # Only suggest a workspace. The provider chooses from eligible memberships.
+            params["workspace_hint"] = target["space_ws"] or target["join_ws"]
+            if select_account:
+                # A single remembered workspace can otherwise redirect to the same wrong identity.
+                params["prompt"] = "select_account"
         return self.verifier.issuer + "/auth?" + urlencode(params), set_cookie(FLOW_COOKIE, state, FLOW_SECONDS)
 
     def provider(self, path, authorization, data=None):

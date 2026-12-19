@@ -43,7 +43,7 @@ async function check(width, colorScheme) {
     if (path === '/') return route.fulfill({status:302,headers:{location:'/app/'}})
     if (path === '/coforge/login') {
       status = 200
-      return route.fulfill({status:303,headers:{location:new URL(req.url()).searchParams.get('return_to') || '/app/'}})
+      return route.fulfill({status:303,headers:{location:new URL(req.url()).searchParams.get('return_to') || new URL(req.url()).searchParams.get('retry_to') || '/app/'}})
     }
     if (assets.has(path)) return route.fulfill({path:resolve(assets.get(path))})
     if (path === '/coforge/session') return route.fulfill({status, json:status === 200 ?
@@ -112,6 +112,8 @@ async function check(width, colorScheme) {
   items = []
   await page.getByRole('button',{name:'Reload'}).click()
   await show('Page missing or access denied')
+  const retry = page.getByRole('link',{name:'Choose workspace or switch account'})
+  assert.equal(await retry.getAttribute('href'),'/coforge/login?retry_to='+encodeURIComponent(deep.slice(site.length)))
   await page.getByText('Show available spaces').click()
   await show('No spaces yet')
   items = [group,other]
@@ -119,8 +121,7 @@ async function check(width, colorScheme) {
   await page.goto(mismatched)
   await show('This link belongs to another workspace')
   await show(member)
-  const retry = page.getByRole('link',{name:'Sign in again with CoForge'})
-  assert.equal(await retry.getAttribute('href'),'/coforge/login?return_to='+encodeURIComponent(mismatched.slice(site.length)))
+  assert.equal(await retry.getAttribute('href'),'/coforge/login?retry_to='+encodeURIComponent(mismatched.slice(site.length)))
   await fits()
   await checkTargets()
   await page.goto(deep.replace(workspace,'other'))

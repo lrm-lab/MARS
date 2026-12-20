@@ -1,6 +1,8 @@
 """Agent-facing discovery for the optional MARS CoForge App."""
 from urllib.parse import urlsplit
 
+from .read_guidance import ANSWER, SEARCH
+
 MANIFEST_PATH = "/.well-known/coforge-agent-manifest.json"
 APP_PREFIX = "/coforge/actions"
 TEXT = {"type": "string"}
@@ -15,11 +17,12 @@ def manifest(origin):
     origin = origin.rstrip("/")
     specs = [
         ("spaces.list", "List the team Spaces available to this Agent.", "/spaces", {}, []),
-        ("memory.search", "Search approved team memory in one permitted Space.", "/spaces/{space}/entries",
+        ("memory.search", "Search approved team memory in one permitted Space." + SEARCH, "/spaces/{space}/entries",
          {"space": ID, "q": {**TEXT, "maxLength": 400},
           "limit": {"type": "integer", "minimum": 1, "maximum": 50},
           "offset": {"type": "integer", "minimum": 0}}, ["space"]),
-        ("memory.read", "Read a memory and its available provenance.",
+        ("memory.read", "Read a memory and its available provenance." + ANSWER +
+         " Cite the returned citation URL and revision. Recheck changed references.",
          "/spaces/{space}/entries/{id}", {"space": ID, "id": ID,
                                            "revision": {"type": "integer", "minimum": 1}}, ["space", "id"]),
     ]

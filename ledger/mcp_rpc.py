@@ -1,6 +1,8 @@
 """JSON-RPC tool dispatch shared by the legacy stdio and scoped HTTP transports."""
 import json
 
+from .read_guidance import cited, describe
+
 
 SUPPORTED_VERSIONS = {"2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"}
 TEXT = {"type": "string"}
@@ -37,10 +39,11 @@ def respond(request, *, list_tools, call_tool, server_name):
     elif method == "ping":
         result = {}
     elif method == "tools/list":
-        result = {"tools": list_tools()}
+        result = {"tools": [describe(tool) for tool in list_tools()]}
     elif method == "tools/call":
         try:
-            output = call_tool(params["name"], params.get("arguments") or {})
+            name, args = params["name"], params.get("arguments") or {}
+            output = cited(name, args, call_tool(name, args))
             result = {"content": [{"type": "text", "text": json.dumps(output, ensure_ascii=False)}]}
         except (OSError, ValueError, KeyError, TypeError) as error:
             result = {"content": [{"type": "text", "text": str(error)}], "isError": True}

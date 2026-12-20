@@ -968,6 +968,11 @@ class ScopedHandler(JsonHandler):
                     if viewer.require_space(db, space)["kind"] != "shared":
                         raise KeyError(space)
             data = self.group_graph(space, raw_query, check, child, portal=True)
+        elif resource == "entries" and child and raw_query == "review" and self.command == "POST":
+            if not expected or not member:
+                raise RequestError(412, "Confirm the current account and workspace")
+            from .owner_history import review
+            data = review(viewer, space, child, self.read_memory())
         elif resource == "entries" and self.command == "GET":
             with closing(catalog.connect()) as db:
                 kind = viewer.require_space(db, space)["kind"]

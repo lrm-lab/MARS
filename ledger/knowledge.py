@@ -153,7 +153,10 @@ class Knowledge:
                 LEFT JOIN knowledge_profiles p ON p.entry=e.id AND p.stamp=e.updated_at
                 WHERE e.space=? AND e.collection='memories' AND (?=0 OR NOT EXISTS (
                     SELECT 1 FROM consolidated_memories d WHERE d.duplicate=e.id))
-                ORDER BY e.created_at,e.id""", (space, active_only))]
+                ORDER BY e.created_at,e.id""", (space, int(active_only)))]
+        return self.collect(items, axis, cutoff)
+
+    def collect(self, items, axis, cutoff):
         by_id, names, aliases, mentions, relations, claims = {}, {}, defaultdict(set), defaultdict(set), [], []
         for item in items:
             if cutoff and (event_clock(item)[0] if axis == "event" else item["updated_at"]) > cutoff:
@@ -249,11 +252,11 @@ class Knowledge:
             if recorded_until:
                 # Old databases have no review timestamps. Never backdate an
                 # undated judgment into a recorded-time snapshot.
-                reviews = dict(db.execute("""SELECT e.conflict,e.resolution FROM review_events e
+                reviews = {r[0]: r[1] for r in db.execute("""SELECT e.conflict,e.resolution FROM review_events e
                     JOIN knowledge_resolutions r ON r.id=e.conflict
-                    WHERE r.space=? AND e.changed_at<=? ORDER BY e.changed_at""", (space, recorded_until)))
+                    WHERE r.space=? AND e.changed_at<=? ORDER BY e.changed_at""", (space, recorded_until))}
             else:
-                reviews = dict(db.execute("SELECT id,resolution FROM knowledge_resolutions WHERE space=?", (space,)))
+                reviews = {r[0]: r[1] for r in db.execute("SELECT id,resolution FROM knowledge_resolutions WHERE space=?", (space,))}
         if proposed:
             reviews.update([proposed])
         order = {key: evidence_order(item) for key, item in by_id.items()}
@@ -293,18 +296,18 @@ class Knowledge:
             row["revision"] = tokens[row["fact_id"]]
         return visible
 
-    def review(self, space, identifier, resolution, *, preview=False, expected=None):
+    def review(self, space, identifier, resolution, *, preview=False, expected=None, connection=None, entry=None):
         if resolution not in ("open", "newer_current", "older_current", "separate_contexts"):
             raise ValueError("Unknown conflict resolution")
         # Serialize the graph check with the write, including decisions on other
         # edges. Checking just the two record revisions permits concurrent cycles.
-        with self.store.connect(write=not preview) as db:
-            if preview:
+        with self.store.connect(write=not preview) if connection is None else nullcontext(connection) as db:
+            if preview and connection is None:
                 db.execute("BEGIN")
             items, *_, claims = self.read(space, active_only=True, connection=db)
             before = self.conflicts(space, items, claims, connection=db)
             match = next((row for row in before if row["id"] == identifier), None)
-            if not match:
+            if not match or (entry and not any(c["entry"] == entry and c["fact_id"] == match["fact_id"] for c in claims)):
                 raise KeyError("分歧已变化或被后续判断解决，请刷新。")
             token = match["revision"]
             if expected is not None and expected != token:
@@ -323,13 +326,14 @@ class Knowledge:
                        (identifier, datetime.now(timezone.utc).isoformat(timespec="microseconds"), resolution))
         return next((row for row in after if row["id"] == identifier), {**match, "resolution": resolution})
 
-    def timeline(self, space, *, entry="", axis="event", until="", query="", offset=0):
+    def timeline(self, space, *, entry="", axis="event", until="", query="", offset=0, connection=None):
         if axis not in ("event", "recorded"):
             raise ValueError("Unknown timeline axis")
         cutoff = event_timestamp(until)
         offset = max(0, int(offset))
-        with self.store.connect() as db:
-            db.execute("BEGIN")
+        with self.store.connect() if connection is None else nullcontext(connection) as db:
+            if connection is None:
+                db.execute("BEGIN")
             items, *_, claims = self.read(space, active_only=True, connection=db, axis=axis, cutoff=cutoff)
             selection = claims
             if entry and cutoff and entry not in items:

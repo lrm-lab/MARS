@@ -429,6 +429,118 @@ class BrowserLoginSmoke(unittest.TestCase):
         return jwt.encode(claims, self.provider.signing, algorithm="ES256",
                           headers={"typ": "at+jwt", "kid": "fixture"})
 
+    def test_owner_facts_pagination_and_isolation(self):
+        owner = self.browser("writer")
+        self.catalog.personal_accounts = {("workspace-a","writer")}
+        def note(name,value):
+            space = owner("",dict(name=name))["space"]
+            body = "\n".join(f"North | field{i} = {value}" for i in range(13))
+            path = f"/{space}/entries"
+            key = owner(path,dict(request_id=str(uuid4()),title="Shared title",body=body))["id"]
+            return path+"/"+key+"?review"
+        path = note("First","A")
+        note("Second","Excluded")
+        request = dict(action="timeline",head=1,axis="recorded",offset=0,until="")
+        first, second = owner(path,request), owner(path,dict(request,offset=12))
+        self.assertEqual((first["total"],len(first["items"]),len(second["items"])),(13,12,1))
+        self.assertEqual(len({f["id"] for f in first["items"]+second["items"]}),13)
+        self.assertNotIn("Excluded",json.dumps([first,second]))
+
+    def test_owner_restore_private_history(self):
+        owner, reader = self.browser("owner"), self.browser("reader")
+        self.catalog.personal_accounts = {("workspace-a","owner"), ("workspace-a","reader")}
+        space = owner("", dict(name="Private"))["space"]
+        group = owner("", dict(name="Public", kind="shared"))["space"]
+        owner(f"/{group}/members", dict(member="reader",role="read"))
+        path = f"/{space}/entries"
+        note = owner(path, dict(title="Original",body="Atlas | owner = Alice",request_id=str(uuid4())))["id"]
+        route = path+"/"+note
+        owner(route, dict(action="correct", reason="Update", expected_version=1, title="Second", body="张"*30000))
+        review = route+"?review"
+        compare = dict(action="compare", head=2, version=1)
+        before = owner(review, compare)
+        self.assertEqual(before["previous"]["title"], "Original")
+        self.assertEqual(len(before["current"]["body"]), 30000)
+        self.assertEqual(owner(route)["version"],2)
+        restore = dict(compare, action="restore",confirmation=before["confirmation"])
+        for other in (reader, owner):
+            other(f"/{group}/entries/{note}?review", compare, expected=404)
+        reader(review, compare, expected=404)
+        owner(review, compare, member=None, expected=412)
+        owner(review, compare, member="reader", expected=412)
+        owner(review, dict(restore,body="Tamper"), expected=400)
+        owner(review, dict(restore,confirmation="changed"), expected=409)
+        self.catalog.personal_accounts = set()
+        owner(review, restore, expected=404)
+        self.catalog.personal_accounts = {("workspace-a","owner")}
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(2) as pool:
+            attempts = list(pool.map(lambda _: owner(review, restore, expected=(200,409)), range(2)))
+        self.assertEqual([a["version"] for a in attempts if "version" in a], [3])
+        self.assertEqual(owner(route)["body"], "Atlas | owner = Alice")
+        owner(review, restore, expected=409)
+        self.assertEqual(owner(review,dict(compare,head=3,version=2))["previous"], dict(
+            before["current"], recorded_until=owner(route)["updated_at"]))
+        owner(route, dict(action="withdraw", reason="Remove", expected_version=3))
+        owner(review, dict(compare,head=4), expected=404)
+
+    def test_owner_recorded_replay_and_conflict(self):
+        from unittest.mock import patch
+        owner = self.browser("writer")
+        self.catalog.personal_accounts = {("workspace-a","writer")}
+        space = owner("", dict(name="Private"))["space"]
+        path = f"/{space}/entries"
+        def moment(day):
+            return f"2022-01-{day:02}T08:00:00.000000+00:00"
+        def save(day,name):
+            with patch("ledger.store.now",return_value=moment(day)):
+                return owner(path,dict(title=name,body="Atlas | owner = "+name,request_id=str(uuid4())))["id"]
+        first = save(2,"Ada")
+        second = save(4,"Ben")
+        route = path+"/"+first
+        with patch("ledger.store.now",return_value=moment(6)):
+            owner(route,dict(action="correct",body="Atlas | owner = Carol",reason="Update",expected_version=1))
+        review = route+"?review"
+        timeline = dict(action="timeline",head=2,axis="recorded",until="",offset=0)
+        def facts(day):
+            return owner(review,dict(timeline,until=moment(day)))
+        self.assertEqual(facts(1)["items"],[])
+        self.assertEqual(facts(2)["items"][0]["values"],["Ada"])
+        self.assertEqual(facts(4)["selected"]["version"],1)
+        self.assertEqual(set(facts(4)["items"][0]["values"]),{"Ada","Ben"})
+        self.assertEqual(facts(6)["selected"]["version"],2)
+        self.assertEqual(set(facts(6)["items"][0]["values"]),{"Carol","Ben"})
+        owner(review, dict(timeline,until="2022-01-04"), expected=400)
+        owner(review, dict(timeline,axis="bad"), expected=400)
+        self.assertEqual(owner(review,dict(timeline,axis="event",until=moment(2)))["items"],[])
+        def choose(resolution):
+            pair = owner(review,timeline)["items"][0]["conflicts"][0]
+            args = dict(action="preview",head=2,conflict=pair["id"],revision=pair["revision"],resolution=resolution)
+            result = owner(review,args)
+            return dict(args,action="resolve",confirmation=result["confirmation"])
+        apply = choose("newer_current")
+        self.assertTrue(owner(review,timeline)["items"][0]["disputed"])
+        owner(review,dict(apply,resolution="older_current"),expected=409)
+        owner(review,apply)
+        self.assertEqual(owner(review,timeline)["items"][0]["values"],["Carol"])
+        owner(review,apply,expected=409)
+        self.assertTrue(facts(6)["items"][0]["disputed"])
+        owner(review,choose("open"))
+        self.assertTrue(owner(review,timeline)["items"][0]["disputed"])
+        earlier = choose("older_current")
+        owner(review, earlier)
+        self.assertEqual(owner(review,timeline)["items"][0]["values"],["Ben"])
+        owner(review,choose("open"))
+        owner(review,earlier,expected=409)
+        owner(review,choose("separate_contexts"))
+        self.assertFalse(owner(review,timeline)["items"][0]["disputed"])
+        self.assertEqual(set(owner(review,timeline)["items"][0]["values"]),{"Carol","Ben"})
+        owner(review,choose("open"))
+        stale = choose("separate_contexts")
+        owner(path+"/"+second,dict(action="withdraw",reason="Remove",expected_version=1))
+        owner(review,stale,expected=409)
+        self.assertNotIn("Ben", json.dumps(facts(4)))
+
     def test_hosted_graph_publication_clocks(self):
         from unittest.mock import patch
         owner, viewer = self.browser("writer"), self.browser("reader")
@@ -951,6 +1063,8 @@ class BrowserLoginSmoke(unittest.TestCase):
         self.assertTrue(commit(withdrawal)["withdrawn"])
         reader(entries+"/"+key,expected=404)
         self.assertFalse(reader(entries+"?q=Weekly")["items"])
+        self.catalog.personal_accounts = {("workspace-a","human-b")}
+        reader(entries+"/"+key+"?review",dict(action="compare",head=3,version=1),expected=404)
         audit = dict(target=group,history=True)
         reader(route,audit,expected=404)
         history = owner(route,audit)

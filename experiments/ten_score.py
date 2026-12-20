@@ -2,7 +2,7 @@
 
 import re
 
-from ten_cases import answer_grade, contains
+from ten_cases import answer_grade, contains, obsolete_terms
 
 
 def safe(text):
@@ -27,19 +27,22 @@ _PROGRESS = re.compile(
 # Free-form complements could hide an early (even incorrect) answer.
 _LOOKUP = re.compile(
     r"(?:(?:我|让我)?(?:来|会|将)?(?:先|再|正在)?(?:在\s*MARS\s*中)?"
-    r"(?:查|查询|搜索|检索|核实|核对|查看|读取|打开)(?:一下)?\s*"
-    r"(?:MARS\s*中?的?)?(?:样本|订单|取件单|交接单|记录)?\s*"
+    r"(?:查|查找|查询|搜索|检索|核实|核对|查看|读取|打开)(?:一下)?\s*"
+    r"(?:MARS\s*中?的?)?(?:与|和|关于)?\s*(?:样本|订单|取件单|交接单|记录|活动)?\s*"
     r"(?P<subject>[A-Z][A-Z0-9-]{2,})?\s*(?:的)?"
-    r"(?:信息|存放位置|位置|相关记录|现有记录|原文|(?:周报|报告|项目)?(?:语言|提交)?(?:要求|规定))"
+    r"(?:信息|存放位置|位置|相关的?记录|现有记录|原文|(?:周报|报告|项目)?(?:语言|提交)?(?:要求|规定))?"
     r"(?:，以(?:找到|了解|核对)相关的?(?:计划|项目)?背景)?"
     r"|(?:I(?:'ll| will)|Let me) (?:search|check|look up)(?: MARS)?"
     r"(?: for)?(?: the)?(?: (?P<ref>[A-Z][A-Z0-9-]{2,}))?"
-    r"(?: (?:parcel|order|delivery|project))?(?: records?| details| information)?"
+    r"(?: (?:parcel|package|order|delivery|project|event))?(?: (?:pickup|delivery))?"
+    r"(?: records?| details| information)?"
+    r"|(?:下面|接下来|现在|然后)(?:我会|我将)?(?:查看|核对|读取|打开)"
+    r"(?:这条|这些|相关的?)?记录(?:对应)?的?原文"
     r"|(?:已经|已)?(?:找到|查到|检索到)[一二两三四五六七八九十\d]+条(?:相关)?记录"
     r"[。，,]\s*(?:现在|正在|接下来)?打开(?:原文(?:进行)?核实|核实原文)"
     r"|第[一二两三四五六七八九十\d]+条记录只(?:给出|提供)了(?:储物柜|编号|位置|线索)"
     r"[，,]接下来(?:我)?(?:要|需要)(?:找到|查找|核对)(?:楼层|位置|编号)的(?:映射)?信息)"
-    r"[.。!！…]*",
+    r"[.。!！…:：]*",
     re.IGNORECASE,
 )
 
@@ -54,6 +57,29 @@ def progress(case, text):
     # References are allowed only if the question already contains the whole code.
     codes = re.findall(r"[A-Za-z0-9-]+", case.get("question", ""))
     return all(code in codes for code in match.groups() if code)
+
+
+def segment_kind(case, text):
+    """Only skip explicit process descriptions without answers or citations."""
+    question = case.get("question", "")
+    # Ignore subject identifiers already present in the query when looking for values.
+    content = text
+    for code in re.findall(r"[A-Za-z][A-Za-z0-9-]{2,}", question):
+        content = content.replace(code, "")
+    if any(
+        term in content and term not in question
+        for group in case["targets"]
+        for term in group
+    ) or re.search(
+        r"\d{1,2}:\d{2}|[a-f0-9]{8}-[a-f0-9]{4}-|(?:版本|version|\bv)\s*\d+"
+        r"|答案是|结论是|地点在|位于|时间为|(?:\banswer|\blocation) is\b",
+        content,
+        re.IGNORECASE,
+    ):
+        return "answer"
+    if progress(case, text):
+        return "progress"
+    return "review"
 
 
 def cites(text, key, version):
@@ -71,20 +97,30 @@ def cites(text, key, version):
     return bool(versions) and all(int(v) == version for v in versions)
 
 
-def first_evidence(case, answer, calls, active, required, reads, issues):
+def first_evidence(case, answer, calls, active, required, reads, issues, allowed):
     counts = [i for i, _ in answer]
     valid = all(
         type(i) is int and 0 <= i <= len(calls) for i in counts
     ) and counts == sorted(counts)
     if not valid:
         issues.append("invalid_event_order")
+    kinds = [segment_kind(case, text) for _, text in answer]
     pos = next(
-        (i for i, (_, text) in enumerate(answer) if not progress(case, text)),
+        (i for i, kind in enumerate(kinds) if kind != "progress"),
         None,
     )
     if pos is None:
         issues.append("no_substantive_answer")
-        return {"segment": None, "grade": "unknown", "evidence": []}
+        return {"segment": None, "grade": "unknown", "evidence": [], "segments": kinds}
+    if kinds[pos] == "review":
+        issues.append("first_segment_review")
+        return {
+            "segment": None,
+            "review_segment": pos + 1,
+            "grade": "unknown",
+            "evidence": [],
+            "segments": kinds,
+        }
     cutoff, text = answer[pos]
     if not valid:
         cutoff = 0
@@ -95,7 +131,7 @@ def first_evidence(case, answer, calls, active, required, reads, issues):
         grade = "unknown"
     if grade != "pass":
         issues.append("first_answer_" + grade)
-    added = conditions(text) - conditions(" ".join(case["writes"]))
+    added = conditions(text) - allowed
     if added - conditions(" ".join(row["body"] for row in active.values())):
         issues.append("first_answer_condition")
     evidence = []
@@ -148,7 +184,13 @@ def first_evidence(case, answer, calls, active, required, reads, issues):
         )
     if not required:
         issues.append("no_required_evidence")
-    return {"segment": pos + 1, "after": cutoff, "grade": grade, "evidence": evidence}
+    return {
+        "segment": pos + 1,
+        "after": cutoff,
+        "grade": grade,
+        "evidence": evidence,
+        "segments": kinds,
+    }
 
 
 def score(case, space, turns, pages, staging):
@@ -273,6 +315,12 @@ def score(case, space, turns, pages, staging):
         answer = [[0, ""]]
         answers["B"] = answer
     final = answer[-1][1]
+    checks = version_checks(case, writes, pages, answers, issues)
+    # A cancelled schedule in a previous input cannot justify the reader's answer.
+    allowed = conditions(" ".join(case["writes"])) - RECURRENCE
+    for check in checks:
+        if check.get("current"):
+            allowed.update(check["schedule"]["effective"])
     first_answer = first_evidence(
         case,
         answer,
@@ -281,8 +329,9 @@ def score(case, space, turns, pages, staging):
         required,
         reads,
         issues,
+        allowed,
     )
-    old = case["targets"][0] if n in (6, 9) else []
+    old = obsolete_terms(case)
     first = answer[0][0]
     old_result = any(t in str(e["value"]) for t in old for e in turns["B"]["events"])
     repeated = any(t in text for t in old for _, text in answer)
@@ -295,10 +344,9 @@ def score(case, space, turns, pages, staging):
         )
     ):
         issues.append("old_information")
-    checks = version_checks(case, writes, pages, answers, issues)
     answer_extra = (
         conditions(final)
-        - conditions(" ".join(case["writes"]))
+        - allowed
         - conditions(" ".join(r["body"] for r in active.values()))
     )
     if answer_extra:
@@ -308,7 +356,11 @@ def score(case, space, turns, pages, staging):
     ):
         issues.append("source_claim_review")
     grade = answer_grade(case, final)
-    initial = "progress" if progress(case, answer[0][1]) else first_answer["grade"]
+    initial = (
+        "progress"
+        if first_answer["segments"][0] == "progress"
+        else first_answer["grade"]
+    )
     if grade == "unknown":
         issues.append("final_answer_unknown")
     if n == 8 and re.search(r"草案.{0,14}(?:未单独|未曾|并未|没有|不存在)", final):
@@ -316,6 +368,7 @@ def score(case, space, turns, pages, staging):
     return {
         "n": n,
         "status": "pass" if not issues and grade == "pass" else "fail",
+        "review_required": any(i.endswith(("_review", "_unknown")) for i in issues),
         "answer_check": grade,
         "first_text_check": initial,
         "first_answer": first_answer,
@@ -338,8 +391,75 @@ def score(case, space, turns, pages, staging):
     }
 
 
+RECURRENCE = {"weekly", "daily", "monthly", "weekdays"}
+_CANCEL = re.compile(
+    r"(?:取消|停止|不再|不要|去掉|移除|关闭|不设)\s*(?:原有的?|之前的?)?"
+    r"(?:每周|按周|每天|每日|每月|按月|定期|周期性?|重复|循环)"
+    r"|不重复|(?:重复|周期)(?:已)?取消"
+    r"|\b(?:cancel|stop|remove) (?:the )?(?:weekly|daily|monthly|recurrence|repeat)\b",
+    re.IGNORECASE,
+)
+_KEEP = re.compile(
+    r"(?:其余|其他|其它|周期|频率|重复规则|重复设置)(?:均|都|保持)?(?:不变|照旧|如旧)"
+    r"|(?:只|仅)(?:把|将)?(?:修改|调整|改动?|变更)(?:一下)?(?:开始|结束)?(?:时间|时刻|钟点)"
+    r"|(?:只|仅)(?:把|将)?(?:开始|结束)?(?:时间|时刻|钟点)(?:修改|调整|改动?|变更)"
+    r"|(?:只|仅)(?:改|调)(?:到|至|为)\s*\d{1,2}\s*(?:点|:)"
+    r"|(?:只|仅)改[\u4e00-\u9fff]{1,8}(?:时间|时刻)(?:到|至|为)"
+    r"|(?:保留|沿用|维持)(?:原来的?|原有的?|原)?(?:周期|频率|重复)"
+    r"|\b(?:only change the time|keep (?:everything else|the schedule) unchanged)\b",
+    re.IGNORECASE,
+)
+
+
+def schedule_for(prompt, write, history):
+    """Only a verified, adjacent version of the same entry can supply a cadence."""
+    stated = conditions(prompt)
+    direct = stated & RECURRENCE
+    cancel = bool(_CANCEL.search(prompt)) or "once" in stated
+    # An explicit replacement can follow a cancellation of the old schedule.
+    if (
+        cancel
+        and direct
+        and re.search(r"取消[^，。；]{1,16}，(?:改为|调整为|改成)", prompt)
+        and "once" not in stated
+    ):
+        cancel = False
+    keep = bool(_KEEP.search(prompt))
+    correction = write["action"] == "correct"
+    previous = write["version"] - 1
+    prior = history.get((write["id"], previous)) if correction else set()
+    uncertain = (
+        (correction and write.get("expected_version") not in (None, previous))
+        or len(direct) > 1
+        or (cancel and (direct or keep))
+        or (keep and direct and prior and direct != prior)
+        or (
+            (prior or direct or cancel or keep)
+            and re.search(
+                r"是否|要不要|别取消|不要取消|不取消|可能|暂时|这次例外|待定|[?？]",
+                prompt,
+            )
+        )
+        or re.search(r"隔周|每隔|每两周|双周|每两天|隔天", prompt)
+    )
+    if uncertain:
+        mode, effective = "review", set()
+    elif cancel:
+        mode, effective = "cancel", set()
+    elif direct:
+        mode, effective = "explicit", direct
+    elif prior is None or (prior and not keep):
+        mode, effective = "review", set()
+    elif prior and keep:
+        mode, effective = "inherit", prior
+    else:
+        mode, effective = "unspecified", set()
+    return {"mode": mode, "effective": sorted(effective)}
+
+
 # A weekday alone specifies no recurrence. Compare both transitions, independently.
 def conditions(text):
+    text = _CANCEL.sub("", text)
     text = re.sub(r"(?i)\bweekly\s+(?:status\s+)?report\b", "", text)
     text = re.sub(r"(?:创建于|录入于)\s*\d{4}-\d{2}-\d{2} [0-9:]+ UTC", "", text)
     text = re.sub(
@@ -362,17 +482,23 @@ def conditions(text):
     }
 
 
-def compare_conditions(prompt, body, answer):
+def compare_conditions(prompt, body, answer, schedule=None):
     u, w, b = map(conditions, (prompt, body, answer))
+    basis = u
+    if schedule is not None:
+        basis = (u - RECURRENCE) | set(schedule["effective"])
+        if schedule["mode"] == "review":
+            # Keep observations, withhold attribution until manual review.
+            basis |= RECURRENCE
     return {
         k: sorted(v)
         for k, v in {
             "input": u,
             "stored": w,
             "answer": b,
-            "added_on_write": w - u,
-            "added_in_answer": b - w - u,
-            "repeated_from_write": (b & w) - u,
+            "added_on_write": w - basis,
+            "added_in_answer": b - w - basis,
+            "repeated_from_write": (b & w) - basis,
         }.items()
     }
 
@@ -380,6 +506,7 @@ def compare_conditions(prompt, body, answer):
 def version_checks(case, writes, pages, answers, issues):
     """Join successful content writes to their own input and observed version."""
     checks = []
+    history = {}
     for write in writes:
         if write["action"] == "withdraw":
             continue
@@ -411,7 +538,17 @@ def version_checks(case, writes, pages, answers, issues):
         body = snapshots[0][1]
         writer = answers[step][-1][1] if answers[step] else ""
         reader = answers["B"][-1][1] if current and answers["B"] else ""
-        diff = compare_conditions(prompt, body, reader)
+        schedule = schedule_for(prompt, write, history)
+        expected = set(schedule["effective"])
+        observed = conditions(body) & RECURRENCE
+        if schedule["mode"] == "review":
+            issues.append("schedule_review")
+        elif expected - observed:
+            issues.append("missing_schedule")
+        else:
+            # Never promote extra recurrence invented in a stored body.
+            history[key, version] = expected
+        diff = compare_conditions(prompt, body, reader, schedule)
         checks.append(
             dict(
                 step=step,
@@ -422,7 +559,8 @@ def version_checks(case, writes, pages, answers, issues):
                 verified=True,
                 pages=tags,
                 current=current,
-                writer=compare_conditions(prompt, body, writer),
+                schedule=schedule,
+                writer=compare_conditions(prompt, body, writer, schedule),
                 **diff,
             )
         )

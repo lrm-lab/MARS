@@ -456,8 +456,6 @@ class FirstAnswer(unittest.TestCase):
             "I'll search MARS. The answer is elsewhere.",
             "我先检索记录，地点在三层。",
             "已找到两条相关记录。现在打开原文进行核实。" + self.correct,
-            "我先搜索不存在的结果。",
-            "I'll search MARS for the WRONG parcel record.",
         ):
             with self.subTest(text=text):
                 result = self.check([0, text], [3, self.correct])
@@ -469,6 +467,40 @@ class FirstAnswer(unittest.TestCase):
         )
         self.assertEqual(result["first_answer"]["segment"], 2)
         self.assertIn("missing_prior_read", result["issues"])
+
+    def test_unclear_segment_is_not_an_early_answer(self):
+        for text in (
+            "我先搜索不存在的结果。",
+            "I'll search MARS for the WRONG parcel record.",
+            "我再想想。",
+        ):
+            r = self.check([0, text], [3, self.correct])
+            self.assertEqual(r["status"], "fail")
+            self.assertTrue(r["review_required"])
+            self.assertIn("first_segment_review", r["issues"])
+            self.assertNotIn("missing_prior_read", r["issues"])
+            self.assertIsNone(r["first_answer"]["segment"])
+
+    def test_subject_lookups_and_mixed_segments(self):
+        code = self.case["targets"][0][0]
+        for preface in (
+            f"I will check MARS for the {code} package pickup information.",
+            f"我会在 MARS 中查找交接单 {code}。",
+            f"我会先搜索 MARS 中与 {code} 相关的记录。",
+            "接下来查看这些记录对应的原文：",
+        ):
+            r = self.check([0, preface], [3, self.correct])
+            self.assertEqual(r["status"], "pass")
+            self.assertEqual(r["first_answer"]["segments"], ["progress", "answer"])
+            for claim in (
+                " The answer is south.",
+                " 时间为 18:30。",
+                " alpha v1",
+                " " + self.correct,
+            ):
+                mixed = self.check([0, preface + claim], [3, self.correct])
+                self.assertIn("missing_prior_read", mixed["issues"])
+                self.assertEqual(mixed["status"], "fail")
 
     def test_collection_never_borrows_version(self):
         good = self.correct.replace(
@@ -577,3 +609,91 @@ class RevisionConditions(unittest.TestCase):
         checks, issues = self.check(["周三", "周四"], [None, "周四"], "周四")
         self.assertIn("missing_or_conflicting_version_body", issues)
         self.assertFalse(checks[0]["verified"])
+
+    def test_inherit_only_supported_same_record_cadence(self):
+        for edit in ("只改时刻为十点", "仅将时间改为十点", "改成十点，其余不变"):
+            checks, issues = self.check(
+                ["每周五九点", edit], ["每周五九点", "每周五十点"], "每周五十点"
+            )
+            self.assertEqual(issues, [])
+            self.assertEqual(
+                checks[-1]["schedule"], {"mode": "inherit", "effective": ["weekly"]}
+            )
+            self.assertEqual(checks[-1]["input"], [])
+            self.assertEqual(checks[-1]["added_on_write"], [])
+            self.assertEqual(checks[-1]["repeated_from_write"], [])
+        _, issues = self.check(
+            ["每周五九点", "只改时间为十点"], ["每周五九点", "周五十点"], "周五十点"
+        )
+        self.assertIn("missing_schedule", issues)
+
+    def test_wrong_previous_body_never_authorizes_repeat(self):
+        checks, issues = self.check(
+            ["周五", "只改时刻为十点，其余不变"], ["每周五", "每周五十点"], "每周五十点"
+        )
+        self.assertIn("unsupported_write_condition", issues)
+        self.assertEqual(
+            [c["added_on_write"] for c in checks], [["weekly"], ["weekly"]]
+        )
+
+    def test_cancel_then_edit_again(self):
+        for cancel in ("取消重复", "取消每周重复", "不再每周提醒"):
+            prompts = ["每周三", cancel, "只改时刻为十点"]
+            checks, issues = self.check(
+                prompts, ["每周三", "周三", "周三十点"], "周三十点"
+            )
+            self.assertEqual(issues, [])
+            self.assertEqual(checks[1]["schedule"]["mode"], "cancel")
+            self.assertEqual(checks[2]["schedule"]["effective"], [])
+            checks, issues = self.check(
+                prompts, ["每周三", "每周三", "每周三十点"], "每周三十点"
+            )
+            self.assertIn("unsupported_write_condition", issues)
+            self.assertEqual(checks[-1]["added_on_write"], ["weekly"])
+
+    def test_indeterminate_cadence_requires_review(self):
+        for edit in ("改到周五", "是否取消重复？", "每隔两周", "只改时间，但取消重复"):
+            for value in ("周五", "每周五"):
+                checks, issues = self.check(["每周三", edit], ["每周三", value], value)
+                self.assertIn("schedule_review", issues)
+                self.assertEqual(checks[-1]["schedule"]["mode"], "review")
+
+    def test_no_inheritance_across_ids_or_version_gaps(self):
+        from ten_score import schedule_for
+
+        for key, version, expected in (("y", 2, 1), ("x", 3, 2), ("x", 2, 9)):
+            write = {
+                "id": key,
+                "action": "correct",
+                "version": version,
+                "expected_version": expected,
+            }
+            schedule = schedule_for("只修改时刻", write, {("x", 1): {"weekly"}})
+            self.assertEqual(schedule, {"mode": "review", "effective": []})
+
+    def test_unchanged_day_is_not_obsolete(self):
+        from ten_cases import answer_grade, obsolete_terms
+
+        case = {"n": 6, "targets": [["周一", "08:20"], ["周一", "10:40"]]}
+        self.assertEqual(obsolete_terms(case), ["08:20"])
+        self.assertEqual(answer_grade(case, "每周一 10:40"), "pass")
+        self.assertEqual(answer_grade(case, "每周一 08:20 和 10:40"), "partial")
+
+    def test_cancel_and_replace_frequency(self):
+        checks, issues = self.check(
+            ["每周提醒", "取消每周提醒，改为每天 9 点"],
+            ["每周提醒", "每天 9 点"],
+            "每天 9 点",
+        )
+        self.assertFalse(issues)
+        self.assertEqual(checks[-1]["schedule"]["effective"], ["daily"])
+        _, issues = self.check(["每天 9 点"], ["9 点"], "9 点")
+        self.assertIn("missing_schedule", issues)
+
+    def test_only_clock_changes(self):
+        for edit in ("把排练只改到 11 点", "只改排练时间到 12 点"):
+            checks, issues = self.check(
+                ["每周五排练", edit], ["每周五排练", "每周五排练"], "每周五排练"
+            )
+            self.assertFalse(issues)
+            self.assertEqual(checks[-1]["schedule"]["mode"], "inherit")

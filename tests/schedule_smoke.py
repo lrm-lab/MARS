@@ -33,6 +33,26 @@ class ScheduleTests(unittest.TestCase):
             self.assertEqual(schedule.check_schedule(prompt, title="训练", body="每周五训练", previous=prior), "unsupported")
             self.assertEqual(schedule.check_schedule(prompt, title="训练", body="本次训练", previous=prior), "ok")
 
+    def test_completed_cancellations_are_not_active(self):
+        for prompt, current, note, old, expected in (
+            ("取消每周提醒，改为每天 09:00", "每天 09:00", "原每周提醒已取消", "每周", ["daily"]),
+            ("取消每天重复，仅这一次 09:00", "仅这一次 09:00", "已取消每天重复", "每天", []),
+        ):
+            for body in (f"{current}，{note}。", f"{note}；{current}", f"{current}（{note}）"):
+                record = dict(title="训练", body=body)
+                with self.subTest(body=body):
+                    self.assertEqual(schedule.check_schedule(prompt, **record), "ok")
+                    self.assertEqual(schedule.snapshot(record)["body"], expected)
+                    self.assertEqual(schedule.schedule_intent(body)["explicit"], expected)
+                    for extra in (f"，{old}提醒", f"，{old}提醒已取消？", f"，如果{old}提醒已取消"):
+                        self.assertEqual(schedule.check_schedule(prompt, title=None, body=body+extra), "unsupported")
+                    self.assertEqual(schedule.check_schedule("只改时间到 14:00", title=None,
+                                     body=old+" 14:00", previous=record), "unsupported")
+                    self.assertEqual(schedule.check_schedule("只改时间到 14:00", title=None,
+                                     body=current.replace("09", "14"), previous=record), "ok")
+        self.assertEqual(schedule.check_schedule("每天 09:00 训练", title=None,
+                         body="训练 09:00，已取消每天重复"), "missing")
+
     def test_separate_slots(self):
         prompt = "每天 09:00 至 10:00 训练，另记周五 16:00 接车"
         self.assertIsNone(schedule.schedule_intent(prompt))

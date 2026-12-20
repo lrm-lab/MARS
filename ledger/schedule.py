@@ -22,14 +22,28 @@ _MULTI = re.compile(r"另(?:外|记|一|存)|同时|分别|以及|还有|并且|
 _QUOTE = re.compile(r"《|书名|标题|名为|叫做|片名|引述|原话是|原文是|\b(?:title|book|called)\b", re.I)
 _FLAGS = ("required", "can_keep", "time_only")
 ERRORS = {
-    "unsupported": "Unsupported recurrence. Read the current record before edits. Retry with an explicit title and body using only the user's schedule wording. A weekday alone is not weekly.",
+    "unsupported": "Unsupported recurrence. Read the current record before edits. Retry with an explicit title and body using only the user's schedule wording. A weekday alone is not weekly. Write only the current arrangement. Previous versions retain the history.",
     "missing": "Missing recurrence. Retry with the explicit new frequency in the body. Do not keep a cancelled frequency.",
     "lost": "Time-only correction lost the prior recurrence. Preserve the same record's frequency in the body.",
 }
 
 
+# Ignore only a complete, unambiguous statement of a finished cancellation.
+# Never erase a second arrangement, a question or a conditional cancellation.
+_OLD = r"(?:原(?:来|有)?的?\s*)?每(?:天|日|个?月|个?周[一二三四五六日天]?|星期[一二三四五六日天]?)\s*(?:的)?(?:重复提醒|重复|提醒|安排|训练|计划)?"
+_CANCELLED_NOTE = re.compile(
+    rf"(?:^|(?<=[，,。；;、（(\n]))[ \t]*(?:{_OLD}\s*已(?:经)?取消|已(?:经)?取消\s*{_OLD})"
+    r"[ \t]*(?=$|[，,。；;、）)\n])"
+)
+
+
+def _current(text):
+    return _CANCELLED_NOTE.sub("", text or "")
+
+
 def frequencies(text):
-    return {kind for kind, pattern in _FREQUENCIES.items() if pattern.search(text or "")}
+    text = _current(text)
+    return {kind for kind, pattern in _FREQUENCIES.items() if pattern.search(text)}
 
 
 def _editing(clause):
@@ -79,7 +93,9 @@ def _single_intent(prompt):
     if not isinstance(prompt, str) or not prompt.strip():
         return None
     text = _facts(prompt)
-    cancel = bool(_CANCEL.search(text))
+    current = _current(text)
+    cancel = current != text or bool(_CANCEL.search(text))
+    text = current
     segments = _REPLACE.split(text)
     target = segments[-1]
     # Only positive mentions count. A trailing cancellation is about the

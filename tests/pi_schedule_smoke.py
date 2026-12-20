@@ -88,6 +88,26 @@ def exercise(owner, provider, private):
         assert first["key"] == second["key"] and second["revision"] != version
     else:
         assert first["id"] == second["id"] and second["version"] == 2
+    for index, (prompt, wrong, right) in enumerate((
+        ("训练取消每天重复，仅这一次 14:00", "每天 14:00", "仅这一次 14:00，已取消每天重复"),
+        ("训练只改时间到 15:00", "每天 15:00", "仅这一次 15:00"),
+        ("训练改为每周五 16:00", "每天 16:00", "每周五 16:00"),
+        ("训练取消每周提醒，改为每天 17:00", "每天 17:00，另每周五训练", "每天 17:00，原每周提醒已取消"),
+        ("训练只改时间到 18:00", "每天 18:00，每周五训练", "每天 18:00"),
+    ), 3):
+        first = second
+        original = first["body"]
+        version = first["revision" if private else "version"]
+        read = ("read", dict(id=first["id"]))
+        assert "Unsupported recurrence" in turn(prompt, read, edit(wrong))[-1]
+        assert rows() == [first]
+        turn(prompt, read, edit(right))
+        second, = rows()
+        assert second["body"] == right
+        if private:
+            assert first["key"] == second["key"] and second["revision"] != version
+        else:
+            assert first["id"] == second["id"] and second["version"] == index
     current = ("read", dict(id=second["id"]))
     withdraw = ("revise", dict(id=second["id"], expected_version=second["revision" if private else "version"],
                                 action="withdraw", reason="Cancel"))
@@ -96,7 +116,7 @@ def exercise(owner, provider, private):
     revoke()
     turn("请记住周五训练", create("周五训练"))
     assert rows() == []
-    print(prefix, "missing create and correction rejected, inherited frequency, retry, withdrawal, revocation OK")
+    print(prefix, "missing create and correction rejected, inherited frequency, cancelled notes and next-turn reads, retry, withdrawal, revocation OK")
 
 
 if __name__ == "__main__":

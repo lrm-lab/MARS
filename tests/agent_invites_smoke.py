@@ -130,6 +130,24 @@ class Invitations(unittest.TestCase):
         catalog.agent_status = catalog.LEGACY
         read(200)
 
+    def test_managed_invitation_status_timeout_rolls_back(self):
+        state = iter((True, False))
+        def lookup(**subject):
+            if not next(state, True):
+                raise TimeoutError
+            return dict(subject, installed=True, enabled=True, spaces={self.group: "read"})
+        self.ctx.catalog.agent_status = lookup
+        invite = self.create()
+        self.assertEqual(self.join(invite)[0], 503)
+        self.assertEqual(self.owner(self.members)["items"], [])
+        self.assertEqual(self.create(), invite)
+        self.denied(self.a)
+        received = self.join(invite)
+        self.assertEqual(received[0], 200)
+        self.assertEqual(self.join(invite), received)
+        self.assertEqual(self.owner(self.members)["items"], [self.grant])
+        self.assertFalse(self.owner(self.base)["items"])
+
     def test_selected_agent_only_and_independent_revoke(self):
         invite = self.create()
         self.assertEqual(self.create(), invite)

@@ -372,6 +372,57 @@ print(json.dumps({result!r}))
                 )
             execute.assert_not_called()
 
+    def test_authorization_after_preflight(self):
+        self.deployment()
+        path = Path(self.base["deployment"])
+        live = json.loads(path.read_text())
+        cfg = dict(self.base, role="reviewer", identity=self.ids["reviewer"],
+                   enabled=True, expires=9999999999, dedicated_test_role=True)
+        url = cfg["origin"] + "/coforge/qa/results?batch=" + self.batch
+        with patch.object(qa, "browser", return_value=dict(
+            normal_login=True, browser_closed=True
+        )) as browser:
+            qa.handle(cfg, dict(cfg, op="preflight"))
+            for state in ("allow", "deny", "missing"):
+                with self.subTest(state=state):
+                    browser.reset_mock()
+                    if state == "missing":
+                        del live["authorized"]
+                    else:
+                        live["authorized"]["reviewer"] = state == "allow"
+                    path.write_text(json.dumps(live))
+                    req = dict(cfg, op="browser", url=url)
+                    if state == "allow":
+                        qa.handle(cfg, req)
+                    else:
+                        with self.assertRaises(EvidenceError):
+                            qa.handle(cfg, req)
+                    self.assertEqual(browser.call_count, int(state == "allow"))
+
+    def test_normal_operations_require_explicit_authorization(self):
+        self.deployment()
+        path = Path(self.base["deployment"])
+        live = json.loads(path.read_text())
+        for role, op, name in (
+            ("reader", "turn", None), ("writer", "turn", None),
+            ("reader", "action", "memory.search"), ("writer", "action", "qa.start"),
+            ("writer", "action", "qa.publish"), ("observer", "action", "qa.page"),
+            ("observer", "browser", None), ("reviewer", "browser", None),
+        ):
+            cfg = dict(self.base, role=role, identity=self.ids[role],
+                       enabled=True, expires=9999999999, dedicated_test_role=True)
+            for state in (None, {}, {role: False}, {role: 1}, {role: "true"}):
+                with self.subTest(role=role, op=op, name=name, state=state):
+                    doc = dict(live, authorized=state)
+                    if state is None:
+                        del doc["authorized"]
+                    path.write_text(json.dumps(doc))
+                    with patch.object(qa, "execute") as execute, patch.object(qa, "browser") as browser:
+                        with self.assertRaises(EvidenceError):
+                            qa.handle(cfg, dict(cfg, op=op, name=name, url="unused"))
+                        execute.assert_not_called()
+                        browser.assert_not_called()
+
     def test_cleanup_without_model(self):
         live = self.d / "live"
         live.touch(mode=0o600)
@@ -428,5 +479,23 @@ print(json.dumps({result!r}))
             with self.assertRaises(EvidenceError):
                 qa.verified(cfg, dict(cfg, op="preflight"))
             execute.assert_not_called()
-            qa.verified(cfg, dict(cfg, op="action", name="qa.close"))
-            self.assertEqual(execute.call_count, 2)
+        manifest["data"]["actions"].append(
+            {"name": "qa.status", "endpoint": {"path": "/qa/status", "method": "GET"}}
+        )
+        for state in (None, {"writer": False}):
+            if state is not None:
+                live.write_text(json.dumps(dict(json.loads(live.read_text()), authorized=state)))
+            for name in ("qa.close", "qa.status"):
+                req = dict(cfg, op="action", name=name, data={"batch": self.batch})
+                if name == "qa.close":
+                    req["idempotency_key"] = self.batch + "-close"
+                with patch.object(qa, "execute", side_effect=[who, manifest]) as execute, patch.object(
+                    qa, "app_invoke", return_value={"status": 200}
+                ) as invoke:
+                    self.assertEqual(qa.handle(cfg, req)["status"], 200)
+                    self.assertEqual(execute.call_count, 2)
+                    invoke.assert_called_once()
+                with self.assertRaises(EvidenceError):
+                    qa.handle(dict(cfg, enabled=False), req)
+                with self.assertRaises(EvidenceError):
+                    qa.handle(cfg, dict(req, identity=self.ids["reader"]))

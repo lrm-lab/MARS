@@ -73,8 +73,8 @@ def verified(config, req):
     )
     if not recovery:
         require(live["ready"][role] is True)
-        if "authorized" in live:
-            require(live["authorized"][role] is True)
+        authorized = live.get("authorized")
+        require(isinstance(authorized, dict) and authorized.get(role) is True)
     proof = None
     if req["op"] == "preflight" or req.get("name") == "qa.start":
         proof = evidence(live, config)

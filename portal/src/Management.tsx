@@ -119,6 +119,7 @@ function DirectGrant({user,t,items,invite,review,reader=false}:{
     </form>
     {app && <p>{roleLabel('published',t)}</p>}
     {kind==='agent' && <p>{t('普通 Agent 授权不开放 App 读取，也不会启用自动召回。','Agent membership does not grant App access or enable automatic recall.')}</p>}
+    {kind==='user' && <p>{t('只填真人账号 ID。此处无法从 ID 判断身份。为 Agent 授权请使用对应入口。','Use a person’s account ID. The ID alone cannot verify identity. Use the Agent or App reader controls for Agents.')}</p>}
     {other && <p role="alert">{t('该 ID 还有其他类型的授权，请分别核对和撤销。','This ID has another grant type. Review and revoke each separately.')}</p>}
     {self && <p role="alert">{t('你已经是组主。','You already own this group.')}</p>}
     {duplicate && <p role="alert">{t('此成员已有授权，请在成员列表修改。','Already granted. Change access in the member list.')}</p>}
@@ -395,7 +396,7 @@ export default function Management({user,space,request,t,page,invite}:PanelProps
         <button onClick={()=>setChoice({action:t('撤销授权','Revoke access')+' · '+label,detail:m.member+' · '+roleLabel(m.role,t)+sibling(m),
           apply:async()=>{
             const result = await request<{member:string;role:null;kind?:string}>(base+'/members',
-              {method:'POST',body:JSON.stringify({member:m.member,kind:m.kind,role:null,expected_role:m.role})})
+              {method:'POST',body:JSON.stringify({member:m.member,kind:m.kind||'user',role:null,expected_role:m.role})})
             if (result.member!==m.member || result.role!==null || (result.kind||'user')!==(m.kind||'user')) throw new Error()
             setNotice(t('已撤销该授权。','Grant revoked.'))
           }})}>{t('撤销','Revoke')}</button>

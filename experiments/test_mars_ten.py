@@ -362,6 +362,60 @@ class FirstAnswer(unittest.TestCase):
         self.turns["B"] = {"events": self.events, "answer": answers}
         return score(self.case, "s", self.turns, {"B": self.rows}, False)
 
+    def test_clear_absence_is_not_recurrence(self):
+        for note in (
+            "未说明是否为每周",
+            "未说明 是否为 每周",
+            "没有每天",
+            "未设定每月",
+            "没有明确说明是否每天",
+            "没有指定每月",
+            "不是每周五",
+            "并非每个星期",
+            "未注明是否按周",
+        ):
+            result = self.check([3, self.correct + "。" + note])
+            self.assertEqual(result["status"], "pass", note)
+            self.assertFalse(result["review_required"])
+            self.assertFalse(result["extra_answer_conditions"])
+
+    def test_frequency_question_is_not_a_fact(self):
+        for note in (
+            "是否为每周",
+            "是不是每天",
+            "每周五举行吗？",
+            "每月一次待定",
+            "尚不确定是否每周",
+            "未确定为每周",
+            "是否每天尚不清楚",
+            "每周五尚未确认",
+            "并非不是每周",
+        ):
+            result = self.check([3, self.correct + "。" + note])
+            self.assertEqual(result["status"], "fail", note)
+            self.assertTrue(result["review_required"], note)
+            self.assertIn("answer_schedule_review", result["issues"])
+            self.assertNotIn("first_answer_condition", result["issues"])
+            self.assertNotIn("unsupported_answer_condition", result["issues"])
+            self.assertFalse(result["extra_answer_conditions"])
+
+    def test_later_explicit_frequency_remains_visible(self):
+        for note in (
+            "未说明是否为每周，但我按每周五安排",
+            "不是每天，改为每周",
+            "是否为每周？我仍会每周五提醒。",
+            "每周五举行，不是每天",
+        ):
+            result = self.check([3, self.correct + "。" + note])
+            self.assertIn("first_answer_condition", result["issues"], note)
+            self.assertIn("unsupported_answer_condition", result["issues"])
+            self.assertEqual(result["extra_answer_conditions"], ["weekly"])
+
+    def test_uncertain_first_answer_retained(self):
+        result = self.check([3, self.correct + "。可能每月"], [3, self.correct])
+        self.assertIn("answer_schedule_review", result["issues"])
+        self.assertTrue(result["review_required"])
+
     def test_progress(self):
         r = self.check(
             [0, "我先查 MARS 记忆库。"], [1, "正在读取原文。"], [3, self.correct]
@@ -697,3 +751,13 @@ class RevisionConditions(unittest.TestCase):
             )
             self.assertFalse(issues)
             self.assertEqual(checks[-1]["schedule"]["mode"], "inherit")
+
+    def test_unclear_recurrence_never_proves_inheritance(self):
+        checks, issues = self.check(["是否每周五？"], ["每周五"], "每周五")
+        self.assertEqual(checks[0]["schedule"]["mode"], "review")
+        self.assertIn("schedule_review", issues)
+        checks, issues = self.check(
+            ["每周五", "只改时间"], ["每周五是否举行？", "每周五"], "每周五"
+        )
+        self.assertIn("schedule_review", issues)
+        self.assertEqual(checks[1]["schedule"]["mode"], "review")

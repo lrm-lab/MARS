@@ -315,6 +315,8 @@ def score(case, space, turns, pages, staging):
         answer = [[0, ""]]
         answers["B"] = answer
     final = answer[-1][1]
+    if any(condition_evidence(text)[1] for _, text in answer):
+        issues.append("answer_schedule_review")
     checks = version_checks(case, writes, pages, answers, issues)
     # A cancelled schedule in a previous input cannot justify the reader's answer.
     allowed = conditions(" ".join(case["writes"])) - RECURRENCE
@@ -413,7 +415,7 @@ _KEEP = re.compile(
 
 def schedule_for(prompt, write, history):
     """Only a verified, adjacent version of the same entry can supply a cadence."""
-    stated = conditions(prompt)
+    stated, unclear = condition_evidence(prompt)
     direct = stated & RECURRENCE
     cancel = bool(_CANCEL.search(prompt)) or "once" in stated
     # An explicit replacement can follow a cancellation of the old schedule.
@@ -429,7 +431,8 @@ def schedule_for(prompt, write, history):
     previous = write["version"] - 1
     prior = history.get((write["id"], previous)) if correction else set()
     uncertain = (
-        (correction and write.get("expected_version") not in (None, previous))
+        unclear
+        or (correction and write.get("expected_version") not in (None, previous))
         or len(direct) > 1
         or (cancel and (direct or keep))
         or (keep and direct and prior and direct != prior)
@@ -458,15 +461,26 @@ def schedule_for(prompt, write, history):
 
 
 # A weekday alone specifies no recurrence. Compare both transitions, independently.
-def conditions(text):
+_DENIED = re.compile(
+    r"(?:并非|不是|不要求|没有|未设置|未设定|(?:未|没有)(?:明确)?(?:说明|指定|注明|提及|写明|标明)"
+    r"\s*(?:是否|是不是|要不要)?\s*(?:为|按|需要|是)?)\s*$"
+)
+_UNCLEAR = re.compile(
+    r"(?:是否|是不是|会不会|要不要|可能|也许|不一定|待定|不清楚|未知|"
+    r"(?:尚未|未|不|无法|不能)(?:确认|确定|明确|判断|肯定))"
+    r"\s*(?:为|按|是|需要|安排|固定|改为|继续|实行|要|会|有|在|采用|设为|属于)*\s*$"
+)
+_UNCLEAR_AFTER = re.compile(
+    r"(?:[一二三四五六日天])?(?:固定|执行|提醒|重复|举行|安排|一次|进行)*"
+    r"\s*(?:[?？]|吗|么|是否|待定|(?:尚未|未|不|无法)(?:确定|明确|确认|清楚))"
+)
+
+
+def condition_evidence(text):
+    """Classify each frequency mention without erasing later affirmative clauses."""
     text = _CANCEL.sub("", text)
     text = re.sub(r"(?i)\bweekly\s+(?:status\s+)?report\b", "", text)
     text = re.sub(r"(?:创建于|录入于)\s*\d{4}-\d{2}-\d{2} [0-9:]+ UTC", "", text)
-    text = re.sub(
-        r"(?:并非|不是|未说明|不要求|没有指定|未指定)\s*(?:每周|每天|定期|周期性)",
-        "",
-        text,
-    )
     patterns = {
         "weekly": r"每(?:个)?(?:周|星期|礼拜)|按周|每逢周|\bweekly\b|\bevery (?:week|monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b",
         "daily": r"每日|每天|天天|按日|\bdaily\b|\bevery day\b",
@@ -475,11 +489,34 @@ def conditions(text):
         "weekdays": r"只限工作日|仅工作日|每个工作日|\bweekdays only\b",
         "timezone": r"北京时间|中国标准时间|\b(?:UTC|GMT|CST)\b",
     }
-    return {
-        label
-        for label, pattern in patterns.items()
-        if re.search(pattern, text, re.IGNORECASE)
-    }
+    found = set()
+    review = False
+    for label, pattern in patterns.items():
+        for mention in re.finditer(pattern, text, re.IGNORECASE):
+            if label in RECURRENCE:
+                before = text[max(0, mention.start() - 48) : mention.start()].rstrip()
+                after = text[mention.end() : mention.end() + 48]
+                denied = _DENIED.search(before)
+                if _UNCLEAR_AFTER.match(after):
+                    review = True
+                    continue
+                if denied:
+                    # “是不是每周” and double negatives are not clear denials.
+                    prefix = before[: denied.start()].rstrip()
+                    if prefix.endswith(("并非", "不是", "不", "是否")) or (
+                        denied[0] == "不是" and prefix.endswith("是")
+                    ):
+                        review = True
+                    continue
+                if _UNCLEAR.search(before):
+                    review = True
+                    continue
+            found.add(label)
+    return found, review
+
+
+def conditions(text):
+    return condition_evidence(text)[0]
 
 
 def compare_conditions(prompt, body, answer, schedule=None):
@@ -540,8 +577,9 @@ def version_checks(case, writes, pages, answers, issues):
         reader = answers["B"][-1][1] if current and answers["B"] else ""
         schedule = schedule_for(prompt, write, history)
         expected = set(schedule["effective"])
-        observed = conditions(body) & RECURRENCE
-        if schedule["mode"] == "review":
+        stored, unclear = condition_evidence(body)
+        observed = stored & RECURRENCE
+        if unclear or schedule["mode"] == "review":
             issues.append("schedule_review")
         elif expected - observed:
             issues.append("missing_schedule")

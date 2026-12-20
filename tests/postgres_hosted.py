@@ -16,6 +16,7 @@ import group_pairing_smoke
 import coforge_access_sync_smoke as access
 import coforge_identity_smoke as identity
 import coforge_login_smoke as login
+import hosted_dm_smoke
 import hosted_search_smoke
 import staging_private_smoke
 import team_source_smoke
@@ -147,7 +148,7 @@ class Contracts(unittest.TestCase):
 
 
 def add_contracts():
-    for suite in (delegated_dm_smoke.DelegatedDM, group_pairing_smoke.GroupPairing,
+    for suite in (delegated_dm_smoke.DelegatedDM, hosted_dm_smoke.HostedDM, group_pairing_smoke.GroupPairing,
                   agent_invites_smoke.Invitations, personal_devices_smoke.PersonalDevices,
                   staging_private_smoke.Trial, login.BrowserLoginSmoke, hosted_search_smoke.HostedSearch,
                   published_clients_smoke.PublishedClients, team_source_smoke.Choice, access.AccessSyncSmoke):

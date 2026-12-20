@@ -1,6 +1,16 @@
 # 单人私信委托的本地 HTTP 候选
 
-仅供本机联合测试。默认不注册接收端，不改标准 App 清单、发布权限或试验私库授权。只允许绑定在 127.0.0.1 的 HostedHandler。部署入口没有启用开关。不要在预发或生产直接挂载测试桩。
+默认关闭。原有 catalog.dm_receiver 测试桩只允许回环监听。托管候选另用限时配置，复用网页登录的 App 认证。以下为本地复验说明，尚未部署。
+
+## 托管候选
+
+仅供另行获准的合成单人私信窗口。以预发 hosted.yaml 和 personal-clients.yaml 为前提，单独的 delegated-dm.yaml 才会设置 MARS_DELEGATED_DM=enabled 并挂载只读文件 /run/secrets/mars_delegated_dm。不得与旧 private-trial.yaml 混用。只选专用合成账号和空白个人空间，批准范围包含该空间现有直接记录的读写和撤回。设备白名单另有独立影响，必须同时核实授权。
+
+文件只接受一个 JSON 对象。workspace、agent、owner、conversation、space 均为小写规范 UUID，分别对应工作区、Agent、用户、单人私信和已有个人空间。expires_at 为 Unix 秒整数，最远 24 小时。签发源、App 和站点固定为预发配置。owner 必须是登录用户 sub，匹配委托 act.sub 以及 MARS_PERSONAL_ACCOUNTS 中的工作区和用户。每次访问另查浏览器个人空间归属。禁止从请求正文、普通 Agent 凭据或团队授权推断发言人。绑定不放入仓库或回执。
+
+窗口内公开清单附加 personal.search、personal.read、personal.remember、personal.revise 四个动作。清单不含绑定，能看到动作不代表有访问权。coforge app invoke <app-key> --list-actions 可重新读取。到期清单恢复基础动作，旧委托调用拒绝。移除覆盖配置并重建服务后私库路径返回 404。配置只在启动加载，编辑文件不会即时撤权。提前终止应撤销平台授权并核验状态，按批准流程停用覆盖配置。已配对设备独立撤销。此候选不提供自助绑定界面。
+
+用 python3 -B tests/hosted_dm_smoke.py -v 验证托管启动、清单、失效、归属和事务回滚。测试仅监听回环，使用合成身份和临时库。
 
 ## 复跑
 
@@ -31,7 +41,7 @@ SQLite 与 PostgreSQL 使用同一组断言。后者由 tests/postgres_hosted.py
 
 本地接收端可选用 LocalReceiver(bindings, login=login)。login 必须是与当前 catalog 共用同一验签器的 BrowserLogin。仅向其 HTTPS 签发源的固定 /api/oidc/agent-token/status 路径发送 App Basic 认证与 jti、context_id。不得与本机桩端口同时指定。调用不跟随重定向。401、重定向或网络错误返回 503。单次套接字超时仍为 1 秒。Web 对上下文的有效性作答，令牌时效和签名由接收端独立核对。
 
-测试使用合成身份和替代传输。未接入运行时、未开启外网入口、未注册私有工具。请勿把真实 App 认证材料传给本机模拟服务。
+测试使用合成身份和替代传输。真实运行时发现、签发和调用待验证。请勿把真实 App 认证材料传给本机模拟服务。
 
 ## 联合验收仍待办
 

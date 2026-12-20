@@ -1,0 +1,10 @@
+# Optional, after hosted.yaml and personal-clients.yaml. No trial tools.
+services:
+  mars:
+    environment:
+      MARS_DELEGATED_DM: enabled
+    secrets:
+      - mars_delegated_dm
+secrets:
+  mars_delegated_dm:
+    file: ./secrets/mars_delegated_dm

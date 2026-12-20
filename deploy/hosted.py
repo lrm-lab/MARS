@@ -9,7 +9,8 @@ from http.server import ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from ledger import agent_invites, delegated_dm, hosted_graph, hosted_search, personal_devices, published_pairing, staging_private
+from ledger import (agent_invites, delegated_dm, hosted_dm, hosted_graph, hosted_search, personal_devices,
+                    published_pairing, staging_private)
 from ledger.protocol import ROOT
 from ledger.coforge_app import APP_PREFIX, MANIFEST_PATH, manifest
 from ledger.coforge_identity import CoForgeVerifier
@@ -30,7 +31,11 @@ class HostedHandler(ScopedHandler):
     def respond(self):
         path = urlsplit(self.path).path
         if path == MANIFEST_PATH:
-            return super().respond()
+            window = getattr(self.server, "dm_window", None)
+            if window is None or self.command != "GET":
+                return super().respond()
+            self.result(200, hosted_dm.discovery(self.server.app_manifest, window))
+            return
         if not self.server.browser_login:
             if self.command == "GET" and self.path in ("/", "/coforge/portal.css"):
                 filename, mime = HOSTED_STATIC[path]
@@ -64,8 +69,11 @@ class HostedHandler(ScopedHandler):
             self.result(200, filename.read_bytes(), mime)
             return
         if path.startswith(delegated_dm.PREFIX):
-            receiver = getattr(self.server.catalog, "dm_receiver", None)
-            if receiver is None or self.server.server_address[0] != "127.0.0.1":
+            receiver = getattr(self.server, "hosted_dm_receiver", None)
+            if receiver is None and self.server.server_address[0] == "127.0.0.1":
+                # Only loopback fixtures can inject a catalog receiver with a stub port.
+                receiver = getattr(self.server.catalog, "dm_receiver", None)
+            if receiver is None:
                 self.result(404, {"error": "Endpoint not found"})
                 return
             self.result(200, receiver.invoke(self, path, urlsplit(self.path).query))
@@ -106,6 +114,7 @@ def main():
     app = manifest(os.environ["APP_ORIGIN"])
     trial = staging_private.configure(os.environ, app)
     personal_accounts = personal_devices.configure(os.environ, app)
+    window = hosted_dm.configure(os.environ, app, personal_accounts)
     graph_groups = hosted_graph.configure(os.environ, app)
     invite_groups = agent_invites.configure(os.environ, app)
     if sys.argv[1:] == ["check"]:
@@ -113,7 +122,7 @@ def main():
         try:
             connection.request("GET", MANIFEST_PATH)
             response = connection.getresponse()
-            if response.status != 200 or json.load(response) != app:
+            if response.status != 200 or json.load(response) != hosted_dm.discovery(app, window):
                 raise SystemExit("Unexpected MARS application manifest")
             if os.environ.get("MARS_MODE") == "hosted":
                 connection.request("GET", "/")
@@ -156,6 +165,8 @@ def main():
         threading.Thread(target=hosted_search.serve, args=(catalog.group_search, stop), daemon=True).start()
     with ThreadingHTTPServer(("0.0.0.0", PORT), HostedHandler) as server:
         server.catalog = catalog
+        server.dm_window = window
+        server.hosted_dm_receiver = window.receiver(login) if window else None
         server.app_manifest = app
         server.browser_login = login
         server.verbose = False

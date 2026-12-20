@@ -1,4 +1,4 @@
-"""Opt-in loopback HTTP candidate for single-human DM delegation. Disabled by default."""
+"""Opt-in HTTP candidate for single-human DM delegation. Disabled by default."""
 from contextlib import closing
 from http.client import HTTPConnection, HTTPException, HTTPSConnection
 import json
@@ -32,12 +32,13 @@ class LocalReceiver:
     The runtime does not install this receiver or advertise actions by default.
     Supply bindings and either a stub port or the matching OIDC login for HTTPS.
     """
-    def __init__(self, bindings, port=None, *, login=None):
+    def __init__(self, bindings, port=None, *, login=None, expires_at=None):
         if login is not None:
             if port is not None or not isinstance(login, BrowserLogin):
                 raise ValueError("Choose one status transport")
         elif type(port) is not int or not 1 <= port <= 65535:
             raise ValueError("Expected a loopback port")
+        self.expires_at = expires_at
         self.login = login
         self.port = port
         self.bindings = dict(bindings)
@@ -99,6 +100,8 @@ class LocalReceiver:
             scope, jti, context, expires = catalog.coforge.verify_dm(authorizations[0])
         except InvalidAgentToken:
             raise RequestError(403, "Personal access denied") from None
+        if self.expires_at is not None:
+            expires = min(expires, self.expires_at)
         space = self.bindings.get(scope)
 
         def check(*, records=None):
@@ -113,7 +116,10 @@ class LocalReceiver:
             finally:
                 # An expired turn must not disclose even the existence of a missing row.
                 check()
-            if result != personal_devices.snapshot(store, space, key, query):
+            current = personal_devices.snapshot(store, space, key, query)
+            if time() >= expires:
+                raise RequestError(403, "Personal access denied")
+            if result != current:
                 raise revisions.Conflict("Personal record changed, read again")
             return result
 

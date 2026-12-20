@@ -235,7 +235,11 @@ def tool(client, session, cwd, name, args):
     path = Path(os.environ["MARS_PRIVATE_STARTUP"])
     # Some Codex versions do not expose a thread ID to MCP. Restrict those
     # servers to global records and never let an argument supply a session.
-    with selected(path, client, session or "mcp-global", cwd) as (cfg, records, conversations):
+    def access():
+        wait = client == "pi" and name in ("ledger_search", "ledger_read")
+        return selected(path, client, session or "mcp-global", cwd, wait_for_read=wait)
+
+    with access() as (cfg, records, conversations):
         if cfg.get("runtime", {}).get("tools") is not True or (not session and conversations):
             raise PermissionError("Private tools not enabled")
         scope = scope_of(conversations)
@@ -290,14 +294,14 @@ def tool(client, session, cwd, name, args):
             raise ValueError("Unavailable in private memory")
         query = string(args["query"], "query", 400, True)
     def verify():
-        with selected(path, client, session or "mcp-global", cwd) as (live, _, _ids):
+        with access() as (live, _, _ids):
             if live != cfg:
                 raise PermissionError("Selection changed")
 
     model = PrivateModel(cfg.get("runtime", {}).get("model", {}), verify)
     # Let the owner pause or revoke during inference, then recheck the whole view.
     result = rank(rows, query, model)
-    with selected(path, client, session or "mcp-global", cwd) as (live, records, conversations):
+    with access() as (live, records, conversations):
         if cfg != live or rows != samples(records, live["space"], scope_of(conversations)):
             raise PermissionError("Private selection or evidence changed")
         return result

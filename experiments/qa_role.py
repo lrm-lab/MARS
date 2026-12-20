@@ -13,6 +13,9 @@ from pathlib import Path
 from qa_turn import FIELDS, HERE, run_pi
 from ten_stage import app_invoke, require
 
+sys.path.insert(0, str(HERE.parent))
+from ledger.schedule import ERRORS, check_schedule
+
 ACTIONS = {
     "writer": {"qa.start", "qa.status", "qa.close", "qa.publish"},
     "reader": {"memory.search", "memory.read"},
@@ -226,7 +229,18 @@ def turn(cfg, req, invoke):
         data = {**args, **fixed}
         action = {"name": name, "data": data, "app": cfg["app"], "idempotency_key": key}
         # An extra write is a failed attempt, not permission for another mutation.
-        r = {"status": 409} if published else invoke(action)
+        if published:
+            r = {"status": 409}
+        elif operation in ("create", "correct"):
+            # Only the operator-controlled turn supplies the synthetic request.
+            # A rejection stays local and leaves the idempotency key unused.
+            verdict = check_schedule(req["prompt"], title=args["title"], body=args["body"])
+            if verdict in ERRORS:
+                r = {"status": 422, "result": {"error": ERRORS[verdict]}}
+            else:
+                r = invoke(action)
+        else:
+            r = invoke(action)
         if not reader and r["status"] == 200:
             published = True
         return dict(action=name, input=data, idempotency_key=key, **r)

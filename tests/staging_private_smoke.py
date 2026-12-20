@@ -344,6 +344,35 @@ class Trial(unittest.TestCase):
         self.assertEqual(history["items"][0]["body"],"Thursday")
         self.assertEqual(history["entry"],receipt["entry"])
 
+    def test_agent_proposal_schedule_uses_bound_source(self):
+        self.extend()
+        key = self.remember("周五 09:00 训练")["id"]
+        path = f"/coforge/personal-spaces/{self.space}/publications/{key}"
+        data = dict(id=key, expected_version=1, revision=0, action="publish",
+                    title="训练", body="周五 09:00 训练")
+
+        def rejected(payload):
+            self.call(PREFIX+"propose", payload, status=400)
+            self.assertEqual(self.call(PREFIX+"publication?id="+key)["revision"], payload["revision"])
+
+        def commit(payload):
+            handoff = self.call(PREFIX+"propose", payload)["proposal"]
+            preview = self.call(path, handoff, browser=True)
+            return self.call(path, dict(handoff, confirmation=preview["confirmation"]), browser=True)
+
+        rejected(dict(data, title="每周五训练"))
+        rejected(dict(data, body="每周五训练"))
+        rejected(dict(data, prompt="每周五训练"))
+        first = commit(data)
+        self.call(PREFIX+"revise", dict(id=key, expected_version=1, action="correct",
+                                       body="每天 14:00 至 15:00 训练", reason="changed"))
+        update = dict(data, action="correct", revision=1, expected_version=2, reason="updated")
+        rejected(dict(update, body="14:00 至 15:00 训练"))
+        second = commit(dict(update, body="每天 14:00 至 15:00 训练"))
+        self.assertEqual((first["entry"], 2), (second["entry"], second["revision"]))
+        drop = dict(id=key, action="withdraw", expected_version=2, revision=2, reason="cancelled")
+        self.assertTrue(commit(drop)["withdrawn"])
+
     def test_extended_proposal_is_not_confirmation(self):
         self.extend()
         key = self.remember()["id"]

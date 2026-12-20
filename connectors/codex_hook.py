@@ -21,6 +21,11 @@ def main():
     if "--private" in sys.argv[1:] and not os.environ.get("MARS_PRIVATE_STARTUP"):
         print("{}")
         return
+    from ledger.codex_turn import hook
+    hook(event)
+    if "--schedule-only" in sys.argv:
+        print("{}")
+        return
     if os.environ.get("MARS_CLOUD_PERSONAL") == "1" and "MARS_PRIVATE_STARTUP" not in os.environ:
         print("{}")
         return

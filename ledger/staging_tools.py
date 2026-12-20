@@ -181,6 +181,7 @@ def publication(catalog, acl, row, source, issuer, name, data):
     if action != "publish":
         draft.update(action=action, entry=pub["entry"], expected_version=revision,
                      reason=string(data["reason"], "reason", 500, True))
+    publications.check_proposal_schedule(private, draft)
     context = dict(source=key, version=version, revision=revision, action=action, expires_at=row["expires_at"])
     handoff = dict(proposal=draft, context=context,
                    proof=publications.proposal_proof(catalog, binding, audience, context, draft))

@@ -44,7 +44,7 @@ jobs:
           for test in tests/*_smoke.py; do
             case "$test" in
               tests/storage_smoke.py|tests/knowledge_smoke.py|tests/background_smoke.py) continue ;;
-              tests/connectors_smoke.py|tests/scoped_native_smoke.py) continue ;;
+              tests/connectors_smoke.py|tests/scoped_native_smoke.py|tests/pi_schedule_smoke.py) continue ;;
             esac
             echo "Running $test"
             python3 "$test"
@@ -80,6 +80,7 @@ jobs:
           LEDGER_PLAYWRIGHT="$RUNNER_TEMP/web/node_modules/playwright" python3 tests/team_source_browser.py
           python3 tests/connectors_smoke.py
           python3 tests/private_clients.py
+          python3 tests/pi_schedule_smoke.py
           python3 tests/private_isolation.py
           python3 tests/scoped_native_smoke.py
           LEDGER_PLAYWRIGHT="$RUNNER_TEMP/web/node_modules/playwright" python3 tests/personal_devices_browser.py

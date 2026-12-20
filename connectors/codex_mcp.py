@@ -5,6 +5,7 @@ from pathlib import Path
 from urllib.parse import quote, urlencode
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from ledger.codex_turn import TurnGuard
 from ledger.mcp_rpc import BODY_OFFSET, READ_HELP, TEXT, body_page, respond as rpc_response
 from ledger.protocol import SPACE, call
 
@@ -55,8 +56,17 @@ LEGACY_NAMES = {
 def listing():
     tools = dict(TOOLS)
     if "MARS_PRIVATE_STARTUP" in os.environ:
-        tools["ledger_read"] = ("Read a private fact or pass version for its history. Only when verifying a source, set original=true for a permitted live message.",
-                                {**TOOLS["ledger_read"][1], "original": {"type": "boolean"}}, ["id"])
+        tools["ledger_search"] = (
+            "Search private memories. For the current body pass only the hit's id to ledger_read. "
+            "Use include_history only for explicit history requests.", *TOOLS["ledger_search"][1:])
+        tools["ledger_read"] = (
+            "For the current private memory body (including 打开原文), pass only id from ledger_search. "
+            "Omit key, revision, original and version. Never use a note key as id. "
+            "Use version only for explicit history. An unavailable source message does not imply a missing memory.",
+            {**TOOLS["ledger_read"][1], "original": {
+                "type": "boolean",
+                "description": "Omit for memory text. Set true only for an explicitly requested, existing and authorized original conversation message.",
+            }}, ["id"])
     else:
         tools["ledger_read"] = (
             "Read a record, a memory version (version), or a conversation passage (message_id and text_offset). To verify a linked file, "
@@ -124,8 +134,18 @@ def run_tool(name, args):
     raise ValueError("Unknown tool")
 
 
-def respond(request, *, list_tools=listing, call_tool=run_tool, server_name="memory-ledger"):
-    return rpc_response(request, list_tools=list_tools, call_tool=call_tool, server_name=server_name)
+def respond(request, *, list_tools=listing, call_tool=run_tool, server_name="memory-ledger", guard=None):
+    if guard is None or request.get("method") != "tools/call":
+        return rpc_response(request, list_tools=list_tools, call_tool=call_tool, server_name=server_name)
+
+    def guarded(name, args):
+        return guard.dispatch(request["params"], call_tool, name, args)
+
+    guard.verdict = None
+    reply = rpc_response(request, list_tools=list_tools, call_tool=guarded, server_name=server_name)
+    if reply and guard.verdict is not None:
+        reply["result"]["_meta"] = {"mars/schedule": guard.verdict}
+    return reply
 
 
 def serve(accept=respond):
@@ -141,4 +161,5 @@ def serve(accept=respond):
 if __name__ == "__main__":
     if "--private" in sys.argv and not os.environ.get("MARS_PRIVATE_STARTUP"):
         sys.exit("Missing private profile")
-    serve()
+    from functools import partial
+    serve(partial(respond, guard=TurnGuard()))

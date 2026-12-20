@@ -144,6 +144,56 @@ class ScheduleTests(unittest.TestCase):
         self.assertEqual(schedule.check_schedule("引述“仅一次”", title=None, body="仅一次"), "unsupported")
         self.assertEqual(schedule.check_schedule("记下书名", title="《仅一次》", body="另安排周五，仅一次"), "unsupported")
 
+    def test_cancel_named_schedule_and_retain_target(self):
+        cancel = "取消北区 A12 的每天巡查"
+        new = "林青只在本周四 09:27 巡查一次"
+        before = dict(title="每天巡查", body="每天 09:27 巡查一次")
+        after = dict(title="巡查", body="本周四 09:27 巡查，仅一次。")
+        for prompt in (cancel+"，"+new, new+"；"+cancel, "停止林青在北区的每日巡查，"+new,
+                       "请取消林青的每日巡查，"+new, "原林青的每天巡查已取消，"+new,
+                       "北区每天巡查改为一次", "取消北区原每天巡查改为仅一次 09:27"):
+            with self.subTest(prompt=prompt):
+                intent = schedule.schedule_intent(prompt)
+                self.assertEqual(intent["explicit"], ["once"])
+                self.assertFalse(intent["can_keep"])
+                for prior in (None, before):
+                    self.assertEqual(schedule.check_schedule(prompt, previous=prior, **after), "ok")
+                    self.assertEqual(schedule.check_schedule(prompt, previous=prior, **before), "unsupported")
+                    self.assertEqual(schedule.check_schedule(prompt, previous=prior,
+                                     title="每天巡查", body=after["body"]), "unsupported")
+        for body in (new, "北区每天巡查改为一次", cancel+"，"+new, after["body"]+"已"+cancel,
+                     "原北区的每天巡查已取消。"+new, "取消东馆的每周消毒。仅在周一 08:00 清洁一次。"):
+            record = dict(title="巡查", body=body)
+            self.assertEqual(schedule.snapshot(record)["body"], ["once"])
+            for value, want in (("11:00，仅一次", "ok"), ("11:00", "lost"), ("每天 11:00", "unsupported")):
+                self.assertEqual(schedule.check_schedule("只改时间到 11:00", previous=record,
+                                 title=None, body=value), want)
+
+    def test_count_within_rate_and_unresolved_cancel(self):
+        for prompt in ("每天巡查一次", "每天 09:27 巡查一次", "每周五 09:27 入库一次"):
+            label = "daily" if "每天" in prompt else "weekly"
+            self.assertEqual(schedule.frequencies(prompt), {label})
+            self.assertEqual(schedule.schedule_intent(prompt)["explicit"], [label])
+            self.assertEqual(schedule.check_schedule(prompt, title=None, body=prompt), "ok")
+            self.assertEqual(schedule.check_schedule(prompt, title=None, body="仅一次"), "unsupported")
+        for prompt in ("是否取消北区的每天巡查 09:27？", "取消北区每天巡查还是继续 09:27", "取消北区每天巡查和每周检查"):
+            self.assertFalse(schedule.schedule_intent(prompt)["required"])
+            self.assertEqual(schedule.check_schedule(prompt, title=None, body="每天巡查"), "unsupported")
+        for addition in ("如果已取消北区每天巡查", "已取消北区每天巡查吗", "取消北区每天巡查并保留每周提醒",
+                         "已取消北区每天巡查，另每周巡查"):
+            self.assertEqual(schedule.check_schedule("仅一次", title=None,
+                             body="仅一次。"+addition), "unsupported")
+
+    def test_named_cancel_does_not_lend_another_item_its_rate(self):
+        prompt = "取消北区的每天巡查，林青只在本周四 09:27 巡查一次，另记南区每天 18:00 交班一次"
+        for body, want in (("09:27 仅一次", "ok"), ("每天 09:27", "unsupported"),
+                           ("每天 18:00 交班一次", "ok"), ("仅一次 18:00", "unsupported")):
+            self.assertEqual(schedule.check_schedule(prompt, title=None, body=body), want)
+        for prompt in ("书名《取消北区每天巡查》，改为每周四 09:27 交班",
+                       "取消北区每天巡查，改为每周四 09:27 交班"):
+            self.assertEqual(schedule.check_schedule(prompt, title=None, body="每周四 09:27 交班"), "ok")
+            self.assertEqual(schedule.check_schedule(prompt, title=None, body="每天 09:27"), "unsupported")
+
     def test_separate_slots(self):
         prompt = "每天 09:00 至 10:00 训练，另记周五 16:00 接车"
         self.assertIsNone(schedule.schedule_intent(prompt))

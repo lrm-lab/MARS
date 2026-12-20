@@ -52,7 +52,6 @@ _EVENT = (r"完成|发生|进行|举行|举办|执行|安排|提醒|任务|事�
 _END = r"(?=\s*(?:$|[，,。；;、）)！!:：]))"
 _ONCE = re.compile(
     r"(?:仅|只)(?:限)?(?:此|这|本|某)?(?:执行|安排|举行|发生|提醒|进行)?一(?:次(?!性)|回)|仅限本次|只做一次(?!性)|就一次(?!性)|一次就好"
-    rf"|(?:执行|举办|举行|安排|提醒)一次{_END}"
     rf"|一次性(?:的)?(?:{_END}|(?=\s*(?:{_EVENT}|\d{{1,2}}[:：点时])))"
     rf"|(?:不(?:再|会)?|无|不含|没有)(?:周期性?)?重复(?:{_END}|(?=的?(?:{_EVENT})))"
     r"|\b(?:one[- ]off|one[- ]time(?! (?:password|code|key|passcode))|just once|only once|does not repeat|non[- ]recurring)\b", re.I)
@@ -65,6 +64,29 @@ _CANCELLED_NOTE = _note(
     rf"|不(?:再)?(?:使用|采用|沿用|按|设置|安排)?\s*{_RATE}\s*(?:的)?(?:重复(?:的?提醒)?|提醒|安排|计划)"
 )
 _CANCELLED_SLOT = _note(rf"(?:已(?:经)?)?取消\s*{_OLD_SLOT}")
+# A named owner or location can separate the cancellation verb from its
+# rate. Strip only a complete, affirmative note about a single schedule.
+_SUBJECT = rf"[\w .·-]{{0,64}}{_RATE}\s*的?[\u4e00-\u9fff]{{2,4}}(?:一次)?"
+_NAMED = _note(
+    rf"(?:已(?:经)?)?(?:取消|停止)\s*(?P<old>{_SUBJECT})"
+    rf"|(?P<ended>{_SUBJECT})已(?:经)?(?:取消|停止)"
+    rf"|(?P<replaced>{_SUBJECT})(?:改为|改成|换成|调整为)一次"
+)
+_UNCLEAR = re.compile(r"是否|还是|不确定|尚未确认|未定|可能|如果|[吗呢么?？]")
+_CLAUSES = re.compile(r"[，,。；;、（(）)\n]+")
+_RATE_MENTION = re.compile("|".join(p.pattern for p in _FREQUENCIES.values()), re.I)
+
+
+def _history(match):
+    subject = match["old"] or match["ended"] or match["replaced"]
+    if (len(_RATE_MENTION.findall(subject)) != 1 or _REPLACE.search(subject)
+            or _UNCLEAR.search(subject) or _MULTI.search(subject)
+            or _ONCE.search(subject) or "一次性" in subject
+            or re.search(r"若|却|但|仍|照常|继续|改|另|并|然后|不|取消|停止|未|假如|建议|打算|能否|新增|重开", subject)):
+        return match[0]
+    return "仅一次" if match["replaced"] else ""
+
+
 # Lack of evidence is not a cancellation. Keep any verified current frequency
 # on a time-only edit even if a different frequency is explicitly unknown.
 _OPTION = rf"(?:{_OLD}|(?:仅|只)(?:此|这|某)?一次|一次性|不重复)"
@@ -78,13 +100,27 @@ _UNKNOWN_NOTE = _note(
 
 def _current(text):
     text = _PER_INTERVAL.sub(r"\1", _QUOTED.sub("", text or ""))
-    return _CANCELLED_SLOT.sub("", _CANCELLED_NOTE.sub("", _UNKNOWN_NOTE.sub("", text)))
+    text = _CANCELLED_SLOT.sub("", _CANCELLED_NOTE.sub("", _UNKNOWN_NOTE.sub("", text)))
+    return _NAMED.sub(_history, text)
+
+
+def _count_once(text):
+    # A count within an interval (每天巡查一次) is not a single occurrence.
+    for part in _CLAUSES.split(text):
+        if _RATE_MENTION.search(part):
+            continue
+        if re.search(r"(?:执行|举办|举行|安排|提醒|改为|改成|换成|调整为)一次\s*$", part):
+            return True
+        if (_DAY.search(part) or _TIME.search(part) or re.search(r"(?:只|仅)(?:在|于)", part)) and re.search(
+                r"(?<![第上下前后每再])一次\s*$", part):
+            return True
+    return False
 
 
 def frequencies(text):
     text = _current(text)
     labels = {kind for kind, pattern in _FREQUENCIES.items() if pattern.search(text)}
-    if _ONCE.search(text):
+    if _ONCE.search(text) or _count_once(text):
         labels.add("once")
     return labels
 
@@ -138,20 +174,26 @@ def _single_intent(prompt):
     if not isinstance(prompt, str) or not prompt.strip():
         return None
     text = _facts(prompt)
-    cancel = bool(_CANCELLED_NOTE.search(text) or _CANCELLED_SLOT.search(text) or _CANCEL.search(text))
+    cancel = bool(_CANCELLED_NOTE.search(text) or _CANCEL.search(text)
+                  or re.search(r"取消|停止", _QUOTED.sub("", text)))
     text = _current(text).strip("，,。；;、\n ")
-    target = _REPLACE.split(text)[-1]
+    targets = _REPLACE.split(text)
+    target = targets[-1]
     # A question or an unresolved choice cannot authorize either alternative.
     # Keep these clauses visible on the output side to reject ambiguous writes.
-    target = "，".join(part for part in re.split(r"[，,。；;\n]", target)
-                      if not re.search(r"是否|还是|不确定|尚未确认|未定|可能|如果|[?？]", part))
+    # Ambiguous scope is never evidence for making the old rate mandatory.
+    # Split a replacement first so its target survives a same-clause cancel.
+    target = "，".join(part for part in _CLAUSES.split(target)
+                      if not _UNCLEAR.search(part) and not re.search(r"取消|停止", part))
     positive = re.split(_CANCEL, target, maxsplit=1)[0]
     explicit = frequencies(positive)
     # A one-off can itself end a repeated schedule. Do not discard it when
     # splitting away a cancelled rate. A clock alone never supplies this label.
     one_off = _ONCE.search(target)
-    if one_off and not re.search(r"(?:并非|不是|若|取消|停止|未确认|未说明)(?:为|是|属于)?\s*$",
-                                 target[:one_off.start()]):
+    if _count_once(target) or (len(targets) > 1 and re.match(r"\s*一次(?!性)", target)):
+        explicit.add("once")
+    elif one_off and not re.search(r"(?:并非|不是|若|未确认|未说明)(?:为|是|属于)?\s*$",
+                                   target[:one_off.start()]):
         explicit.add("once")
     else:
         explicit.discard("once")

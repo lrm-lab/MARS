@@ -51,7 +51,31 @@ function singleTimeSlot(text: string) {
   return /^\s*(?:至|到|[-–—~～]|to)\s*(?:上午|下午|中午|晚上|凌晨|次日)?\s*$/i.test(gap);
 }
 
-function scheduleIntent(prompt: string) {
+// Strip only complete instructions about how to store the same fact.
+// Leave clauses with extra content intact, even when they start with an edit verb.
+function editInstruction(clause: string) {
+  return clause.split(/并且|并|且|同时/).every(part => {
+    const action = part.replace(/\s+/g, "").replace(/^(?:请|麻烦)?(?:只需|只|仅)?(?:直接)?/, "");
+    return /^(?:替换|覆盖|修改|更新|更正|修正)(?:原有?|原来|旧|已有|当前|同一|这)(?:的)?(?:一?条)?(?:记录|条目|记忆)$/.test(action)
+      || /^(?:不[要用必需得]?|别|勿|禁止)(?:另外?|另行|再)?(?:新建|建|创建|新增|保存|存)(?:一条)?(?:新)?(?:记录|条目|记忆)?$/.test(action)
+      || /^(?:保留|沿用|保持)(?:原有?|同一)(?:记录)?(?:ID|编号)(?:不变)?$/i.test(action);
+  });
+}
+
+function scheduleFacts(prompt: string) {
+  const parts = prompt.split(/([，,。！？!?、；;\n]+)/);
+  const facts: string[] = [];
+  for (let i = 0; i < parts.length; i += 2) {
+    const clause = parts[i].trim();
+    if (!clause || editInstruction(clause)) continue;
+    if (facts.length) facts.push(parts[i - 1]);
+    facts.push(clause);
+  }
+  return facts.join("");
+}
+
+function scheduleIntent(input: string) {
+  const prompt = scheduleFacts(input);
   const cancel = /(?:取消|停止|不再|不是|不要|无需|并非)\s*(?:按)?(?:每|重复|周期|循环|定期)|(?:仅|只)(?:限)?这(?:一)?次|(?:仅|只)(?:执行)?一次/.test(prompt)
     || /\b(?:cancel|stop|no longer|not) (?:the )?(?:recurr|repeat|weekly|daily|monthly|every )|\b(?:one[- ]off|just once)\b/i.test(prompt);
   const clock = /(?:只|仅)改(?:动)?(?:到|为|时刻|时间)|(?:时刻|时间)(?:仅|只)?改|\d{1,2}\s*(?:[:：点時时]|[ap]m\b)|\b(?:time only|only (?:the )?time)\b/i;
@@ -66,10 +90,13 @@ function scheduleIntent(prompt: string) {
   // Require a frequency only for a single timed instruction. Other facts
   // in the turn (and words in a book title) need not carry the same schedule.
   const multiple = /另(?:外|记|一|存)|同时|分别|以及|还有|并且|[、；;\n]|和(?:记住|记录|提醒)|再记|\b(?:also|separately|another)\b/i.test(prompt);
-  const quoted = /《|书名|标题|名为|叫做|片名|\b(?:title|book|called)\b/i.test(prompt);
+  const quoted = /《|书名|标题|名为|叫做|片名|引述|原话是|原文是|\b(?:title|book|called)\b/i.test(prompt);
   const clauses = target.split(/[，,。！？!?]/).map(s => s.trim()).filter(Boolean);
-  const otherFact = clauses.some(s => !clock.test(s) && !frequency(s).size &&
-    !/(?:^|\s)(?:我是|请|麻烦|别|不要|记住|记下|记录|提醒|返回|回复|回报|简短|谢谢)/.test(s));
+  const otherFact = clauses.some(s => {
+    if (clock.test(s) || frequency(s).size) return false;
+    if (/^(?:请|麻烦)?(?:记住|记下|记录).+/.test(s)) return true;
+    return !/(?:^|\s)(?:我是|请|麻烦|别|不要|记住|记下|记录|提醒|返回|回复|回报|简短|谢谢)/.test(s);
+  });
   const required = explicit.size === 1 && next.size === 1 && singleTimeSlot(target) && !multiple && !quoted && !otherFact;
   const unchanged = /(?:周期|频率)不变|keep (?:the )?frequency/i.test(prompt);
   const canKeep = !cancel && !explicit.size && (unchanged || !day.test(prompt));

@@ -120,7 +120,7 @@ class InferenceFixture(BaseHTTPRequestHandler):
             scoped_save = "PI_SCOPED_SAVE" in prompts
             scoped_read = "PI_SCOPED_READ" in prompts
             space = scoped_space(prompts)
-            if "REVISION_HANDOFF" in prompts:
+            if "REVISION_HANDOFF" in prompts or getattr(self.server, "scripted_pi", False):
                 steps = self.server.revision_steps
                 call = steps[len(outputs)] if len(outputs) < len(steps) else None
             elif "RELEASE_LOOKUP" in prompts:
@@ -428,7 +428,13 @@ LEDGER_DATA = {json.dumps(env["LEDGER_DATA"])}
                     key = endpoint(app_url, token, "entries", {"title":"Delivery", "body":"MondayOriginal"})["id"]
                     def revision_run(client, *steps, prompt=""):
                         provider.revision_steps = steps
-                        cli([*client, "REVISION_HANDOFF " + prompt], {**env, "LEDGER_CAPTURE": "0"}, root)
+                        # A fixture prefix changes the first clause of a real edit request.
+                        provider.scripted_pi = client[0] == "pi" and bool(prompt)
+                        try:
+                            text = prompt if provider.scripted_pi else "REVISION_HANDOFF " + prompt
+                            cli([*client, text], {**env, "LEDGER_CAPTURE": "0"}, root)
+                        finally:
+                            provider.scripted_pi = False
                         last = provider.requests[-1]
                         replies = [x for x in last.get("messages",[]) if x["role"] == "tool"]
                         replies += [x for x in last.get("input",[]) if x.get("type") == "function_call_output"]
@@ -506,7 +512,18 @@ LEDGER_DATA = {json.dumps(env["LEDGER_DATA"])}
                     prompt = "取消每周训练，改为每天 09:00 至 10:00"
                     reschedule(prompt, current, "09:00 至 10:00", False, "RangeClass")
                     reschedule(prompt, current, "每天 09:00 至 10:00", True, "RangeClass")
-                    reschedule("取消每天训练，仅这一次", "每天 09:00 至 10:00", "09:00 至 10:00", True, "RangeClass")
+                    current = "每天 09:00 至 10:00"
+                    edit = "请将训练计划 TABC1 的训练时间更正为每天 14:00 至 15:00"
+                    for request in (edit + "，替换原记录，不另建。", "不另建，" + edit,
+                                    edit + "，替换原记录", "替换原记录\n不另建\n" + edit,
+                                    edit + "\n仅更新原记录，不要另外创建一条新记录"):
+                        reschedule(request, current, "14:00 至 15:00 训练", False, "RangeClass")
+                    reschedule(edit + "，替换原记录，不另建。", current, "每天 14:00 至 15:00 训练", True, "RangeClass")
+                    for request in (edit + "，不另建，钥匙放在西楼", edit + "，请记住钥匙放在西楼",
+                                    "引述“每天 9点到10点”，替换原记录"):
+                        unrelated, = revision_run(pi_args, schedule_write("西楼", "地址"), prompt=request)
+                        assert "recurrence" not in json.dumps(unrelated)
+                    reschedule("取消每天训练，仅这一次，不另建", "每天 14:00 至 15:00 训练", "09:00 至 10:00", True, "RangeClass")
                     for prompt in ("记住周五 9点到10点接车", "每天 8点训练，周五 9点接车",
                                    "每天 07:00-08:00 训练，周五 09:00-10:00 接车"):
                         unrelated, = revision_run(pi_args, schedule_write("周五 9点到10点接车", "Ride"), prompt=prompt)

@@ -13,7 +13,8 @@ Use qa.yaml only after approval. Supply /run/secrets/mars_qa as a read-only JSON
   "writer": "<publishing Agent UUID>",
   "reader": "<reading Agent UUID>",
   "observer": "<temporary observation Agent UUID>",
-  "reviewer": "<review user UUID>",
+  "reviewer": "<dedicated automatic review user UUID>",
+  "viewers": [],
   "until": 0,
   "retain_until": 0,
   "ttl": 900,
@@ -33,6 +34,14 @@ SQLite uses /data/qa/<namespace>/scoped. PostgreSQL requires qa-postgres.yaml an
 3. Record the returned shared entry, space and revision. A lost response can be retried with identical input and key while current. Conflicting content or stale revisions fail. Reader B uses memory.search and memory.read with this space and the same hit's ID and revision. The test catalog is excluded from ordinary inventory. Observer C uses qa.page with batch and JSON output. Browser verification uses GET /coforge/actions/qa/page?batch=UUID with Accept text/html and the observer's own authorized transport. Never embed authorization in the link. No bearer is needed by the executor when using App invocation.
 4. In cleanup call qa.close with batch. Set discard=true for a rejected or incomplete run. Check qa.status for zero grants and confirm all three temporary paths deny access. On startup the service seals unfinished batches, and on expiry the sweeper removes temporary roles. Every use also checks the deadline. After an interrupted commit consult qa.status for the recovered shared revision before deciding whether a new test is needed. Failed or expired runs cannot resume or enter the review page.
 5. The configured reviewer signs in normally in the specified workspace and opens /coforge/qa/results?batch=UUID. This read-only page uses the verified login and current published versions of normally closed runs only. The temporary observer loses access at close. Old bodies and withdrawn entries are excluded. Keep the installation unchanged through review. retain_until ends visibility, it does not erase the separate stores.
+
+## Human review
+
+The optional viewers list defaults to empty. Supply distinct approved user UUIDs in the deployment only. Each person signs in normally in the configured workspace. A viewer must be on the list both when the batch starts and when the page is opened. Reload configuration through the normal deployment process. Restart seals any active batches. Changes to this list cannot prevent cleanup. No viewer receives a Space grant, agent capability or control over a batch.
+
+Open the runner's review_url after sign-in. The round page at /coforge/qa/results?round=UUID derives exactly ten batch IDs using UUIDv5 with the round UUID as namespace and ASCII names mars-ten/1 through mars-ten/10. Retries use the saved plan. A round without any batches has no page. Unstarted slots are separate from ongoing, discarded, expired and interrupted batches. Only normally closed slots link to retained publications. Closure describes server state and makes no assertion about answer quality. A rejected case must use discard=true. No prompt, diagnostic, score or record body is embedded in the summary. Share only the review link with approved viewers. The runner's private report may include synthetic failure evidence.
+
+Legacy single-batch links work for the original reviewer. Existing random batches cannot be retrospectively grouped. To roll back, remove the optional viewers field before using the old code.
 
 ## Recovery
 

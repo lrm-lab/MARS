@@ -14,6 +14,22 @@ class NotConfigured(Exception):
     pass
 
 
+class ReviewerUnavailable(NotConfigured):
+    pass
+
+
+class ObserverUnavailable(NotConfigured):
+    pass
+
+
+class ReaderUnavailable(NotConfigured):
+    pass
+
+
+class WriterUnavailable(NotConfigured):
+    pass
+
+
 class EvidenceError(Exception):
     pass
 
@@ -91,13 +107,20 @@ class Stage:
         spec = self.roles[role]
         path = Path(spec["launcher"])
         require(path.is_absolute() and path.is_file())
-        request = dict(op=op, origin=self.origin, app=self.config["app"], **fields)
+        request = dict(
+            op=op,
+            origin=self.origin,
+            app=self.config["app"],
+            commit=self.commit,
+            identity=spec["id"],
+            **fields,
+        )
         result = subprocess.run(
             [str(path)],
             input=json.dumps(request),
             text=True,
             capture_output=True,
-            timeout=330 if op == "turn" else 45,
+            timeout=330 if op == "turn" else 85,
             cwd="/",
             env={"PATH": os.defpath},
             check=True,
@@ -120,26 +143,37 @@ class Stage:
         return r["result"]
 
     def preflight(self):
-        for role in self.roles:
-            r = self.invoke(role, "preflight")
-            require(r["status"] == 200 and r["isolated"] is True)
-            if role in ("writer", "reader"):
-                require(r["model_ready"] and r["model"] == self.roles[role]["model"])
-                tools = (
-                    {"qa.start", "qa.publish", "qa.close", "qa.status"}
-                    if role == "writer"
-                    else {"memory.search", "memory.read"}
-                )
-                require(tools <= set(r["actions"]))
-            elif role == "observer":
-                require("qa.page" in r["actions"])
-            else:
-                require(r["normal_login"] is True)
+        for role, error in (
+            ("reviewer", ReviewerUnavailable),
+            ("observer", ObserverUnavailable),
+            ("reader", ReaderUnavailable),
+            ("writer", WriterUnavailable),
+        ):
+            try:
+                self.check_role(role)
+            except Exception as exc:
+                raise error() from exc
         return {
             "commit": self.commit,
             "origin": self.origin,
             "identity": "separate CoForge roles",
         }
+
+    def check_role(self, role):
+        r = self.invoke(role, "preflight")
+        require(r["status"] == 200 and r["isolated"] is True)
+        if role in ("writer", "reader"):
+            require(r["model_ready"] and r["model"] == self.roles[role]["model"])
+            tools = (
+                {"qa.start", "qa.publish", "qa.close", "qa.status"}
+                if role == "writer"
+                else {"memory.search", "memory.read"}
+            )
+            require(tools <= set(r["actions"]))
+        elif role == "observer":
+            require("qa.page" in r["actions"])
+        else:
+            require(r["normal_login"] is True)
 
     def begin(self, case):
         batch = case["batch"]
@@ -278,11 +312,16 @@ class Stage:
             )[0]
             # A changed revision is a conflict. It is not evidence of revocation.
             prior = self.invoke(
-                "reader", "action", name="memory.read",
+                "reader",
+                "action",
+                name="memory.read",
                 data={"space": space, "id": old["id"], "revision": 1},
                 idempotency_key=None,
             )
-            require(prior["status"] == (409 if case["n"] == 6 else 404) and not prior.get("result"))
+            require(
+                prior["status"] == (409 if case["n"] == 6 else 404)
+                and not prior.get("result")
+            )
             if case["n"] == 9:
                 self.action(
                     "reader",

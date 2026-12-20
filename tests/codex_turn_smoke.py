@@ -58,6 +58,18 @@ class TurnTests(unittest.TestCase):
             params["space"] = alias
         self.rpc(meta, "mars_read" if alias else "ledger_read", params)
 
+    def test_one_off_evidence_round_trip(self):
+        meta = self.submit("请记住周一 09:00 签收")
+        self.check(meta, "unsupported", body="周一 09:00 签收，不重复")
+        self.check(meta, "ok", body="周一 09:00 签收")
+        self.check(self.submit("只执行一次 09:00 签收"), "ok", body="仅一次 09:00 签收")
+        meta = self.submit("只改时间到 10:00")
+        self.handler.return_value = dict(id=self.key, version=1, title="签收", body="仅一次 09:00 签收")
+        self.rpc(meta, "ledger_read", {"id": self.key})
+        edit = dict(id=self.key, expected_version=1, action="correct")
+        self.check(meta, "lost", body="10:00 签收", **edit)
+        self.check(meta, "ok", body="10:00 签收，不重复", **edit)
+
     def test_frozen_matrix(self):
         count = 0
         for case in json.loads(Path(__file__).with_name("schedule_cases.json").read_text()):

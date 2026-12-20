@@ -36,7 +36,7 @@ class ScheduleTests(unittest.TestCase):
     def test_completed_cancellations_are_not_active(self):
         for prompt, current, note, old, expected in (
             ("取消每周提醒，改为每天 09:00", "每天 09:00", "原每周提醒已取消", "每周", ["daily"]),
-            ("取消每天重复，仅这一次 09:00", "仅这一次 09:00", "已取消每天重复", "每天", []),
+            ("取消每天重复，仅这一次 09:00", "仅这一次 09:00", "已取消每天重复", "每天", ["once"]),
         ):
             for body in (f"{current}，{note}。", f"{note}；{current}", f"{current}（{note}）"):
                 record = dict(title="训练", body=body)
@@ -58,7 +58,7 @@ class ScheduleTests(unittest.TestCase):
                      "取消每天重复", "不每天重复"):
             for body in (f"仅这一次 14:00（{note}）", f"仅这一次 14:00，{note}。"):
                 record = dict(title="训练", body=body)
-                self.assertEqual(schedule.snapshot(record)["body"], [])
+                self.assertEqual(schedule.snapshot(record)["body"], ["once"])
                 self.assertEqual(schedule.check_schedule("仅这一次 14:00", **record), "ok")
                 self.assertEqual(schedule.check_schedule("只改时间到 17:00", title=None,
                                  body="每天 17:00", previous=record), "unsupported")
@@ -98,6 +98,51 @@ class ScheduleTests(unittest.TestCase):
         prompt = "不再使用每周提醒，改为每天 11:00"
         self.assertEqual(schedule.check_schedule(prompt, title=None, body="每天 11:00，不再使用每周提醒"), "ok")
         self.assertEqual(schedule.check_schedule(prompt, title=None, body="每周 11:00"), "unsupported")
+
+    def test_one_off_needs_evidence_in_either_field(self):
+        prompt = "周四 16:30 完成盘点"
+        for phrase in ("仅一次", "一次性完成", "一次性事件", "一次性签收", "一次性的", "不重复的事件",
+                       "不重复", "不再重复", "不含周期性重复安排",
+                       "只执行一次", "仅限本次", "one-off", "does not repeat"):
+            for title, body in ((phrase, prompt), ("盘点", prompt+"，"+phrase)):
+                with self.subTest(title=title, body=body):
+                    self.assertEqual(schedule.check_schedule(prompt, title=title, body=body), "unsupported")
+                    self.assertEqual(schedule.check_schedule(None, title=title, body=body), "unavailable")
+        for plain in (prompt, prompt+"，是否每周重复（或仅某一次）尚未确认。",
+                      prompt+"，未说明是否不重复", prompt+"，是否一次性未定"):
+            self.assertEqual(schedule.check_schedule(prompt, title="盘点", body=plain), "ok")
+        for prompt in ("明天 09:00 到站，是否每周重复或者只发生一次还不好说。", "每周还是仅一次还不确定",
+                       "仅此一次还是每周？", "仅一次？"):
+            for body in ("仅一次", "每周"):
+                self.assertEqual(schedule.check_schedule(prompt, title=None, body=body), "unsupported")
+        for query in ("是否仅一次？", "不确定是否为一次性事件", "未说明是否仅一次"):
+            self.assertEqual(schedule.check_schedule(query, title=None, body="仅一次"), "unsupported")
+
+    def test_one_off_current_version_and_changed_rate(self):
+        record = dict(title="出发", body="仅一次 08:00")
+        for prompt in ("只这一次 08:00 出发", "明天 08:00 出发，执行一次", "明早只执行一次"):
+            self.assertEqual(schedule.check_schedule(prompt, **record), "ok")
+        for phrase, outcome in (("14:00，不重复", "ok"), ("14:00", "lost"), ("每天 14:00", "unsupported")):
+            self.assertEqual(schedule.check_schedule("只改时间到 14:00", previous=record,
+                             title=None, body=phrase), outcome)
+        self.assertEqual(schedule.check_schedule("改为每周五 14:00", previous=record,
+                         title=None, body="每周五 14:00 出发"), "ok")
+        self.assertEqual(schedule.check_schedule("改为每天 14:00", title="每天出发",
+                         body="每天 14:00，已取消原每周五 09:00–10:00 的每周提醒"), "ok")
+        self.assertEqual(schedule.check_schedule("改为每天 14:00", title=None,
+                         body="每天 14:00，已取消原每周五 09:00–10:00 的每周提醒，另每周六 12:00"), "unsupported")
+        for prompt in ("每周仅一次复查", "每周五 09:00 提醒一次", "取消一次性安排"):
+            self.assertEqual(schedule.check_schedule(prompt, title=None, body="仅一次复查"), "unsupported")
+        text = "每天 14:00 送件，已取消原每周五 09:00–10:00 的每周提醒"
+        self.assertEqual(schedule.schedule_intent(text)["explicit"], ["daily"])
+        self.assertEqual(schedule.check_schedule(text, title=None, body="每周五 14:00"), "unsupported")
+
+    def test_non_schedule_and_quotations(self):
+        for body in ("领取一次性用品", "买一次性餐具", "一次性 纸杯", "仅一次性用品", "领一次性口罩", "书名《仅一次》",
+                     "引述“仅一次，不重复”", "one-time password"):
+            self.assertEqual(schedule.check_schedule("保存购物及书目备注", title=None, body=body), "ok")
+        self.assertEqual(schedule.check_schedule("引述“仅一次”", title=None, body="仅一次"), "unsupported")
+        self.assertEqual(schedule.check_schedule("记下书名", title="《仅一次》", body="另安排周五，仅一次"), "unsupported")
 
     def test_separate_slots(self):
         prompt = "每天 09:00 至 10:00 训练，另记周五 16:00 接车"

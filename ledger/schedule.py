@@ -22,7 +22,7 @@ _MULTI = re.compile(r"另(?:外|记|一|存)|同时|分别|以及|还有|并且|
 _QUOTE = re.compile(r"《|书名|标题|名为|叫做|片名|引述|原话是|原文是|\b(?:title|book|called)\b", re.I)
 _FLAGS = ("required", "can_keep", "time_only")
 ERRORS = {
-    "unsupported": "Unsupported recurrence. Read the current record before edits. Retry with an explicit title and body using only the user's schedule wording. A weekday alone is not weekly. Write only the current arrangement. Previous versions retain the history.",
+    "unsupported": "Unsupported recurrence. Read the current record before edits. Retry with an explicit title and body using only the user's schedule wording. A date or weekday alone proves neither repetition nor a one-off event. Write only the current arrangement. Previous versions retain the history.",
     "missing": "Missing recurrence. Retry with the explicit new frequency in the body. Do not keep a cancelled frequency.",
     "lost": "Time-only correction lost the prior recurrence. Preserve the same record's frequency in the body.",
 }
@@ -39,31 +39,54 @@ _OLD_SLOT = (
     rf"\s*{_TIME.pattern}\s*(?:(?:至|到|[-–—~～])\s*{_TIME.pattern})?\s*的\s*(?P=rate)提醒"
 )
 
+
 def _note(pattern):
     return re.compile(r"(?:^|(?<=[，,。；;、（(\n]))[ \t]*(?:" + pattern +
                       r")[ \t]*(?=$|[，,。；;、）)\n])")
 
 
+# A one-off needs event wording or a standalone frequency. An adjective
+# attached to a product name (一次性用品) supplies no scheduling evidence.
+_EVENT = (r"完成|发生|进行|举行|举办|执行|安排|提醒|任务|事件|活动|会议|训练|日程|计划"
+          r"|讲座|预约|通知|配送|交付|签收|入[仓库]|出[仓库]|收货|发货|验收|盘点|交接")
+_END = r"(?=\s*(?:$|[，,。；;、）)！!:：]))"
+_ONCE = re.compile(
+    r"(?:仅|只)(?:限)?(?:此|这|本|某)?(?:执行|安排|举行|发生|提醒|进行)?一(?:次(?!性)|回)|仅限本次|只做一次(?!性)|就一次(?!性)|一次就好"
+    rf"|(?:执行|举办|举行|安排|提醒)一次{_END}"
+    rf"|一次性(?:的)?(?:{_END}|(?=\s*(?:{_EVENT}|\d{{1,2}}[:：点时])))"
+    rf"|(?:不(?:再|会)?|无|不含|没有)(?:周期性?)?重复(?:{_END}|(?=的?(?:{_EVENT})))"
+    r"|\b(?:one[- ]off|one[- ]time(?! (?:password|code|key|passcode))|just once|only once|does not repeat|non[- ]recurring)\b", re.I)
+_QUOTED = re.compile(r"《[^》\n]+》|(?:引述|原话|原文|书名|片名|标题|名为|标语)(?:是|为|叫)?[：: ]*[“「\"‘][^”」\"’\n]+[”」\"’]")
+# "Every week, just once per week" is a count within a repeating interval.
+_PER_INTERVAL = re.compile(rf"({_RATE}(?:\s*{_TIME.pattern})?)\s*(?:仅|只)?(?:限)?(?:执行|提醒|安排|举办|举行)?一次(?!性)")
+_LABELS = frozenset(_FREQUENCIES) | {"once"}
 _CANCELLED_NOTE = _note(
     rf"(?:{_OLD}|{_OLD_SLOT})\s*已(?:经)?取消|(?:已(?:经)?)?取消\s*{_OLD}"
     rf"|不(?:再)?(?:使用|采用|沿用|按|设置|安排)?\s*{_RATE}\s*(?:的)?(?:重复(?:的?提醒)?|提醒|安排|计划)"
 )
+_CANCELLED_SLOT = _note(rf"(?:已(?:经)?)?取消\s*{_OLD_SLOT}")
 # Lack of evidence is not a cancellation. Keep any verified current frequency
 # on a time-only edit even if a different frequency is explicitly unknown.
+_OPTION = rf"(?:{_OLD}|(?:仅|只)(?:此|这|某)?一次|一次性|不重复)"
 _UNKNOWN_NOTE = _note(
     rf"(?:未(?:曾)?|没有)(?:明确)?(?:说明|注明|提及|指定|确认|给出|提到)\s*"
-    rf"(?:是否(?:为|按|是|需要)?|有无)?\s*{_OLD}"
-    rf"|(?:是否(?:为|按|是)?\s*)?{_OLD}\s*(?:尚)?(?:未知|不明|未定|未明确|未说明|未注明|未确认)"
+    rf"(?:是否(?:为|按|是|需要)?|有无)?\s*{_OPTION}"
+    rf"|(?:是否(?:为|按|是)?\s*)?{_OPTION}(?:[（(]或{_OPTION}[）)])?\s*"
+    r"(?:尚)?(?:未知|不明|未定|未明确|未说明|未注明|未确认)"
 )
 
 
 def _current(text):
-    return _CANCELLED_NOTE.sub("", _UNKNOWN_NOTE.sub("", text or ""))
+    text = _PER_INTERVAL.sub(r"\1", _QUOTED.sub("", text or ""))
+    return _CANCELLED_SLOT.sub("", _CANCELLED_NOTE.sub("", _UNKNOWN_NOTE.sub("", text)))
 
 
 def frequencies(text):
     text = _current(text)
-    return {kind for kind, pattern in _FREQUENCIES.items() if pattern.search(text)}
+    labels = {kind for kind, pattern in _FREQUENCIES.items() if pattern.search(text)}
+    if _ONCE.search(text):
+        labels.add("once")
+    return labels
 
 
 def _editing(clause):
@@ -86,6 +109,8 @@ def _facts(prompt):
             if kept:
                 kept.append(parts[i - 1])
             kept.append(clause)
+    if kept and prompt.rstrip().endswith(("?", "？")):
+        kept.append("？")
     return "".join(kept)
 
 
@@ -113,17 +138,25 @@ def _single_intent(prompt):
     if not isinstance(prompt, str) or not prompt.strip():
         return None
     text = _facts(prompt)
-    cancel = bool(_CANCELLED_NOTE.search(text) or _CANCEL.search(text))
+    cancel = bool(_CANCELLED_NOTE.search(text) or _CANCELLED_SLOT.search(text) or _CANCEL.search(text))
     text = _current(text).strip("，,。；;、\n ")
-    segments = _REPLACE.split(text)
-    target = segments[-1]
-    # Only positive mentions count. A trailing cancellation is about the
-    # previous schedule, regardless of which side of the replacement it is on.
+    target = _REPLACE.split(text)[-1]
+    # A question or an unresolved choice cannot authorize either alternative.
+    # Keep these clauses visible on the output side to reject ambiguous writes.
+    target = "，".join(part for part in re.split(r"[，,。；;\n]", target)
+                      if not re.search(r"是否|还是|不确定|尚未确认|未定|可能|如果|[?？]", part))
     positive = re.split(_CANCEL, target, maxsplit=1)[0]
-    new = frequencies(positive)
-    explicit = new if len(segments) > 1 or cancel else frequencies(text)
+    explicit = frequencies(positive)
+    # A one-off can itself end a repeated schedule. Do not discard it when
+    # splitting away a cancelled rate. A clock alone never supplies this label.
+    one_off = _ONCE.search(target)
+    if one_off and not re.search(r"(?:并非|不是|若|取消|停止|未确认|未说明)(?:为|是|属于)?\s*$",
+                                 target[:one_off.start()]):
+        explicit.add("once")
+    else:
+        explicit.discard("once")
     keep = bool(re.search(r"(?:周期|频率)不变|keep (?:the )?frequency", text, re.I))
-    required = (len(explicit) == len(new) == 1 and _single_slot(positive)
+    required = ("once" not in explicit and len(explicit) == 1 and _single_slot(positive)
                 and not _MULTI.search(text) and not _QUOTE.search(text) and not _other_fact(positive))
     return dict(explicit=sorted(explicit), required=required,
                 can_keep=not cancel and not explicit and (keep or not _DAY.search(text)),
@@ -142,7 +175,8 @@ def local_intent(prompt):
     text = _facts(prompt)
     if _QUOTE.search(text):
         return _single_intent(text)
-    parts = re.split(r"[，,。！？!?、；;\n]+|(?:另记|另存|再记|另外|同时|还有|以及)", text)
+    # Clocks in an explicitly cancelled history note are not additional slots.
+    parts = re.split(r"[，,。！？!?、；;\n]+|(?:另记|另存|再记|另外|同时|还有|以及)", _current(text))
     timed = []
     for part in parts:
         if not _TIME.search(part):
@@ -183,7 +217,7 @@ def _select(intent, title, body):
 
 
 def _valid(labels):
-    return (isinstance(labels, list) and all(isinstance(x, str) and x in _FREQUENCIES for x in labels)
+    return (isinstance(labels, list) and all(isinstance(x, str) and x in _LABELS for x in labels)
             and labels == sorted(set(labels)))
 
 

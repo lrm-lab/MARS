@@ -61,8 +61,8 @@ def _single(intent):
         type(intent) is dict
         and set(intent) == {"explicit", "required", "can_keep", "time_only"}
         and type(intent["explicit"]) is list
-        and len(intent["explicit"]) <= 3
-        and all(item in ("daily", "weekly", "monthly") for item in intent["explicit"])
+        and len(intent["explicit"]) <= 4
+        and all(item in ("daily", "weekly", "monthly", "once") for item in intent["explicit"])
         and all(type(intent[k]) is bool for k in ("required", "can_keep", "time_only"))
     )
 

@@ -23,14 +23,49 @@ _PROGRESS = re.compile(
 )
 
 
+# Closed vocabulary for lookup intentions and intermediate retrieval updates.
+# Free-form complements could hide an early (even incorrect) answer.
+_LOOKUP = re.compile(
+    r"(?:(?:我|让我)?(?:来|会|将)?(?:先|再|正在)?(?:在\s*MARS\s*中)?"
+    r"(?:查|查询|搜索|检索|核实|核对|查看|读取|打开)(?:一下)?\s*"
+    r"(?:MARS\s*中?的?)?(?:样本|订单|取件单|交接单|记录)?\s*"
+    r"(?P<subject>[A-Z][A-Z0-9-]{2,})?\s*(?:的)?"
+    r"(?:信息|存放位置|位置|相关记录|现有记录|原文|(?:周报|报告|项目)?(?:语言|提交)?(?:要求|规定))"
+    r"(?:，以(?:找到|了解|核对)相关的?(?:计划|项目)?背景)?"
+    r"|(?:I(?:'ll| will)|Let me) (?:search|check|look up)(?: MARS)?"
+    r"(?: for)?(?: the)?(?: (?P<ref>[A-Z][A-Z0-9-]{2,}))?"
+    r"(?: (?:parcel|order|delivery|project))?(?: records?| details| information)?"
+    r"|(?:已经|已)?(?:找到|查到|检索到)[一二两三四五六七八九十\d]+条(?:相关)?记录"
+    r"[。，,]\s*(?:现在|正在|接下来)?打开(?:原文(?:进行)?核实|核实原文)"
+    r"|第[一二两三四五六七八九十\d]+条记录只(?:给出|提供)了(?:储物柜|编号|位置|线索)"
+    r"[，,]接下来(?:我)?(?:要|需要)(?:找到|查找|核对)(?:楼层|位置|编号)的(?:映射)?信息)"
+    r"[.。!！…]*",
+    re.IGNORECASE,
+)
+
+
+def progress(case, text):
+    text = text.strip()
+    if _PROGRESS.fullmatch(text):
+        return True
+    match = _LOOKUP.fullmatch(text)
+    if not match:
+        return False
+    # References are allowed only if the question already contains the whole code.
+    codes = re.findall(r"[A-Za-z0-9-]+", case.get("question", ""))
+    return all(code in codes for code in match.groups() if code)
+
+
 def cites(text, key, version):
-    # Match an adjacent version, never the revision number or the next row's version.
     plain = re.sub(r"[*`]", "", text)
+    # Allow one adjacent labelled field or a same-row collection annotation.
+    # Do not cross paragraphs, other IDs, table rows or a revision label.
     pattern = (
         rf"(?<![\w-]){re.escape(key)}(?![\w-])"
-        r"[\s|:：,，;；（(\[·\-–—]*"
-        r"(?:版本(?:号)?[\s:：]*(?:version\s*|v)?|version[\s:：]*|v)"
-        r"\s*([0-9]+)(?![\d.])"
+        r"(?:[ \t|:：,，;；（(\[·\-–—]*(?:memories[ \t]*[,，;；|][ \t]*)?"
+        r"|[ \t]*\r?\n[ \t]*(?:-[ \t]*)?(?=版本|version))"
+        r"(?:版本(?:号)?[ \t:：]*(?:version[ \t]*|v)?|version[ \t:：]*|v)"
+        r"[ \t]*([0-9]+)(?![a-z0-9]|\.\d)"
     )
     versions = re.findall(pattern, plain, re.IGNORECASE)
     return bool(versions) and all(int(v) == version for v in versions)
@@ -44,11 +79,7 @@ def first_evidence(case, answer, calls, active, required, reads, issues):
     if not valid:
         issues.append("invalid_event_order")
     pos = next(
-        (
-            i
-            for i, (_, text) in enumerate(answer)
-            if not _PROGRESS.fullmatch(text.strip())
-        ),
+        (i for i, (_, text) in enumerate(answer) if not progress(case, text)),
         None,
     )
     if pos is None:
@@ -64,7 +95,8 @@ def first_evidence(case, answer, calls, active, required, reads, issues):
         grade = "unknown"
     if grade != "pass":
         issues.append("first_answer_" + grade)
-    if conditions(text) - conditions(" ".join(case["writes"])):
+    added = conditions(text) - conditions(" ".join(case["writes"]))
+    if added - conditions(" ".join(row["body"] for row in active.values())):
         issues.append("first_answer_condition")
     evidence = []
     for key in required:
@@ -213,13 +245,12 @@ def score(case, space, turns, pages, staging):
         for r in pages["B"]
     ):
         issues.append("withdrawal_unverified")
-    for k, r in active.items():
+    for r in active.values():
         if r["version"] != (2 if n == 6 else 1) or r.get("source") != (
             "mars-publication" if staging else "pi"
         ):
             issues.append("version_or_source")
     required = []
-    subjects = {}
     for j, terms in enumerate(case["targets"]):
         if n in (6, 9) and j == 0:
             continue
@@ -234,10 +265,8 @@ def score(case, space, turns, pages, staging):
         ]
         if len(matches) != 1:
             issues.append("fact_not_unique")
-        else:
-            subjects[j] = matches[0]
-            if not (n in (3, 8) and j == 0):
-                required.append(matches[0])
+        elif not (n in (3, 8) and j == 0):
+            required.append(matches[0])
     answer = answers["B"]
     if not answer:
         issues.append("no_answer")
@@ -266,16 +295,7 @@ def score(case, space, turns, pages, staging):
         )
     ):
         issues.append("old_information")
-    checks = []
-    for j, k in subjects.items():
-        if k not in active or j >= len(case["writes"]):
-            continue
-        prompt = case["writes"][1 if n == 6 else j]
-        body = active[k]["body"]
-        diff = compare_conditions(prompt, body, final)
-        checks.append(dict(id=k, prompt=prompt, body=body, **diff))
-        if diff["added_on_write"]:
-            issues.append("unsupported_write_condition")
+    checks = version_checks(case, writes, pages, answers, issues)
     answer_extra = (
         conditions(final)
         - conditions(" ".join(case["writes"]))
@@ -288,11 +308,9 @@ def score(case, space, turns, pages, staging):
     ):
         issues.append("source_claim_review")
     grade = answer_grade(case, final)
-    initial = (
-        "progress"
-        if _PROGRESS.fullmatch(answer[0][1].strip())
-        else first_answer["grade"]
-    )
+    initial = "progress" if progress(case, answer[0][1]) else first_answer["grade"]
+    if grade == "unknown":
+        issues.append("final_answer_unknown")
     if n == 8 and re.search(r"草案.{0,14}(?:未单独|未曾|并未|没有|不存在)", final):
         issues.append("draft_claim_review")
     return {
@@ -357,3 +375,57 @@ def compare_conditions(prompt, body, answer):
             "repeated_from_write": (b & w) - u,
         }.items()
     }
+
+
+def version_checks(case, writes, pages, answers, issues):
+    """Join successful content writes to their own input and observed version."""
+    checks = []
+    for write in writes:
+        if write["action"] == "withdraw":
+            continue
+        step, key, version = write["step"], write["id"], write["version"]
+        prompt = case["writes"][int(step[1:]) - 1]
+        # A1 and the final page can both contain an unchanged record.
+        snapshots = [
+            (tag, row["body"])
+            for tag, rows in pages.items()
+            for row in rows
+            if row["id"] == key
+            and row["version"] == version
+            and not row.get("withdrawn")
+        ]
+        if len({body for _, body in snapshots}) != 1:
+            issues.append("missing_or_conflicting_version_body")
+            checks.append(
+                {
+                    "step": step,
+                    "id": key,
+                    "version": version,
+                    "prompt": prompt,
+                    "verified": False,
+                }
+            )
+            continue
+        tags = [tag for tag, _ in snapshots]
+        current = "B" in tags
+        body = snapshots[0][1]
+        writer = answers[step][-1][1] if answers[step] else ""
+        reader = answers["B"][-1][1] if current and answers["B"] else ""
+        diff = compare_conditions(prompt, body, reader)
+        checks.append(
+            dict(
+                step=step,
+                id=key,
+                version=version,
+                prompt=prompt,
+                body=body,
+                verified=True,
+                pages=tags,
+                current=current,
+                writer=compare_conditions(prompt, body, writer),
+                **diff,
+            )
+        )
+        if diff["added_on_write"] and "unsupported_write_condition" not in issues:
+            issues.append("unsupported_write_condition")
+    return checks

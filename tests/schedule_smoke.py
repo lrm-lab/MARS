@@ -53,6 +53,20 @@ class ScheduleTests(unittest.TestCase):
         self.assertEqual(schedule.check_schedule("每天 09:00 训练", title=None,
                          body="训练 09:00，已取消每天重复"), "missing")
 
+    def test_cancellation_forms_and_ambiguous_alternatives(self):
+        for note in ("原每周五 09:00 至 10:00 的每周提醒已取消", "每周重复的提醒已取消",
+                     "取消每天重复", "不每天重复"):
+            for body in (f"仅这一次 14:00（{note}）", f"仅这一次 14:00，{note}。"):
+                record = dict(title="训练", body=body)
+                self.assertEqual(schedule.snapshot(record)["body"], [])
+                self.assertEqual(schedule.check_schedule("仅这一次 14:00", **record), "ok")
+                self.assertEqual(schedule.check_schedule("只改时间到 17:00", title=None,
+                                 body="每天 17:00", previous=record), "unsupported")
+        for note in ("原每天 09:00 的每周提醒已取消", "原每周提醒是否已取消", "取消每天重复吗",
+                     "每周提醒已取消但改成每月", "不每天重复，改为每周五"):
+            self.assertEqual(schedule.check_schedule("仅这一次 14:00", title=None,
+                             body="仅这一次 14:00，"+note), "unsupported")
+
     def test_separate_slots(self):
         prompt = "每天 09:00 至 10:00 训练，另记周五 16:00 接车"
         self.assertIsNone(schedule.schedule_intent(prompt))

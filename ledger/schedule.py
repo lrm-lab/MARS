@@ -30,9 +30,17 @@ ERRORS = {
 
 # Ignore only a complete, unambiguous statement of a finished cancellation.
 # Never erase a second arrangement, a question or a conditional cancellation.
-_OLD = r"(?:原(?:来|有)?的?\s*)?每(?:天|日|个?月|个?周[一二三四五六日天]?|星期[一二三四五六日天]?)\s*(?:的)?(?:重复提醒|重复|提醒|安排|训练|计划)?"
+_RATE = r"每(?:天|日|个?月|个?周[一二三四五六日天]?|星期[一二三四五六日天]?)"
+_OLD = rf"(?:原(?:来|有)?的?\s*)?{_RATE}\s*(?:的)?(?:重复(?:的?提醒)?|提醒|安排|训练|计划)?"
+# In a dated history note the subject of cancellation must be explicit.
+# Do not span clauses or consume arbitrary text between dates and reminders.
+_OLD_SLOT = (
+    r"原(?P<rate>每天|每日|每个?月|每个?周|每星期)(?:[一二三四五六日天])?"
+    rf"\s*{_TIME.pattern}\s*(?:(?:至|到|[-–—~～])\s*{_TIME.pattern})?\s*的\s*(?P=rate)提醒"
+)
 _CANCELLED_NOTE = re.compile(
-    rf"(?:^|(?<=[，,。；;、（(\n]))[ \t]*(?:{_OLD}\s*已(?:经)?取消|已(?:经)?取消\s*{_OLD})"
+    rf"(?:^|(?<=[，,。；;、（(\n]))[ \t]*(?:(?:{_OLD}|{_OLD_SLOT})\s*已(?:经)?取消"
+    rf"|(?:已(?:经)?)?取消\s*{_OLD}|不(?:再)?{_RATE}重复)"
     r"[ \t]*(?=$|[，,。；;、）)\n])"
 )
 

@@ -21,7 +21,7 @@ def manifest(origin):
          {"space": ID, "q": {**TEXT, "maxLength": 400},
           "limit": {"type": "integer", "minimum": 1, "maximum": 50},
           "offset": {"type": "integer", "minimum": 0}}, ["space"]),
-        ("memory.read", "Read a memory and its available provenance." + ANSWER +
+        ("memory.read", "Read a memory and its provenance." + ANSWER +
          " Cite the returned citation URL and revision. Recheck changed references.",
          "/spaces/{space}/entries/{id}", {"space": ID, "id": ID,
                                            "revision": {"type": "integer", "minimum": 1}}, ["space", "id"]),

@@ -3,6 +3,7 @@ import { ArrowLeft, ChevronLeft, ChevronRight, FileText, LockKeyhole, RefreshCw,
 import { spacesPath as root, type PanelProps } from './api'
 import {CreateNote} from './CreateNote'
 import Publish from './Publish'
+import OwnerHistory from './OwnerHistory'
 import './memory.css'
 
 const limit = 10
@@ -135,7 +136,7 @@ function Results({ space, request, t }: PanelProps) {
         const result = await request<{ items: PanelProps['space'][] }>(root, {
           signal: controller.signal, cache: 'no-store',
         })
-        if (!controller.signal.aborted && !result.items.some(s => s.space === space.space && s.role === space.role && s.owner === space.owner && s.kind === space.kind)) {
+        if (!controller.signal.aborted && !result.items.some(s => s.space === space.space && s.role === space.role && s.owner === space.owner && s.kind === space.kind && (!space.personal_clients || s.personal_clients))) {
           fail({ status: 403 })
         }
       } catch (reason) {
@@ -151,7 +152,7 @@ function Results({ space, request, t }: PanelProps) {
       window.clearInterval(timer)
       window.removeEventListener('focus', check)
     }
-  }, [request, space.space, space.role, space.owner, space.kind, error])
+  }, [request, space.space, space.role, space.owner, space.kind, space.personal_clients, error])
 
   useEffect(() => {
     if (selection) heading.current?.focus()
@@ -238,6 +239,8 @@ function Results({ space, request, t }: PanelProps) {
                 {detail.updated_at && <><dt>{t('更新', 'Updated')}</dt><dd>{detail.updated_at}</dd></>}
               </dl>
               {!shared && space.owner && space.personal_clients && (!detail.source || detail.source === 'coforge-dm' || agentSource) && detail.version != null && detail.body != null && <>
+                <OwnerHistory key={detail.id} path={path+"/"+encodeURIComponent(detail.id)} head={detail.version} request={request} t={t}
+                  denied={fail} saved={()=>{setInput("");setTitlesOnly(false);search("")}}/>
                 <button onClick={()=>setEditing(true)}>{t('更正个人记忆','Correct private memory')}</button>
                 {editing && <CreateNote path={path+'/'+encodeURIComponent(detail.id)} space={space} request={request} t={t}
                   previous={{title:detail.title,body:detail.body,version:detail.version}}

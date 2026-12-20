@@ -276,12 +276,13 @@ class Stage:
             old = json.loads(
                 (prefix.parent.parent / prefix.name[:2] / "A1-page.json").read_text()
             )[0]
-            self.action(
-                "reader",
-                "memory.read",
-                {"space": space, "id": old["id"], "revision": 1},
-                denied=True,
+            # A changed revision is a conflict. It is not evidence of revocation.
+            prior = self.invoke(
+                "reader", "action", name="memory.read",
+                data={"space": space, "id": old["id"], "revision": 1},
+                idempotency_key=None,
             )
+            require(prior["status"] == (409 if case["n"] == 6 else 404) and not prior.get("result"))
             if case["n"] == 9:
                 self.action(
                     "reader",
@@ -473,7 +474,7 @@ def app_invoke(request, *, installed_app, role):
         # Match the CLI's prefix only. Do not trust arbitrary app message text.
         require(failure["code"] in ("APP_UNAUTHORIZED", "APP_REJECTED"))
         denied = re.match(
-            r"The app (?:refused the token|rejected the request) \(HTTP (403|404|410)\)",
+            r"The app (?:refused the token|rejected the request) \(HTTP (403|404|409|410)\)",
             failure["message"],
         )
         require(denied)

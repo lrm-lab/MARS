@@ -73,6 +73,14 @@ def configure(env, app, path=Path("/run/secrets/mars_qa")):
     return spec
 
 
+def discovery(app, spec):
+    if not spec or time() < spec["until"]:
+        return app
+    cleanup = {"qa.close", "qa.status"} if time() < spec["retain_until"] else set()
+    return dict(app, actions=[a for a in app["actions"]
+                              if not a["name"].startswith("qa.") or a["name"] in cleanup])
+
+
 def open_service(spec, primary, directory=Path("/data/qa")):
     root = directory / spec["namespace"]
     if hasattr(primary, "pool"):
@@ -258,7 +266,7 @@ class Service:
             # transaction. On an interrupted commit, reconcile by binding and
             # version without publishing again or reopening the batch.
             run["pending"] = dict(key=key, digest=digest, source=entry, revision=expected+1,
-                                  action=draft.get("action", "publish"), at=int(time()))
+                                  action=draft.get("action", "create"), at=int(time()))
             self.store(run, "pending")
             self.verify(handler, "writer", group)
             self.check(run)
@@ -361,13 +369,15 @@ class Service:
             if time() >= self.spec["retain_until"]:
                 raise RequestError(403, "Review ended")
             return result
+        if time() >= self.spec["retain_until"]:
+            raise RequestError(403, "QA review period ended")
         if op == "status":
             return self.status(run)
         if op == "close":
             state = "discarded" if params.get("discard") else "closed"
             if run["state"] == "active":
                 self.store(run, state)
-            elif run["state"] != state:
+            elif run["state"] not in (state, "failed", "expired"):
                 raise RequestError(409, "Batch already ended")
             return self.status(run)
         if run["state"] != "active":

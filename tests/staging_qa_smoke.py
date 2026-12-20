@@ -286,6 +286,34 @@ class StagingQA(unittest.TestCase):
         self.assertEqual(self.call("status")["grants"], 0)
         self.save(expect=403)
 
+    def test_qa_window_discovery_and_cleanup(self):
+        def visible():
+            return {a["name"] for a in exchange(self.url, MANIFEST_PATH)[1]["actions"] if a["name"].startswith("qa.")}
+        self.assertEqual(len(visible()), 5)
+        self.call("start")
+        self.save()
+        self.call("close")
+        cookie = self.sign_in()
+        closed = self.batch
+        self.batch = uid()
+        active = self.call("start")
+        with patch.object(qa, "time", return_value=self.spec["until"]):
+            self.assertEqual(visible(), {"qa.status", "qa.close"})
+            self.call("start", batch=uid(), expect=403)
+            self.save(expect=403)
+            self.read(active,status=403)
+            self.call("page", role="observer", expect=403)
+            self.html(403,observer=True)
+            self.assertEqual(self.call("close", discard=True)["state"], "expired")
+            self.assertEqual(self.call("status")["grants"], 0)
+            self.batch = closed
+            self.assertIn("Green", self.html(cookie=cookie))
+        with patch.object(qa, "time", return_value=self.spec["retain_until"]):
+            self.assertEqual(visible(), set())
+            self.html(403, cookie)
+            self.call("status", expect=403)
+            self.call("close", expect=403)
+
     def test_qa_ordinary_group_unchanged(self):
         person = BrowserSpaces(self.main,qa.ISSUER,dict(workspace_id=self.spec["workspace"],sub=uid()))
         group = person.create(dict(name="Normal",kind="shared"))

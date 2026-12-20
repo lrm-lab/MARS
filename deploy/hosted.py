@@ -38,7 +38,9 @@ class HostedHandler(ScopedHandler):
             if self.client_address[0] == "127.0.0.1":
                 catalog = self.server.catalog
                 headers["X-MARS-Agent-Access"] = "legacy" if catalog.agent_status is catalog.LEGACY else "managed"
-            self.result(200, hosted_dm.discovery(self.server.app_manifest, window), headers=headers)
+            qa = getattr(self.server.catalog, "qa", None)
+            app = hosted_dm.discovery(self.server.app_manifest, window)
+            self.result(200, staging_qa.discovery(app, qa.spec if qa else None), headers=headers)
             return
         if not self.server.browser_login:
             if self.command == "GET" and self.path in ("/", "/coforge/portal.css"):
@@ -145,13 +147,13 @@ def main(*, agent_status=SpaceCatalog.LEGACY):
         try:
             # This single GET can straddle expiry. Accept only a complete manifest
             # valid at one end of the request, without extending the receiver window.
-            before = hosted_dm.discovery(app, window)
+            before = staging_qa.discovery(hosted_dm.discovery(app, window), qa)
             connection.request("GET", MANIFEST_PATH)
             with connection.getresponse() as response:
                 if response.getheader("X-MARS-Agent-Access") != access:
                     raise SystemExit("Unexpected MARS Agent access mode")
                 observed = json.load(response) if response.status == 200 else None
-            if observed != before and observed != hosted_dm.discovery(app, window):
+            if observed != before and observed != staging_qa.discovery(hosted_dm.discovery(app, window), qa):
                 raise SystemExit("Unexpected MARS application manifest")
             if os.environ.get("MARS_MODE") == "hosted":
                 connection.request("GET", "/")

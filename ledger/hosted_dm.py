@@ -1,4 +1,4 @@
-"""One explicitly approved synthetic staging DM. No automatic enrollment."""
+"""One synthetic staging DM or an owner-confirmed pair. No automatic enrollment."""
 from dataclasses import dataclass
 import json
 from pathlib import Path
@@ -6,6 +6,7 @@ from time import time
 
 from . import delegated_dm
 from .coforge_app import ID
+from .dm_grants import Pair
 from .scoped import uuid_argument
 
 BINDING = Path("/run/secrets/mars_delegated_dm")
@@ -34,8 +35,9 @@ def configure(env, app, accounts):
             or env.get("COFORGE_CLIENT_ID") != "mars-staging"):
         raise ValueError("Delegated DM requires dedicated staging and approved personal accounts")
     row = json.loads(BINDING.read_text(), object_pairs_hook=delegated_dm.unique_fields)
-    fields = ("workspace", "agent", "owner", "conversation", "space")
-    if not isinstance(row, dict) or row.keys() != {*fields, "expires_at"}:
+    dual = isinstance(row, dict) and "agents" in row
+    fields = ("workspace", "owner") if dual else ("workspace", "agent", "owner", "conversation", "space")
+    if not isinstance(row, dict) or row.keys() != set(fields).union({"expires_at", "agents"} if dual else {"expires_at"}):
         raise ValueError("Expected one dedicated DM binding")
     for name in fields:
         uuid_argument(row[name], name)
@@ -43,6 +45,20 @@ def configure(env, app, accounts):
     if (type(expires) is not int or not 0 < expires <= time() + 86400
             or (row["workspace"], row["owner"]) not in accounts):
         raise ValueError("Expected an approved user and a window of at most 24 hours")
+    if dual:
+        agents = row["agents"]
+        if (env.get("MARS_DEFAULT_PERSONAL") != "enabled" or not isinstance(agents, dict)
+                or agents.keys() != {"product", "development"}):
+            raise ValueError("Expected two personal scopes and default Space support")
+        pairs = []
+        for purpose, entry in sorted(agents.items()):
+            if not isinstance(entry, dict) or entry.keys() != {"agent", "conversation"}:
+                raise ValueError("Expected dedicated Agent and DM")
+            pairs.append((purpose, uuid_argument(entry["agent"], "agent"),
+                          uuid_argument(entry["conversation"], "conversation")))
+        if pairs[0][1] == pairs[1][1] or pairs[0][2] == pairs[1][2]:
+            raise ValueError("Use distinct Agents and DMs")
+        return Pair((env["COFORGE_ISSUER"], row["workspace"], row["owner"]), tuple(pairs), expires)
     scope = (env["COFORGE_ISSUER"], row["workspace"], row["agent"], row["owner"], row["conversation"])
     return Window(scope, row["space"], expires)
 
@@ -73,4 +89,10 @@ def discovery(app, window):
              {"id": ID, "action": {**text, "enum": ["correct", "withdraw"]}, "expected_version": positive,
               "reason": {**text, "maxLength": 500}, **note}, ["id", "action", "expected_version", "reason"]),
     ]
+    if isinstance(window, Pair):
+        remember = next(a for a in actions if a["name"] == "personal.remember")
+        remember["description"] = ("Only on the current human's explicit request to remember (记住). "
+                                   "Save one note in this Agent's approved scope. Never publish.")
+        remember["input_schema"]["properties"] = {**note, "intent": {"type": "string", "enum": ["remember"]}}
+        remember["input_schema"]["required"].append("intent")
     return {**app, "actions": app["actions"] + actions}

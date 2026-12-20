@@ -52,6 +52,7 @@ class Migration(unittest.TestCase):
     def test_personal_upgrade_preserves_legacy_and_default(self):
         migrate(self.dsn, "init", self.root)
         with psycopg.connect(self.dsn) as db:
+            db.execute("DROP TABLE mars_catalog.browser_dm_grants")
             db.execute("DROP TABLE mars_catalog.browser_personal_defaults")
         with closing(PostgresCatalog(self.root, self.dsn)) as pg:
             self.assertFalse(pg.has_default_table)
@@ -72,12 +73,23 @@ class Migration(unittest.TestCase):
         self.assertEqual(report, migrate(self.dsn, "verify", before))
         with closing(PostgresCatalog(self.root, self.dsn)) as pg:
             self.assertTrue(pg.has_default_table)
+            self.assertTrue(pg.has_dm_table)
             view = owner(pg).personal_home()
             self.assertEqual(view["default_space"], space)
+            from ledger.dm_grants import Pair
+            pair = Pair(owner(pg).owner, (("product", "a", "dm1"), ("development", "b", "dm2")), int(time())+120)
+            pg.personal_accounts = {owner(pg).owner[1:]}
+            def grants(catalog, action=None, **changes):
+                return pair.manage(owner(catalog), space, "POST" if action else "GET", dict(action=action, **changes))
+            connected = grants(pg, "confirm", revision=grants(pg)["revision"])
+            revoked = grants(pg, "revoke", agent="a", revision=connected["revision"])
         wait_for_shutdown(self.dsn)
         after = self.root / "upgraded"
         report = migrate(self.dsn, "export", after)
-        self.assertEqual(owner(SpaceCatalog(after)).personal_home(), view)
+        restored = SpaceCatalog(after)
+        self.assertEqual(owner(restored).personal_home(), view)
+        restored.personal_accounts = {owner(restored).owner[1:]}
+        self.assertEqual(grants(restored), revoked)
         with database() as fresh:
             self.assertEqual(report, migrate(fresh, "import", after))
 

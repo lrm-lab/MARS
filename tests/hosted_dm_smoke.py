@@ -105,6 +105,234 @@ class HostedDM(unittest.TestCase):
             self.assertEqual(set(result), {"error"})
         return result
 
+    def pair(self, run):
+        from secrets import token_urlsafe
+        from time import monotonic
+        from ledger.coforge_login import SESSION_COOKIE
+        self.env["MARS_DEFAULT_PERSONAL"] = "enabled"
+        self.dev, self.dev_dm = str(uuid4()), str(uuid4())
+        self.binding = dict(workspace=self.workspace, owner=self.owner, expires_at=self.until, agents={
+            "product": dict(agent=self.agent, conversation=self.dm),
+            "development": dict(agent=self.dev, conversation=self.dev_dm)})
+        self.note = dict(title="Weekly", body="周报 09:00", intent="remember")
+        self.grants = f"/{self.space}/dm-agents"
+
+        def session():
+            browser = self.server.browser_login
+            key = token_urlsafe(32)
+            browser.retain(browser.sessions, key, monotonic()+60, ("fixture", self.owner))
+            self.headers = {"Cookie": SESSION_COOKIE+"="+key, "Origin": ORIGIN,
+                            "X-MARS-Workspace": self.workspace, "X-MARS-Member": self.owner}
+            self.profile = dict(workspace_id=self.workspace, sub=self.owner, type="user", workspace_role="member")
+            with patch.object(browser, "provider", side_effect=lambda *args: self.profile):
+                run()
+        self.boot(session)
+
+    def web(self, suffix="", data=None, expect=200, **changes):
+        headers = {**self.headers, **changes}
+        code, result = exchange(self.host, "/coforge/personal-spaces"+suffix, data=data, headers=headers)
+        self.assertEqual(code, expect, result)
+        return result
+
+    def confirm(self):
+        self.assertTrue(self.web()["items"][0]["dm_agents"])
+        view = self.web(self.grants)
+        self.assertEqual(view["space"], self.space)
+        self.assertEqual({(row["scope"], row["agent"], row["state"]) for row in view["items"]},
+                         {("product", self.agent, "pending"), ("development", self.dev, "pending")})
+        consent = dict(action="confirm", revision=view["revision"])
+        result = self.web(self.grants, consent)
+        self.assertEqual(result, self.web(self.grants))
+        self.assertEqual([row["state"] for row in result["items"]], ["connected", "connected"])
+        self.web(self.grants, consent, 409)
+        return result
+
+    def developer(self):
+        return self.token(sub=self.dev, conversation=dict(kind="dm", id=self.dev_dm))
+
+    def test_pair_owner_only_and_no_implicit_grants(self):
+        def run():
+            self.call(403, data=self.note)
+            self.assertEqual(self.web()["default_space"], self.space)
+            self.call(403, data=self.note)
+            self.call(403, token=self.developer(), data=self.note)
+            self.https.assert_not_called()
+            self.assertEqual(self.web(f"/{self.space}/entries")["items"], [])
+            view = self.web(self.grants)
+            self.assertNotIn(self.dm, json.dumps(view))
+            confirm = dict(action="confirm", revision=view["revision"])
+            self.web(self.grants, confirm, 401, Cookie="")
+            self.web(self.grants, confirm, 403, Origin="https://other.test")
+            for field in ("X-MARS-Member", "X-MARS-Workspace"):
+                self.web(self.grants, confirm, 412, **{field: str(uuid4())})
+                self.web(self.grants, confirm, 412, **{field: ""})
+            self.web(self.grants, dict(confirm, agent=self.agent), 400)
+            self.web(f"/{str(uuid4())}/dm-agents", confirm, 404)
+            old = self.profile["workspace_id"]
+            self.profile["workspace_id"] = str(uuid4())
+            self.web(self.grants, confirm, 404, **{"X-MARS-Workspace": self.profile["workspace_id"]})
+            self.profile["workspace_id"] = old
+            self.confirm()
+            for change in (dict(workspace_id=str(uuid4())), dict(act={"sub": str(uuid4())}),
+                           dict(sub=self.dev), dict(conversation={"kind": "dm", "id": self.dev_dm})):
+                self.call(403, token=self.token(**change), data=self.note)
+            self.call(400, data=dict(title="Weekly", body="Not requested"))
+            self.call(400, data=dict(self.note, intent="automatic"))
+            self.call(400, data=dict(self.note, scope="development"))
+            self.call(400, data=dict(self.note, tags=["development"]))
+            self.call(400, suffix="?q=Weekly&scope=development")
+            with self.catalog.store(self.space).connect() as db:
+                self.assertEqual(db.execute("SELECT count(*) FROM scoped_creates").fetchone()[0], 0)
+            remember = next(a for a in exchange(self.host, MANIFEST_PATH)[1]["actions"]
+                            if a["name"] == "personal.remember")
+            self.assertIn("intent", remember["input_schema"]["required"])
+            self.assertEqual(len(self.actions()), 4)
+            self.probe()
+        self.pair(run)
+
+    def test_pair_product_development_same_title_key_and_independent_revocation(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from ledger.personal_devices import pairing_code
+        from secrets import token_urlsafe
+
+        def run():
+            grants = self.confirm()
+            path = f"/{self.space}/entries"
+            owner = self.web(path, dict(title="Weekly", body="Owner", request_id=str(uuid4())))["id"]
+            dev = dict(self.note, body="周报 10:00")
+            with ThreadPoolExecutor(max_workers=4) as pool:
+                retries = list(pool.map(lambda _: self.call(data=self.note), range(4)))
+            product = retries[0]
+            self.assertEqual(retries, [product]*4)
+            self.call(409, data=dev)
+            development = self.call(token=self.developer(), data=dev)
+            self.assertEqual(development, self.call(token=self.developer(), data=dev))
+            self.assertEqual({product["space"], development["space"]}, {self.space})
+            self.assertNotEqual(product["id"], development["id"])
+            self.assertEqual(len(self.web(path)["items"]), 3)
+            device = "mars_" + token_urlsafe(32)
+            self.web(f"/{self.space}/clients", dict(name="Owner", role="personal",
+                                                  code=pairing_code(self.space, device)))
+            page = exchange(self.host, f"/v1/personal/{self.space}/entries?q=Weekly", device)[1]
+            self.assertEqual({x.get("scope") for x in page["items"]}, {None, "product", "development"})
+            correct = dict(action="correct", expected_version=1, body="Updated", reason="Change")
+            withdraw = dict(action="withdraw", expected_version=1, reason="Delete")
+            for token, scope, match, denied, body in (
+                    (self.token(), "product", product, development, self.note["body"]),
+                    (self.developer(), "development", development, product, dev["body"])):
+                for suffix in ("", "?q=Weekly&limit=1"):
+                    page = self.call(token=token, suffix=suffix)
+                    self.assertEqual([(x["scope"], x["id"], x["excerpt"]) for x in page["items"]],
+                                     [(scope, match["id"], body)])
+                    self.assertIsNone(page["next_offset"])
+                self.assertEqual(self.call(token=token, suffix="/"+match["id"])["body"], body)
+                for key in (denied["id"], owner):
+                    for change in (None, correct, withdraw):
+                        self.call(404, token=token, suffix="/"+key, data=change)
+            self.assertEqual(self.call(suffix="/"+product["id"], data=correct)["version"], 2)
+            self.assertEqual(self.web(path+"/"+product["id"], dict(correct, expected_version=2))["version"], 3)
+            self.assertEqual(self.call(suffix="/"+product["id"])["version"], 3)
+            revoke = dict(action="revoke", agent=self.agent, revision=grants["revision"])
+            old = self.token()
+            result = self.web(self.grants, revoke)
+            self.assertEqual({x["scope"]: x["state"] for x in result["items"]},
+                             {"product": "revoked", "development": "connected"})
+            self.web(self.grants, revoke, 409)
+            self.web(self.grants, dict(action="confirm", revision=result["revision"]), 409)
+            for token in (old, self.token()):
+                self.call(403, token=token)
+                self.call(403, token=token, suffix="/"+product["id"])
+                self.call(403, token=token, data=self.note)
+                self.call(403, token=token, suffix="/"+product["id"], data=correct)
+            key = "/"+development["id"]
+            self.assertEqual(self.call(token=self.developer(), suffix=key)["body"], dev["body"])
+            self.assertEqual(self.call(token=self.developer(), suffix=key, data=withdraw)["state"], "withdrawn")
+            self.call(409, token=self.developer(), data=dev)
+            self.assertEqual(self.call(token=self.developer())["items"], [])
+        self.pair(run)
+
+    def test_pair_status_withdrawn_rolls_back_and_expiry_denies(self):
+        from ledger import dm_grants
+
+        def run():
+            view = self.confirm()
+            self.status.read.side_effect = [b'{"active":true}', b'{"active":false,"reason":"inactive"}']
+            self.call(403, data=self.note)
+            self.status.read.side_effect = None
+            self.assertEqual(self.call()["items"], [])
+            self.assertEqual(self.call(data=dict(self.note, body="Changed"))["version"], 1)
+            with patch.object(dm_grants, "time", return_value=self.until), patch.object(dm, "time", return_value=self.until):
+                self.assertEqual({x["state"] for x in self.web(self.grants)["items"]}, {"expired"})
+                self.web(self.grants, dict(action="revoke", agent=self.agent, revision=view["revision"]), 403)
+                self.call(403)
+                self.call(403, token=self.developer(), data=self.note)
+        self.pair(run)
+
+    def test_pair_local_revoke_during_write_rolls_back_receipt(self):
+        def run():
+            view = self.confirm()
+
+            def revoke(size):
+                if self.https.call_count == 2:
+                    self.web(self.grants, dict(action="revoke", agent=self.agent, revision=view["revision"]))
+                return b'{"active":true}'
+
+            self.status.read.side_effect = revoke
+            self.call(403, data=self.note)
+            with self.catalog.store(self.space).connect() as db:
+                for table in ("entries", "scoped_creates", "versions"):
+                    self.assertEqual(db.execute(f"SELECT count(*) FROM {table}").fetchone()[0], 0)
+            self.call(403, data=self.note)
+            self.assertEqual(self.call(token=self.developer(), data=dict(self.note, body="10:00"))["version"], 1)
+        self.pair(run)
+
+    def test_pair_revoke_during_final_read(self):
+        def run():
+            view = self.confirm()
+            saved = self.call(data=self.note)
+            snapshot = dm.personal_devices.snapshot
+            calls = 0
+
+            def removing(*args):
+                nonlocal calls
+                result = snapshot(*args)
+                calls += 1
+                if calls == 2:
+                    self.web(self.grants, dict(action="revoke", agent=self.agent, revision=view["revision"]))
+                return result
+
+            with patch.object(dm.personal_devices, "snapshot", removing):
+                self.call(403, suffix="/"+saved["id"])
+            self.assertEqual(calls, 2)
+            self.assertEqual(self.call(token=self.developer())["items"], [])
+        self.pair(run)
+
+    def test_pair_rebinding_or_changing_window_requires_new_consent(self):
+        from dataclasses import replace
+        from contextlib import closing
+
+        def run():
+            self.confirm()
+            saved = self.call(data=self.note)
+            pair = self.catalog.dm_pair
+            changed = replace(pair, expires_at=self.until+1)
+            with closing(self.catalog.connect()) as db:
+                self.assertEqual({i["state"] for i in changed.view(db, self.space)["items"]}, {"pending"})
+            single = hosted_dm.Window((ISSUER, self.workspace, self.agent, self.owner, self.dm),
+                                      self.space, self.until)
+            self.server.hosted_dm_receiver = single.receiver(self.server.browser_login)
+            self.assertEqual(self.call()["items"], [])
+            self.call(404, suffix="/"+saved["id"])
+            self.call(404, suffix="/"+saved["id"], data=dict(action="withdraw", expected_version=1, reason="No"))
+            for same in ("agent", "conversation"):
+                original = self.binding["agents"]["development"][same]
+                self.binding["agents"]["development"][same] = self.binding["agents"]["product"][same]
+                self.file.write_text(json.dumps(self.binding))
+                with self.assertRaises(ValueError):
+                    hosted_dm.configure(self.env, manifest(ORIGIN), self.catalog.personal_accounts)
+                self.binding["agents"]["development"][same] = original
+        self.pair(run)
+
     def test_hosted_off(self):
         del self.env["MARS_DELEGATED_DM"]
         self.catalog.dm_receiver = object()  # never dispatch a loopback fixture on the managed address

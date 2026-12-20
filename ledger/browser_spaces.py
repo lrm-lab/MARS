@@ -4,7 +4,7 @@ from hashlib import sha256
 import json
 from uuid import uuid4
 
-from . import agent_invites, personal_devices, published_pairing
+from . import agent_invites, dm_grants, personal_devices, published_pairing
 from .store import string
 
 PERSONAL_SPACES = "/coforge/personal-spaces"
@@ -72,7 +72,7 @@ CREATE TABLE IF NOT EXISTS browser_space_agents (
     role TEXT NOT NULL CHECK(role IN ('read', 'write')),
     PRIMARY KEY (space, member)
 );
-""" + agent_invites.SCHEMA + DEFAULT_SCHEMA
+""" + agent_invites.SCHEMA + DEFAULT_SCHEMA + dm_grants.SCHEMA
 MAX_SPACES = 50
 MAX_CLIENTS = 30
 

@@ -12,7 +12,7 @@ from tempfile import TemporaryDirectory
 import psycopg
 from psycopg import sql
 
-from . import agent_invites, pg_schema as layout
+from . import agent_invites, dm_grants, pg_schema as layout
 from .browser_spaces import DEFAULT_SCHEMA
 from .postgres import read_config
 from .scoped import SpaceCatalog
@@ -65,7 +65,7 @@ def compare(pg, local, schema, *, load=False, export=False):
     catalog = schema == layout.CATALOG
     expected = CATALOG if catalog else SPACE
     present = {row[0] for row in local.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-    optional = {"browser_agent_invites", "browser_personal_defaults"} if catalog else LAZY
+    optional = {"browser_agent_invites", "browser_personal_defaults", "browser_dm_grants"} if catalog else LAZY
     if present - set(expected) - (set() if catalog else FTS) or set(expected) - present - optional:
         raise Mismatch("Unsupported SQLite tables or missing required tables")
     remote = {row[0] for row in pg.execute(
@@ -179,7 +179,7 @@ def migrate(dsn, action, directory):
             raise Mismatch("Missing or unsupported catalog")
         if action == "add-personal":
             pg.execute("SET LOCAL search_path TO mars_catalog, pg_temp")
-            pg.execute(DEFAULT_SCHEMA)
+            pg.execute(DEFAULT_SCHEMA + dm_grants.SCHEMA.replace(" INTEGER", " BIGINT"))
             return {}
         if action == "add-invites":
             pg.execute("SET LOCAL search_path TO mars_catalog, pg_temp")

@@ -6,6 +6,7 @@ from urllib.parse import parse_qs
 from uuid import UUID, uuid4
 
 from . import revisions
+from .store import personal_filter
 
 ROUTE = re.compile(r"/v1/personal/([a-f0-9-]{36})/entries(?:/([a-f0-9-]{36}))?")
 
@@ -60,11 +61,13 @@ def authorized(catalog, space, token):
         return None
 
 
-def snapshot(store, space, key, query):
+def snapshot(store, space, key, query, dm_source=None):
     """Current notes with a creation receipt, from the owner or a delegated DM. No raw threads."""
     def view(item):
         fields = ("id", "title", "body", "excerpt", "updated_at")
+        purpose = item["source"].split("-")[1] if item["source"].startswith("dm-") else None
         return {**{k: item[k] for k in fields if k in item}, "space": space,
+                **({"scope": purpose} if purpose else {}),
                 "version": revisions.version_number(db, item["id"])}
 
     with store.connect() as db:
@@ -72,9 +75,10 @@ def snapshot(store, space, key, query):
         if key:
             if query:
                 raise ValueError("Current records only")
-            row = db.execute("""SELECT id, title, body, updated_at FROM entries e
-                WHERE e.id=? AND e.space='default' AND e.collection='memories' AND e.source IN ('','coforge-dm')
-                  AND EXISTS (SELECT 1 FROM scoped_creates WHERE entry=e.id)""", (key,)).fetchone()
+            predicate, values = personal_filter(dm_source)
+            row = db.execute(f"""SELECT id, title, body, updated_at, source FROM entries e
+                WHERE e.id=? AND e.space='default' AND e.collection='memories' AND {predicate}
+                  AND EXISTS (SELECT 1 FROM scoped_creates WHERE entry=e.id)""", (key, *values)).fetchone()
             if not row:
                 raise KeyError(key)
             return view(dict(row))
@@ -83,6 +87,6 @@ def snapshot(store, space, key, query):
             raise ValueError("Expected a current memory query")
         result = store.search(collection="memories", query=params.get("q", [""])[0],
                               limit=min(20, int(params.get("limit", [12])[0])),
-                              offset=int(params.get("offset", [0])[0]), personal_only=True,
+                              offset=int(params.get("offset", [0])[0]), personal_only=True, dm_source=dm_source,
                               connection=db, fill=True)
         return {"items": [view(item) for item in result["items"]], "next_offset": result["next_offset"]}

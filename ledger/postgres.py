@@ -160,6 +160,8 @@ class PostgresCatalog(SpaceCatalog):
         with closing(self.connect()) as db:
             if [r[0] for r in db.execute("SELECT version FROM schema_version")] != [layout.VERSION]:
                 raise RuntimeError("Unsupported MARS database version")
+            self.has_dm_table = db.execute(
+                "SELECT to_regclass('mars_catalog.browser_dm_grants') IS NOT NULL").fetchone()[0]
             self.has_default_table = db.execute(
                 "SELECT to_regclass('mars_catalog.browser_personal_defaults') IS NOT NULL").fetchone()[0]
             self.has_invite_table = db.execute(
@@ -200,6 +202,10 @@ class PostgresCatalog(SpaceCatalog):
         yield records
         with database_errors():
             layout.select_schema(records.conn, layout.schema(space))
+
+    def dm_commit_view(self, space, records, locks):
+        # The grant advisory lock lasts through the same transaction's commit.
+        return self.catalog_view(space, records)
 
     @contextmanager
     def locked_records(self, acl, space):

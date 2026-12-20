@@ -158,6 +158,9 @@ def main():
         if not login or os.environ["MARS_DEFAULT_PERSONAL"] != "enabled" or not catalog.has_default_table:
             raise SystemExit("Personal defaults require hosted mode and offline add-personal")
         catalog.personal_defaults = True
+    catalog.dm_pair = window if isinstance(window, hosted_dm.Pair) else None
+    if catalog.dm_pair and not catalog.has_dm_table:
+        raise SystemExit("Upgrade personal grants offline first with add-personal")
     catalog.private_trial = trial
     catalog.personal_accounts = personal_accounts
     catalog.published_clients = bool(login) and os.environ.get("MARS_PUBLISHED_CLIENTS") == "enabled"

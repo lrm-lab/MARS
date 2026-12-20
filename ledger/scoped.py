@@ -49,7 +49,7 @@ PRIVATE_MANIFEST_ROUTE = re.compile(r"/v1/spaces/([a-f0-9-]{36})/private-memory/
 MCP_ROUTE = re.compile(r"/v1/spaces/([a-f0-9-]{36})/mcp")
 GRAPH_ROUTE = re.compile(r"/spaces/([a-f0-9-]{36})/graph")
 BROWSER_SPACES_ROUTE = re.compile(PERSONAL_SPACES
-                                  + r"(?:/([a-f0-9-]{36})/(default|clients|entries|members|publications|applications|agent-invites|graph)(?:/([a-f0-9-]{36}))?)?")
+                                  + r"(?:/([a-f0-9-]{36})/(default|dm-agents|clients|entries|members|publications|applications|agent-invites|graph)(?:/([a-f0-9-]{36}))?)?")
 ENTRY_FIELDS = {"title", "body", "kind", "tags", "pinned"}
 SPACE_ROLES = {
     "user": {"read", "write"},
@@ -111,6 +111,8 @@ class SpaceCatalog:
     invite_groups = frozenset()
     has_invite_table = True
     has_default_table = True
+    has_dm_table = True
+    dm_pair = None
     personal_defaults = False
 
     def __init__(self, directory, *, coforge=None):
@@ -141,6 +143,10 @@ class SpaceCatalog:
     def catalog_view(self, space, records=None):
         # SQLite stores the catalog in a separate file from every Space.
         return closing(self.connect())
+
+    def dm_commit_view(self, space, records, locks):
+        # SQLite grants live separately. Hold the final catalog lock through the record commit.
+        return nullcontext(locks.enter_context(closing(self.connect())))
 
     def locked_records(self, acl, space):
         """Serialize a private operation under an existing catalog write lock."""
@@ -929,6 +935,8 @@ class ScopedHandler(JsonHandler):
             for item in data["items"]:
                 if item["kind"] == "user" and item["owner"] and viewer.owner[1:] in catalog.personal_accounts:
                     item["personal_clients"] = True
+                    if item.get("is_default") and catalog.dm_pair and viewer.owner == catalog.dm_pair.owner:
+                        item["dm_agents"] = True
                 if item["kind"] == "shared" and item["space"] in getattr(catalog, "graph_groups", ()):
                     item["graph"] = True
                 if item["kind"] == "shared" and item["owner"] and item["space"] in catalog.invite_groups:
@@ -964,6 +972,12 @@ class ScopedHandler(JsonHandler):
             if isinstance(payload, dict) and "event_time" in payload and (not expected or not member):
                 raise RequestError(412, "Confirm the current account and workspace")
             data = publish(viewer, space, child, payload)
+        elif (resource == "dm-agents" and not child and catalog.dm_pair
+              and self.command in ("GET", "POST")):
+            if not expected or not member:
+                raise RequestError(412, "Confirm the current account and workspace")
+            data = catalog.dm_pair.manage(viewer, space, self.command,
+                                          self.read_memory() if self.command == "POST" else None)
         elif resource == "agent-invites" and space in catalog.invite_groups:
             if not member or not expected:
                 raise RequestError(412, "Confirm the current account and workspace")

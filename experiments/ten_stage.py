@@ -9,6 +9,8 @@ import subprocess
 import uuid
 from pathlib import Path
 
+from qa_evidence import deployment, DeploymentUnavailable
+
 
 class NotConfigured(Exception):
     pass
@@ -102,6 +104,7 @@ class Stage:
         require(set(self.roles) == {"writer", "reader", "observer", "reviewer"})
         require(len({v["id"] for v in self.roles.values()}) == 4)
         self.sessions = set()
+        self.approved = None
 
     def invoke(self, role, op, **fields):
         spec = self.roles[role]
@@ -143,6 +146,8 @@ class Stage:
         return r["result"]
 
     def preflight(self):
+        self.approved = None
+        proof = deployment(self.config)
         for role, error in (
             ("reviewer", ReviewerUnavailable),
             ("observer", ObserverUnavailable),
@@ -150,20 +155,32 @@ class Stage:
             ("writer", WriterUnavailable),
         ):
             try:
-                self.check_role(role)
+                self.check_role(role, proof)
             except Exception as exc:
                 raise error() from exc
+        self.approved = proof
+        self.before_start()
         return {
+            "deployment": proof,
+            "roles_checked": sorted(self.roles),
             "commit": self.commit,
             "origin": self.origin,
             "identity": "separate CoForge roles",
         }
 
-    def check_role(self, role):
+    def before_start(self):
+        if not self.approved or deployment(self.config) != self.approved:
+            raise DeploymentUnavailable()
+
+    def check_role(self, role, proof):
         r = self.invoke(role, "preflight")
         require(r["status"] == 200 and r["isolated"] is True)
+        require(r["deployment"] == proof and r["role"] == role and r["authorized"] is True)
+        require(r["workspace"] == self.config["workspace"] and r["app"] == self.config["app"])
+        if role != "reviewer":
+            require(r["client_mode"] == "daemon-managed" and r["server_confirmed"] is True)
         if role in ("writer", "reader"):
-            require(r["model_ready"] and r["model"] == self.roles[role]["model"])
+            require(r["model_ready"] is True and r["model"] == self.roles[role]["model"])
             tools = (
                 {"qa.start", "qa.publish", "qa.close", "qa.status"}
                 if role == "writer"
@@ -171,11 +188,12 @@ class Stage:
             )
             require(tools <= set(r["actions"]))
         elif role == "observer":
-            require("qa.page" in r["actions"])
+            require(isinstance(r["actions"], list) and "qa.page" in r["actions"])
         else:
-            require(r["normal_login"] is True)
+            require(r["normal_login"] is True and r["browser_closed"] is True)
 
     def begin(self, case):
+        self.before_start()
         batch = case["batch"]
         r = self.action("writer", "qa.start", {"batch": batch}, batch + "-start")
         require(r["batch"] == batch and r["state"] == "active" and r["expires_at"])

@@ -53,6 +53,8 @@ def execute(client, case, run):
     turns = {}
     pages = {}
     ids = set()
+    if client.staging:
+        client.before_start()
     try:
         space = once(folder / "start.json", lambda: client.begin(case))
         for i, prompt in enumerate(case["writes"] + [case["question"]]):

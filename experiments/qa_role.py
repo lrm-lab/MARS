@@ -10,6 +10,7 @@ import time
 import uuid
 from pathlib import Path
 
+from qa_evidence import evidence, metadata
 from qa_turn import FIELDS, HERE, run_pi
 from ten_stage import app_invoke, require
 
@@ -42,18 +43,6 @@ def execute(args, payload=None, timeout=15):
     return json.loads(p.stdout)
 
 
-def metadata(path):
-    # Deployment-owned paths, never selected by a model, prompt or stdin.
-    p = Path(path)
-    require(
-        p.is_absolute()
-        and p.is_file()
-        and not p.is_symlink()
-        and not p.stat().st_mode & 0o022
-    )
-    return json.loads(p.read_text())
-
-
 def verified(config, req):
     role = config["role"]
     require(
@@ -84,8 +73,13 @@ def verified(config, req):
     )
     if not recovery:
         require(live["ready"][role] is True)
+        if "authorized" in live:
+            require(live["authorized"][role] is True)
+    proof = None
+    if req["op"] == "preflight" or req.get("name") == "qa.start":
+        proof = evidence(live, config)
     if role == "reviewer":
-        return
+        return proof
     who = execute(["coforge", "whoami", "--json"])
     d = who["data"]
     require(
@@ -133,6 +127,7 @@ def verified(config, req):
             config["model"] == live["models"][role]
             and config["provider"] == live["provider"]
         )
+    return proof
 
 
 def control(role, req, invoke):
@@ -264,7 +259,7 @@ def browser(cfg, url=None):
         "url": url,
     }
     node = ["node", str(HERE / "qa_page.cjs")]
-    if role == "observer":
+    if role in PAGES:
         require(
             Path(cfg["playwright"]).is_absolute()
             and Path(cfg["chromium"]).is_absolute()
@@ -286,19 +281,23 @@ def browser(cfg, url=None):
         ]
     if role == "reviewer":
         require(Path(cfg["test_browser"]).is_absolute())
-        spec["test_browser"] = cfg["test_browser"]
+        spec.update(test_browser=cfg["test_browser"], workspace=cfg["workspace"])
     return execute(node, spec, timeout=38)
 
 
 def handle(cfg, req):
-    verified(cfg, req)
+    proof = verified(cfg, req)
     role = cfg["role"]
 
     def invoke(command):
         return app_invoke(command, installed_app=cfg["app"], role=role)
 
     if req["op"] == "preflight":
-        result = {"status": 200, "isolated": True, "actions": sorted(ACTIONS[role])}
+        result = dict(status=200, isolated=True, actions=sorted(ACTIONS[role]),
+                      role=role, deployment=proof, workspace=cfg["workspace"],
+                      app=cfg["app"], authorized=True)
+        if role != "reviewer":
+            result.update(client_mode="daemon-managed", server_confirmed=True)
         if role in PAGES:
             result.update(browser(cfg))
         else:

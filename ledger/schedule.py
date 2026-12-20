@@ -74,7 +74,7 @@ def _other_fact(text):
     return False
 
 
-def schedule_intent(prompt):
+def _single_intent(prompt):
     """Return just the recurrence enums and flags for this host-supplied turn."""
     if not isinstance(prompt, str) or not prompt.strip():
         return None
@@ -82,14 +82,69 @@ def schedule_intent(prompt):
     cancel = bool(_CANCEL.search(text))
     segments = _REPLACE.split(text)
     target = segments[-1]
-    new = frequencies(target)
-    explicit = new if len(segments) > 1 and new else (set() if cancel else frequencies(text))
+    # Only positive mentions count. A trailing cancellation is about the
+    # previous schedule, regardless of which side of the replacement it is on.
+    positive = re.split(_CANCEL, target, maxsplit=1)[0]
+    new = frequencies(positive)
+    explicit = new if len(segments) > 1 or cancel else frequencies(text)
     keep = bool(re.search(r"(?:周期|频率)不变|keep (?:the )?frequency", text, re.I))
-    required = (len(explicit) == len(new) == 1 and _single_slot(target)
-                and not _MULTI.search(text) and not _QUOTE.search(text) and not _other_fact(target))
+    required = (len(explicit) == len(new) == 1 and _single_slot(positive)
+                and not _MULTI.search(text) and not _QUOTE.search(text) and not _other_fact(positive))
     return dict(explicit=sorted(explicit), required=required,
                 can_keep=not cancel and not explicit and (keep or not _DAY.search(text)),
                 time_only=keep or bool(_CLOCK.search(text)))
+
+
+def _slots(text):
+    return [re.sub(r"\s+", "", value.lower()).replace("：", ":")
+            for value in _TIME.findall(text or "")]
+
+
+def local_intent(prompt):
+    """Only for the lifetime of one active turn. Never send slots to a host or log."""
+    if not isinstance(prompt, str) or not prompt.strip():
+        return None
+    text = _facts(prompt)
+    if _QUOTE.search(text):
+        return _single_intent(text)
+    parts = re.split(r"[，,。！？!?、；;\n]+|(?:另记|另存|再记|另外|同时|还有|以及)", text)
+    timed = []
+    for part in parts:
+        if not _TIME.search(part):
+            continue
+        if not _single_slot(part):
+            return None
+        timed.append((_slots(part), _single_intent(part)))
+    if len(timed) < 2:
+        return _single_intent(text)
+    # Matching requires one whole, distinct time slot. No title/body text
+    # or other identifiers are retained. A repeated slot is ambiguous.
+    return {"slots": [[times, item] for times, item in timed]}
+
+
+def schedule_intent(prompt):
+    """Portable form. A multi-item turn cannot cross a process boundary."""
+    result = local_intent(prompt)
+    return None if result and "slots" in result else result
+
+
+def _select(intent, title, body):
+    if not isinstance(intent, dict) or set(intent) != {"slots"}:
+        return intent
+    slots = intent["slots"]
+    if not isinstance(slots, list) or len(slots) < 2:
+        return None
+    times = _slots(body)
+    heading = _slots(title)
+    if not times or heading and heading != times:
+        return None
+    matches = []
+    for pair in slots:
+        if not isinstance(pair, list) or len(pair) != 2 or not isinstance(pair[0], list):
+            return None
+        if pair[0] == times:
+            matches.append(pair[1])
+    return matches[0] if len(matches) == 1 else None
 
 
 def _valid(labels):
@@ -104,6 +159,7 @@ def snapshot(previous):
 
 
 def check_snapshot(intent, *, title, body, prior=None):
+    intent = _select(intent, title, body)
     if (not isinstance(intent, dict) or set(intent) != {"explicit", *_FLAGS}
             or not _valid(intent["explicit"]) or any(type(intent[k]) is not bool for k in _FLAGS)
             or (intent["required"] and len(intent["explicit"]) != 1)
@@ -130,4 +186,4 @@ def check_intent(intent, *, title, body, previous=None):
 
 
 def check_schedule(prompt, *, title, body, previous=None):
-    return check_intent(schedule_intent(prompt), title=title, body=body, previous=previous)
+    return check_intent(local_intent(prompt), title=title, body=body, previous=previous)

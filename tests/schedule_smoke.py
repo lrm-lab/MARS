@@ -19,10 +19,28 @@ class ScheduleTests(unittest.TestCase):
                     prompt = fields.pop("prompt")
                     want = fields.pop("expected")
                     self.assertEqual(schedule.check_schedule(prompt, **fields), want)
-                    intent = json.loads(json.dumps(schedule.schedule_intent(prompt)))
+                    intent = json.loads(json.dumps(schedule.local_intent(prompt)))
                     self.assertEqual(schedule.check_intent(intent, **fields), want)
                     prior = schedule.snapshot(fields.pop("previous", None))
                     self.assertEqual(schedule.check_snapshot(intent, prior=prior, **fields), want)
+
+    def test_reverse_order(self):
+        prior = {"title": "训练", "body": "训练每周五 09:00 至 10:00"}
+        for prompt in ("训练改为每天 14:00 至 15:00，取消每周重复。", "取消每周重复，训练改为每天 14:00 至 15:00。"):
+            for phrase, outcome in (("", "missing"), ("每周五", "unsupported"), ("每天", "ok")):
+                self.assertEqual(schedule.check_schedule(prompt, title="训练", body=phrase+"14:00 至 15:00", previous=prior), outcome)
+        for prompt in ("训练改为仅这一次，取消每周重复。", "取消每周重复，训练改为仅这一次。"):
+            self.assertEqual(schedule.check_schedule(prompt, title="训练", body="每周五训练", previous=prior), "unsupported")
+            self.assertEqual(schedule.check_schedule(prompt, title="训练", body="本次训练", previous=prior), "ok")
+
+    def test_separate_slots(self):
+        prompt = "每天 09:00 至 10:00 训练，另记周五 16:00 接车"
+        self.assertIsNone(schedule.schedule_intent(prompt))
+        for body, outcome in (("每天 16:00 接车", "unsupported"), ("09:00 至 10:00 训练", "missing"),
+                              ("16:00 接车", "ok"), ("训练", "unavailable"), ("周五 10:00 接车", "unavailable")):
+            self.assertEqual(schedule.check_schedule(prompt, title=None, body=body), outcome)
+        ambiguous = "每天 09:00 训练，另记周五 09:00 接车"
+        self.assertEqual(schedule.check_schedule(ambiguous, title=None, body="每天 09:00", previous=None), "unavailable")
 
     def test_only_enums_and_flags(self):
         self.assertEqual(schedule.schedule_intent("训练编号 TNOTKEPT 每天 09:00 至 10:00"),

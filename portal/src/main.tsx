@@ -6,6 +6,7 @@ import { Button } from 'react-aria-components'
 import { Network, HardDrive, BookOpen, ChevronDown, CircleAlert, Languages, LogOut, MonitorSmartphone, Moon, Sun, Users } from 'lucide-react'
 import { ApiError, getJSON, spacesPath } from './api'
 import type { User, Space, Translate, PanelProps } from './api'
+import {DefaultSpace,PersonalAccess} from './PersonalAccess'
 import {PrivateSource} from './PrivateSource'
 import Memory from './Memory'
 import HostedGraph from './HostedGraph'
@@ -40,18 +41,20 @@ function Panel({ user, space, t, page, invalidate, invite }: Omit<PanelProps, 'r
     }
   }, [scope, user, invalidate])
   const props = { user, space, request, t }
+  if (page==='access' && space.kind==='user' && space.owner && space.dm_agents===true)
+    return <PersonalAccess {...props}/>
   if (page === 'graph') return <HostedGraph {...props}/>
   return page === 'memory' ? <Memory {...props}/> : <Management {...props} page={page} invite={invite}/>
 }
 
-type Identity = {user: User; items: Space[]; teamSources?:boolean}
+type Identity = {user: User; items: Space[]; teamSources?:boolean; default_space?:string|null; default_revision?:string; needs_default?:boolean}
 async function loadIdentity(signal: AbortSignal, workspace?: string): Promise<Identity> {
   const {user} = await getJSON<{user: User}>('/coforge/session', {signal})
   if (!user?.workspace_id || !user.sub) throw new ApiError(401)
   if (workspace && workspace !== user.workspace_id) return {user, items:[]}
-  const {items,teamSources} = await getJSON<Omit<Identity,"user">>(spacesPath, {signal}, user)
+  const {items,teamSources,default_space,default_revision,needs_default} = await getJSON<Omit<Identity,"user">>(spacesPath, {signal}, user)
   if (!Array.isArray(items)) throw new ApiError(503)
-  return {user, items, teamSources}
+  return {user, items, teamSources,default_space,default_revision,needs_default}
 }
 
 function Invite({user,items,t,invite,create,invalidate}: Identity & {
@@ -95,7 +98,10 @@ function Workspace({t, refresh, join, privateSource, pair}: {pair?:boolean; t: T
       : status === 503 ? t('应用暂不可用','App unavailable')
       : t('无法加载空间，请检查网络','Unable to load spaces. Check your connection.')
     return <main className="notice" role="alert"><CircleAlert/><h1>{message}</h1>
+      {status===403 && <p>{t('请核对当前账号的权限和授权时段，再重新加载。','Check account permissions and the access window, then reload.')}</p>}
+      {status===412 && <p>{t('请重新加载，核对当前账号后再确认。','Reload and check your account before confirming.')}</p>}
       {status === 401 ? <>
+        <p>{t('请重新登录。未确认的操作需要重新核对。','Sign in again and review any unconfirmed changes.')}</p>
         <a className="primary" href={login?.initial || '/coforge/login'} onClick={login ? undefined : rememberRoute}>{t('使用 CoForge 登录','Sign in with CoForge')}</a>
         <Button onPress={refresh}>{t('已登录，重新加载','Signed in? Reload')}</Button>
       </>
@@ -162,13 +168,24 @@ function Workspace({t, refresh, join, privateSource, pair}: {pair?:boolean; t: T
       <p>{t('请确认账号有权访问此小组。换账号时，请在 CoForge 授权页退出后重新登录。','Check your group access. To switch accounts, sign out on the CoForge authorization page and sign in again.')}</p>
       {retry}{back}
     </main>
+  if (!params.space && session.data.needs_default===true)
+    return <DefaultSpace items={items} user={user} t={t} revision={session.data.default_revision || ''}
+      done={refresh} fail={setFailure}/>
   if (!items.length) return <main className="notice"><h1>{t('还没有可用空间','No spaces yet')}</h1>
     <p className="meta">{user.sub} · {user.workspace_id}</p>
     {create}{privateLink}<Button onPress={signOut}>{t('退出登录','Sign out')}</Button></main>
-  if (!params.space) return <Navigate replace to={route(user,items[0],'memory')}/>
+  if (!params.space) {
+    const home=session.data.default_space===undefined ? items[0] :
+      items.find(s=>s.space===session.data?.default_space && s.owner && s.kind==='user' && s.is_default)
+    if (!home) return <main className="notice" role="alert"><p>{t('无法核实默认空间。','Default space unavailable.')}</p>
+      <Button onPress={refresh}>{t('重新加载','Reload')}</Button></main>
+    return <Navigate replace to={route(user,home,'memory')}/>
+  }
   if (!space || (params.page==='graph' && !space.graph) || !Object.hasOwn(pages, params.page ?? ''))
     return <main className="notice" role="alert"><h1>{t('页面不存在或无权访问','Page missing or access denied')}</h1>{back}</main>
   const page = params.page as Page
+  const personal=space.kind==='user' && space.owner && space.dm_agents===true
+  const pageName=(key:Page)=>key==='access' && personal?t('Agent 授权','Agent access'):t(pages[key][1],pages[key][2])
   const names = new Set<string>()
   const duplicates = new Set<string>()
   for (const item of items) {
@@ -192,8 +209,8 @@ function Workspace({t, refresh, join, privateSource, pair}: {pair?:boolean; t: T
       <nav aria-label={t('空间页面','Space pages')}>
         {(Object.keys(pages) as Page[]).map(key => {
           if (key==='graph' && !space.graph) return null
-          const [Icon,zh,en] = pages[key]
-          return <NavLink key={key} to={route(user,space,key)}><Icon size={18} aria-hidden/>{t(zh,en)}</NavLink>
+          const [Icon] = pages[key]
+          return <NavLink key={key} to={route(user,space,key)}><Icon size={18} aria-hidden/>{pageName(key)}</NavLink>
         })}
         {privateLink}
       </nav>
@@ -208,7 +225,7 @@ function Workspace({t, refresh, join, privateSource, pair}: {pair?:boolean; t: T
     </aside>
     <main id="content">
       <div className="heading"><div><p className="meta">{space.name} / {space.kind==='shared'?t('小组空间','Shared'):t('私有空间','Private')}</p>
-        <h1>{t(pages[page][1],pages[page][2])}</h1></div>
+        <h1>{pageName(page)}</h1></div>
         <span className="meta">{space.owner?t('空间所有者','Owner'):space.role==='write'?t('读写','Editor'):t('只读','Reader')}</span></div>
       <Panel key={JSON.stringify([user.workspace_id,user.sub,space.space,page])}
         user={user} space={space} page={page} t={t} invalidate={setFailure}/>

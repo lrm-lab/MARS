@@ -96,7 +96,10 @@ async function checkClocks() {
       await shot(writer,'preview-v'+version)
     }
     await button(dialog,action==='撤回'?'确认撤回':'确认发布').tap()
-    await writer.getByText(new RegExp('Atlas · v'+version+'$')).first().waitFor()
+    // The preview already shows the next version before the confirmation POST commits.
+    const notice=(action==='撤回'?'已撤回':'已发布到')+' Atlas · v'+version
+    await dialog.waitFor({state:'hidden'})
+    await writer.getByRole('status').and(writer.getByText(notice,{exact:true})).waitFor()
   }
   await writer.goto(publisher+'/app/#/w/workspace-a/'+personal+'/memory')
   await writer.getByText('Late private note',{exact:true}).first().tap()
@@ -132,11 +135,14 @@ async function checkClocks() {
     await p.locator('.kg-body').filter({hasText:'May'}).waitFor()
     assert.match(await p.locator('.kg-focus small').innerText(),/v1/)
   }
+  const id=(await east.locator('.kg-focus small').innerText()).split(' · ')[1]
+  assert.ok(id)
   await update('更正',2)
   async function refresh(){
     await east.evaluate(()=>window.dispatchEvent(new Event('focus')))
     await east.getByRole('alert').waitFor()
-    assert.equal(await east.locator('.kg-body,.kg-map,.group-timeline').count(),0)
+    assert.equal(await east.locator('.kg-body,.kg-map,.group-timeline,.kg-focus').count(),0)
+    assert.doesNotMatch(await east.locator('body').innerText(),/Atlas -> reviews -> (May|April|June)/)
     await button(east,'查询').tap()
   }
   await refresh()
@@ -144,7 +150,7 @@ async function checkClocks() {
   await east.locator('.kg-body').filter({hasText:'April'}).waitFor()
   await east.locator('.kg-focus').getByText(/当前版生效/).waitFor()
   await shot(east,'east-v2')
-  const id=(await east.locator('.kg-focus small').innerText()).split(' · ')[1]
+  assert.ok((await east.locator('.kg-focus small').innerText()).includes(id+' · v2'))
   await update('更正',3)
   await refresh()
   await east.getByText('没有符合条件的记忆。').waitFor()

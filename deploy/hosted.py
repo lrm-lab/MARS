@@ -10,7 +10,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from ledger import (agent_invites, agent_status as managed, delegated_dm, hosted_dm, hosted_graph, hosted_search,
-                    personal_devices, published_pairing, staging_private)
+                    personal_devices, published_pairing, staging_private, staging_qa)
 from ledger.protocol import ROOT
 from ledger.coforge_app import APP_PREFIX, MANIFEST_PATH, manifest
 from ledger.coforge_identity import CoForgeVerifier
@@ -72,6 +72,13 @@ class HostedHandler(ScopedHandler):
                 return
             self.result(200, filename.read_bytes(), mime)
             return
+        qa = getattr(self.server.catalog, "qa", None)
+        if qa is not None:
+            if self.command == "GET" and self.path == staging_qa.REVIEW + ".css":
+                self.result(200, staging_qa.CSS, "text/css; charset=utf-8")
+                return
+            if qa.respond(self):
+                return
         # The older inventory and private trial do not implement managed Agent consent.
         catalog = self.server.catalog
         if catalog.agent_status is not catalog.LEGACY and (
@@ -128,6 +135,7 @@ def main(*, agent_status=SpaceCatalog.LEGACY):
     access = "legacy" if agent_status is SpaceCatalog.LEGACY else "managed"
     app = manifest(os.environ["APP_ORIGIN"])
     trial = staging_private.configure(os.environ, app)
+    qa = staging_qa.configure(os.environ, app)
     personal_accounts = personal_devices.configure(os.environ, app)
     window = hosted_dm.configure(os.environ, app, personal_accounts)
     graph_groups = hosted_graph.configure(os.environ, app)
@@ -193,6 +201,9 @@ def main(*, agent_status=SpaceCatalog.LEGACY):
         raise SystemExit("Upgrade the hosted invitation table offline first")
     catalog.invite_groups = invite_groups
     stop = threading.Event()
+    if qa:
+        catalog.qa = staging_qa.open_service(qa, catalog)
+        threading.Thread(target=catalog.qa.sweep, args=(stop,), daemon=True).start()
     if os.environ.get("MARS_SEARCH") == "enabled":
         if not login:
             raise SystemExit("Group search requires hosted mode")
@@ -209,6 +220,8 @@ def main(*, agent_status=SpaceCatalog.LEGACY):
             server.serve_forever()
         finally:
             stop.set()
+            if qa and hasattr(catalog.qa.catalog, "close"):
+                catalog.qa.catalog.close()
             if hasattr(catalog, "close"):
                 catalog.close()
 

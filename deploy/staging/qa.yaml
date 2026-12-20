@@ -1,0 +1,10 @@
+# Only on an approved staging instance. PostgreSQL also requires qa-postgres.yaml.
+services:
+  mars:
+    environment:
+      MARS_STAGING_QA: enabled
+    secrets:
+      - mars_qa
+secrets:
+  mars_qa:
+    file: ./secrets/mars_qa

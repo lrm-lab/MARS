@@ -9,8 +9,8 @@ export function PrivateSource({user,t,teamSources}:{user:User;t:Translate;teamSo
     <Link className="legacy" to="/"><ArrowLeft size={16}/>{t('返回空间','Back to spaces')}</Link>
     <p className="meta">{user.name || user.sub} · {user.workspace_id}</p>
     <h1>{t('Agent 私有记忆','Agent private memory')}</h1>
-    <p>{t('私有和团队记忆分别默认用 CoForge 原生。只有打开对应开关才切换，关闭可迁回或恢复原生。安装 App 和加入小组都不会切换来源。',
-      'Both sources default to CoForge native. Each requires a separate opt-in. Turn it off to return to native memory. App installation and group membership leave both unchanged.')}</p>
+    <p>{t('私有和团队记忆分别默认用 CoForge 原生。保存设置后还需宿主确认生效。安装 App、加入小组或更换团队来源都不会迁移私库。',
+      'Both sources default to CoForge native. Saving a preference requires separate confirmation from the host. Installing an App, joining a group or changing team settings does not move private notes.')}</p>
     <section className="private-status" role="status">
       <ShieldQuestion size={22} aria-hidden/>
       <div><h2>{teamSources?t('私库尚未验证','Private source unverified'):t('尚未验证所有权','Ownership not verified')}</h2>
@@ -22,7 +22,7 @@ export function PrivateSource({user,t,teamSources}:{user:User;t:Translate;teamSo
         <h2>{t('私有记忆来源','Private source')}</h2>
         <p>{t('CoForge 原生私库 ↔ MARS 私库','CoForge native ↔ MARS private')}</p>
         <p>{t('已选来源未知 · 宿主生效来源未知','Selection unknown · Active source unknown')}</p>
-        <p className="meta">{t('只影响该 Agent 的个人记录。迁入或迁回需要所有者核对和停写。','Moving private records requires verified ownership and paused writers.')}</p>
+        <p className="meta">{t('此页未接管私库读写。迁入或迁回只影响指定 Agent 的个人记录，需要所有者核对和停写。','This page does not control private reads or writes. Moving the selected Agent’s records requires verified ownership and paused writers.')}</p>
       </section>
       <section>
         <h2>{t('团队记忆来源','Team source')}</h2>

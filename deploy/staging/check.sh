@@ -5,13 +5,14 @@ cd "$(dirname "$0")"
 export MARS_IMAGE=${MARS_IMAGE:-mars-staging:fixture}
 export MARS_GRAPH_GROUPS=10000000-0000-4000-8000-000000000001
 export MARS_PERSONAL_ACCOUNTS=10000000-0000-4000-8000-000000000001:10000000-0000-4000-8000-000000000002
-for mode in registration hosted search clients search-clients postgres postgres-search-clients postgres-private postgres-private-tools postgres-graph postgres-graph-private postgres-graph-private-tools postgres-personal postgres-personal-clients postgres-personal-dm postgres-graph-default-personal-dm; do
+for mode in registration hosted search clients search-clients postgres postgres-search-clients postgres-private postgres-private-tools postgres-graph postgres-graph-private postgres-graph-private-tools postgres-personal postgres-personal-clients postgres-personal-dm postgres-personal-writes postgres-graph-default-personal-dm; do
   files=(-f compose.yaml)
   if [[ "$mode" != registration ]]; then files+=(-f hosted.yaml); fi
   if [[ "$mode" == postgres* ]]; then files+=(-f postgres.yaml); fi
   if [[ "$mode" == *search* ]]; then files+=(-f search.yaml); fi
   if [[ "$mode" == *clients ]]; then files+=(-f clients.yaml); fi
   if [[ "$mode" == *personal* ]]; then files+=(-f personal-clients.yaml); fi
+  if [[ "$mode" == *-writes ]]; then files+=(-f personal-writes.yaml); fi
   if [[ "$mode" == *default* ]]; then files+=(-f default-personal.yaml); fi
   if [[ "$mode" == *-dm ]]; then files+=(-f delegated-dm.yaml); fi
   if [[ "$mode" == *graph* ]]; then files+=(-f graph.yaml); fi
@@ -41,6 +42,7 @@ assert env["MARS_SEARCH"]==("enabled" if "search" in mode else "disabled")
 assert env.get("MARS_PUBLISHED_CLIENTS") == ("enabled" if mode.endswith("clients") else None)
 assert env.get("MARS_PERSONAL_ACCOUNTS") == (os.environ["MARS_PERSONAL_ACCOUNTS"] if "personal" in mode else None)
 assert env.get("MARS_PERSONAL_CLIENTS") == ("enabled" if "personal" in mode else None)
+assert env.get("MARS_PERSONAL_WRITES") == ("enabled" if mode.endswith("-writes") else None)
 required=[] if mode=="registration" else ["mars_client_secret"]
 if "search" in mode: required.append("mars_search")
 assert env.get("MARS_STORAGE","sqlite")==("postgres" if mode.startswith("postgres") else "sqlite")

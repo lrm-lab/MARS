@@ -46,7 +46,11 @@ def direct_profile(item, *, limit=30):
     relations = []
     patterns = (
         r"(?m)^([^\n|]{1,85})\|[ \t]*([^=\n]{1,85})=[ \t]*([^\n]{1,160})$",
-        r"(?m)(?:^|(?<=[。；！]))([^。；！\n|]{1,38})的([^。；！\n|]{1,30}?)[ \t]*(?:设为|改为|为|是)[ \t]*([^。；！\n]{1,110})(?:[。；！]|$)",
+        # Keep the last possessive for nested subjects, but skip the internal 的
+        # in 的目的地. Checking both sides preserves 项目的地点.
+        r"(?m)(?:^|(?<=[。；！]))([^。；！\n|]{1,38})"
+        r"(?:(?<!的目)的|的(?!地))"
+        r"([^。；！\n|]{1,30}?)[ \t]*(?:设为|改为|为|是)[ \t]*([^。；！\n]{1,110})(?:[。；！]|$)",
         r"(?im)^([\w.-]{1,35})[ \t]+([a-z][a-z _-]{0,35}?)[ \t]+(?:is now|is|was set to|is set to)[ \t]+([^\n.!?]{1,110})[.!]?$",
     )
     for pattern in patterns:
@@ -153,7 +157,10 @@ class Knowledge:
                 LEFT JOIN knowledge_profiles p ON p.entry=e.id AND p.stamp=e.updated_at
                 WHERE e.space=? AND e.collection='memories' AND (?=0 OR NOT EXISTS (
                     SELECT 1 FROM consolidated_memories d WHERE d.duplicate=e.id))
-                ORDER BY e.created_at,e.id""", (space, active_only))]
+                ORDER BY e.created_at,e.id""", (space, int(active_only)))]
+        return self.collect(items, axis, cutoff)
+
+    def collect(self, items, axis, cutoff):
         by_id, names, aliases, mentions, relations, claims = {}, {}, defaultdict(set), defaultdict(set), [], []
         for item in items:
             if cutoff and (event_clock(item)[0] if axis == "event" else item["updated_at"]) > cutoff:
@@ -249,11 +256,11 @@ class Knowledge:
             if recorded_until:
                 # Old databases have no review timestamps. Never backdate an
                 # undated judgment into a recorded-time snapshot.
-                reviews = dict(db.execute("""SELECT e.conflict,e.resolution FROM review_events e
+                reviews = {r[0]: r[1] for r in db.execute("""SELECT e.conflict,e.resolution FROM review_events e
                     JOIN knowledge_resolutions r ON r.id=e.conflict
-                    WHERE r.space=? AND e.changed_at<=? ORDER BY e.changed_at""", (space, recorded_until)))
+                    WHERE r.space=? AND e.changed_at<=? ORDER BY e.changed_at""", (space, recorded_until))}
             else:
-                reviews = dict(db.execute("SELECT id,resolution FROM knowledge_resolutions WHERE space=?", (space,)))
+                reviews = {r[0]: r[1] for r in db.execute("SELECT id,resolution FROM knowledge_resolutions WHERE space=?", (space,))}
         if proposed:
             reviews.update([proposed])
         order = {key: evidence_order(item) for key, item in by_id.items()}
@@ -293,18 +300,18 @@ class Knowledge:
             row["revision"] = tokens[row["fact_id"]]
         return visible
 
-    def review(self, space, identifier, resolution, *, preview=False, expected=None):
+    def review(self, space, identifier, resolution, *, preview=False, expected=None, connection=None, entry=None):
         if resolution not in ("open", "newer_current", "older_current", "separate_contexts"):
             raise ValueError("Unknown conflict resolution")
         # Serialize the graph check with the write, including decisions on other
         # edges. Checking just the two record revisions permits concurrent cycles.
-        with self.store.connect(write=not preview) as db:
-            if preview:
+        with self.store.connect(write=not preview) if connection is None else nullcontext(connection) as db:
+            if preview and connection is None:
                 db.execute("BEGIN")
             items, *_, claims = self.read(space, active_only=True, connection=db)
             before = self.conflicts(space, items, claims, connection=db)
             match = next((row for row in before if row["id"] == identifier), None)
-            if not match:
+            if not match or (entry and not any(c["entry"] == entry and c["fact_id"] == match["fact_id"] for c in claims)):
                 raise KeyError("分歧已变化或被后续判断解决，请刷新。")
             token = match["revision"]
             if expected is not None and expected != token:
@@ -323,13 +330,14 @@ class Knowledge:
                        (identifier, datetime.now(timezone.utc).isoformat(timespec="microseconds"), resolution))
         return next((row for row in after if row["id"] == identifier), {**match, "resolution": resolution})
 
-    def timeline(self, space, *, entry="", axis="event", until="", query="", offset=0):
+    def timeline(self, space, *, entry="", axis="event", until="", query="", offset=0, connection=None):
         if axis not in ("event", "recorded"):
             raise ValueError("Unknown timeline axis")
         cutoff = event_timestamp(until)
         offset = max(0, int(offset))
-        with self.store.connect() as db:
-            db.execute("BEGIN")
+        with self.store.connect() if connection is None else nullcontext(connection) as db:
+            if connection is None:
+                db.execute("BEGIN")
             items, *_, claims = self.read(space, active_only=True, connection=db, axis=axis, cutoff=cutoff)
             selection = claims
             if entry and cutoff and entry not in items:

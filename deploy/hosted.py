@@ -90,6 +90,7 @@ class HostedHandler(ScopedHandler):
                 or path == "/v1/device-connect"
                 or BROWSER_SPACES_ROUTE.fullmatch(path)
                 or (self.command == "GET" and personal_devices.ROUTE.fullmatch(path))
+                or (self.command in ("GET", "POST") and personal_devices.WRITE_ROUTE.fullmatch(path))
                 or (self.command == "GET" and PUBLISHED_ROUTE.fullmatch(path))
                 or (self.command == "GET" and published_pairing.ROUTE.fullmatch(path))
                 or path.startswith(APP_PREFIX + "/")
@@ -162,8 +163,13 @@ def main():
     catalog.dm_pair = window if isinstance(window, hosted_dm.Pair) else None
     if catalog.dm_pair and not catalog.has_dm_table:
         raise SystemExit("Upgrade personal grants offline first with add-personal")
+    catalog.note_access = "MARS_NOTE_ACCESS" in os.environ
+    if catalog.note_access and (os.environ["MARS_NOTE_ACCESS"] != "enabled" or not catalog.dm_pair
+                                or not catalog.has_note_table):
+        raise SystemExit("Note access requires a DM pair and offline add-personal")
     catalog.private_trial = trial
     catalog.personal_accounts = personal_accounts
+    catalog.personal_writes = os.environ.get("MARS_PERSONAL_WRITES") == "enabled"
     catalog.published_clients = bool(login) and os.environ.get("MARS_PUBLISHED_CLIENTS") == "enabled"
     catalog.graph_groups = graph_groups
     if invite_groups and not catalog.has_invite_table:

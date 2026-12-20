@@ -17,6 +17,9 @@ GUIDANCE = ("Memory Ledger is available through its MCP tools. Search when a tas
 
 def main():
     event = json.load(sys.stdin)
+    if os.environ.get("MARS_CLOUD_PERSONAL") == "1" and "MARS_PRIVATE_STARTUP" not in os.environ:
+        print("{}")
+        return
     name = event.get("hook_event_name", sys.argv[1] if len(sys.argv) > 1 else "")
     result = {}
     try:

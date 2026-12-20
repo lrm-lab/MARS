@@ -23,3 +23,6 @@
 .team-choice input {margin-inline-end:.5rem;accent-color:var(--accent)}
 .team-choice label:has(input) {display:flex;align-items:center;min-height:44px}
 .team-choice button:disabled {opacity:.55}
+
+.team-evidence {padding:.85rem;border-radius:.65rem;background:var(--accent-quiet);overflow-wrap:anywhere}
+.team-evidence p {margin:.55rem 0;font-size:.9rem}

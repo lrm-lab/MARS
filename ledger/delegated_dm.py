@@ -129,16 +129,23 @@ class LocalReceiver:
         if handler.command == "GET":
             check()
             store = catalog.store(space)
+            from .note_access import readable
+            shared = ()
+            if self.pair and catalog.note_access:
+                with closing(catalog.connect()) as db:
+                    shared = readable(db, self.pair, space, scope[2])
             # No historical, trial, publication or raw conversation data in this view.
             try:
-                result = personal_devices.snapshot(store, space, key, query, source)
+                result = personal_devices.snapshot(store, space, key, query, source, shared)
             finally:
                 # An expired turn must not disclose even the existence of a missing row.
                 check()
-            current = personal_devices.snapshot(store, space, key, query, source)
+            current = personal_devices.snapshot(store, space, key, query, source, shared)
             if self.pair:
                 with closing(catalog.connect()) as db:
-                    if not self.pair.allowed(db, space, scope):
+                    if (not self.pair.allowed(db, space, scope)
+                            or (shared and (not catalog.note_access or
+                                shared != readable(db, self.pair, space, scope[2])))):
                         raise RequestError(403, "Personal access denied")
             if time() >= expires:
                 raise RequestError(403, "Personal access denied")

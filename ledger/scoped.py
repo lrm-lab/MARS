@@ -147,10 +147,13 @@ class CatalogConnection(sqlite3.Connection):
 
 class SpaceCatalog:
     personal_accounts = frozenset()
+    personal_writes = False
     invite_groups = frozenset()
     has_invite_table = True
     has_default_table = True
     has_dm_table = True
+    has_note_table = True
+    note_access = False
     dm_pair = None
     personal_defaults = False
 
@@ -532,6 +535,30 @@ class ScopedHandler(JsonHandler):
             else:
                 raise ValueError("Unexpected pairing query")
             return
+        writer = personal_devices.WRITE_ROUTE.fullmatch(path)
+        if writer and catalog.personal_writes and catalog.personal_accounts:
+            space, key, revision = writer.groups()
+            if self.command not in ("GET", "POST") or (self.command == "GET" and revision) or (
+                    self.command == "POST" and (url.query or (key and not revision))):
+                raise RequestError(404, "Endpoint not found")
+            auth = self.headers.get_all("Authorization", [])
+            bearer = len(auth) == 1 and TOKEN.fullmatch(auth[0])
+            if not bearer:
+                raise RequestError(403, "Personal device denied")
+            try:
+                grant = personal_devices.writer(catalog, space, bearer[1])
+                if self.command == "POST":
+                    result = personal_devices.write(catalog, space, key, grant, self.read_memory())
+                else:
+                    try:
+                        result = self.current_personal(catalog, space, key, url.query)
+                    finally:
+                        if grant != personal_devices.writer(catalog, space, bearer[1]):
+                            raise PermissionError
+            except PermissionError:
+                raise RequestError(403, "Personal device denied") from None
+            self.result(200, result)
+            return
         device = personal_devices.ROUTE.fullmatch(path)
         if device and catalog.personal_accounts and self.command == "GET":
             space, key = device.groups()
@@ -540,10 +567,7 @@ class ScopedHandler(JsonHandler):
             if not grant:
                 raise RequestError(403, "Personal device denied")
             try:
-                store = catalog.store(space)
-                result = personal_devices.snapshot(store, space, key, url.query)
-                if result != personal_devices.snapshot(store, space, key, url.query):
-                    raise revisions.Conflict("Personal memory changed during read")
+                result = self.current_personal(catalog, space, key, url.query)
             finally:
                 # Loss of this exact grant takes precedence even over conflict or missing data.
                 if grant != personal_devices.authorized(catalog, space, bearer[1]):
@@ -925,6 +949,14 @@ class ScopedHandler(JsonHandler):
         check()
         return result
 
+    @staticmethod
+    def current_personal(catalog, space, key, query):
+        store = catalog.store(space)
+        result = personal_devices.snapshot(store, space, key, query)
+        if result != personal_devices.snapshot(store, space, key, query):
+            raise revisions.Conflict("Personal memory changed during read")
+        return result
+
     def respond_personal(self, login, route, raw_query):
         space, resource, child = route
         if self.command != "GET" and self.headers.get("Origin") != login.origin:
@@ -968,6 +1000,11 @@ class ScopedHandler(JsonHandler):
                     if viewer.require_space(db, space)["kind"] != "shared":
                         raise KeyError(space)
             data = self.group_graph(space, raw_query, check, child, portal=True)
+        elif resource == "entries" and child and raw_query == "review" and self.command == "POST":
+            if not expected or not member:
+                raise RequestError(412, "Confirm the current account and workspace")
+            from .owner_history import review
+            data = review(viewer, space, child, self.read_memory())
         elif resource == "entries" and self.command == "GET":
             with closing(catalog.connect()) as db:
                 kind = viewer.require_space(db, space)["kind"]
@@ -995,8 +1032,12 @@ class ScopedHandler(JsonHandler):
             for item in data["items"]:
                 if item["kind"] == "user" and item["owner"] and viewer.owner[1:] in catalog.personal_accounts:
                     item["personal_clients"] = True
+                    if catalog.personal_writes:
+                        item["personal_writes"] = True
                     if item.get("is_default") and catalog.dm_pair and viewer.owner == catalog.dm_pair.owner:
                         item["dm_agents"] = True
+                        if catalog.note_access:
+                            item["note_access"] = True
                 if item["kind"] == "shared" and item["space"] in getattr(catalog, "graph_groups", ()):
                     item["graph"] = True
                 if item["kind"] == "shared" and item["owner"] and item["space"] in catalog.invite_groups:
@@ -1032,6 +1073,12 @@ class ScopedHandler(JsonHandler):
             if isinstance(payload, dict) and "event_time" in payload and (not expected or not member):
                 raise RequestError(412, "Confirm the current account and workspace")
             data = publish(viewer, space, child, payload)
+        elif (resource == "dm-agents" and child and catalog.dm_pair and catalog.note_access
+              and self.command in ("GET", "POST")):
+            from .note_access import manage
+            if not expected or not member:
+                raise RequestError(412, "Confirm the current account and workspace")
+            data = manage(viewer, space, child, self.command, self.read_memory() if self.command == "POST" else None)
         elif (resource == "dm-agents" and not child and catalog.dm_pair
               and self.command in ("GET", "POST")):
             if not expected or not member:

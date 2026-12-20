@@ -1,8 +1,10 @@
+import {NoteAccess} from "./NoteAccess"
 import { useEffect, useRef, useState } from 'react'
 import { ArrowLeft, ChevronLeft, ChevronRight, FileText, LockKeyhole, RefreshCw, Search, Send, Users } from 'lucide-react'
 import { spacesPath as root, type PanelProps } from './api'
 import {CreateNote} from './CreateNote'
 import Publish from './Publish'
+import OwnerHistory from './OwnerHistory'
 import './memory.css'
 
 const limit = 10
@@ -135,7 +137,7 @@ function Results({ space, request, t }: PanelProps) {
         const result = await request<{ items: PanelProps['space'][] }>(root, {
           signal: controller.signal, cache: 'no-store',
         })
-        if (!controller.signal.aborted && !result.items.some(s => s.space === space.space && s.role === space.role && s.owner === space.owner && s.kind === space.kind)) {
+        if (!controller.signal.aborted && !result.items.some(s => s.space === space.space && s.role === space.role && s.owner === space.owner && s.kind === space.kind && (!space.personal_clients || s.personal_clients))) {
           fail({ status: 403 })
         }
       } catch (reason) {
@@ -151,14 +153,14 @@ function Results({ space, request, t }: PanelProps) {
       window.clearInterval(timer)
       window.removeEventListener('focus', check)
     }
-  }, [request, space.space, space.role, space.owner, space.kind, error])
+  }, [request, space.space, space.role, space.owner, space.kind, space.personal_clients, error])
 
   useEffect(() => {
     if (selection) heading.current?.focus()
   }, [selection])
 
   const visible = page?.items.filter(item => !titlesOnly || item.title.toLowerCase().includes(filter.q.toLowerCase()))
-  const label = shared ? t('已发布', 'Published') : t('仅自己', 'Private')
+  const label = shared ? t('已发布', 'Published') : space.note_access ? t('个人空间', 'Personal space') : t('仅自己', 'Private')
   const hint = t('在当前空间搜索', 'Search this space')
   const retry = <button type="button" onClick={() => search(filter.q)}>
     <RefreshCw size={16} />{t('重新查询', 'Search again')}
@@ -232,11 +234,16 @@ function Results({ space, request, t }: PanelProps) {
                 <dt>{t('范围', 'Scope')}</dt><dd>{space.name} · {shared ? t('获授权的小组读者', 'Authorized readers') : label}</dd>
                 <dt>{t('出处', 'Source')}</dt><dd>{shared ? t('小组发布记录', 'Group publication') : agentSource || detail.source || t('个人记忆', 'Private memory')}</dd>
                 {shared && <><dt>{t('空间 ID', 'Space ID')}</dt><dd>{detail.provenance?.space}</dd></>}
+                {shared && <><dt>{t('追溯范围','Trace scope')}</dt><dd>{t('仅本组发布版。此记录未提供原频道消息链接。查看原消息须在来源频道重新核权。','Group publication only. No original channel message link is available. Check access in the source channel to read the original.')}</dd></>}
                 <dt>{t('记录', 'Entry')}</dt><dd>{detail.provenance?.entry ?? detail.id}</dd>
                 {!shared && detail.origin && <><dt>{t('原文', 'Origin')}</dt><dd>{detail.origin} {detail.origin_message}</dd></>}
                 {detail.updated_at && <><dt>{t('更新', 'Updated')}</dt><dd>{detail.updated_at}</dd></>}
               </dl>
               {!shared && space.owner && space.personal_clients && (!detail.source || detail.source === 'coforge-dm' || agentSource) && detail.version != null && detail.body != null && <>
+                <OwnerHistory key={detail.id} path={path+"/"+encodeURIComponent(detail.id)} head={detail.version} request={request} t={t}
+                  denied={fail} saved={()=>{setInput("");setTitlesOnly(false);search("")}}/>
+                {space.note_access && detail.source!=="coforge-dm" && <NoteAccess key={detail.id+":"+detail.version} entry={detail.id}
+                  version={detail.version} agentNote={!!agentSource} request={request} space={space} t={t}/> }
                 <button onClick={()=>setEditing(true)}>{t('更正个人记忆','Correct private memory')}</button>
                 {editing && <CreateNote path={path+'/'+encodeURIComponent(detail.id)} space={space} request={request} t={t}
                   previous={{title:detail.title,body:detail.body,version:detail.version}}

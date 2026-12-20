@@ -65,7 +65,7 @@ def compare(pg, local, schema, *, load=False, export=False):
     catalog = schema == layout.CATALOG
     expected = CATALOG if catalog else SPACE
     present = {row[0] for row in local.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-    optional = {"browser_agent_invites", "browser_personal_defaults", "browser_dm_grants"} if catalog else LAZY
+    optional = {"browser_agent_invites", "browser_personal_defaults", "browser_dm_grants", "browser_dm_notes"} if catalog else LAZY
     if present - set(expected) - (set() if catalog else FTS) or set(expected) - present - optional:
         raise Mismatch("Unsupported SQLite tables or missing required tables")
     remote = {row[0] for row in pg.execute(

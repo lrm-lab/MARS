@@ -1,4 +1,5 @@
 """Owner confirmation, independent devices and revocation on hosted HTTP and MCP."""
+from contextlib import closing
 import json
 from pathlib import Path
 import subprocess
@@ -38,14 +39,155 @@ class PersonalDevices(TestCase):
         self.root = Path(self.enterContext(TemporaryDirectory()))
         self.catalog.personal_accounts = {("workspace-a","alice"),("workspace-a","bob")}
 
-    def device(self, name, space=None):
+    def device(self, name, space=None, *, write=False):
         target = self.root / name
-        cmd = [sys.executable, str(CLIENT), "--pair", self.host, space or self.space, str(target)]
+        cmd = [sys.executable, str(CLIENT), "--pair-write" if write else "--pair", self.host, space or self.space, str(target)]
         code = subprocess.check_output(cmd, text=True).strip()
         token = space_credential(target / "device.token")
         self.assertNotIn(token, code)
         self.assertNotIn(token, (target / "profile.json").read_text())
-        return dict(name=name, role="personal", code=code), token, target / "profile.json"
+        return dict(name=name, role="personal-write" if write else "personal", code=code), token, target / "profile.json"
+
+    def test_writer_gate_role_and_binding(self):
+        p, token, _ = self.device("Writer", write=True)
+        read, original, profile = self.device("Reader")
+        route = "/v1/personal-write" + self.path
+        body = dict(request_id=str(uuid4()), title="Note", body="Personal")
+        self.alice(self.clients,p,expected=404)
+        self.assertEqual(exchange(self.host,route,token,body)[0],404)
+        self.catalog.personal_writes=True
+        self.alice(self.clients,read)
+        self.alice(self.clients,dict(read,role="personal-write"),expected=400)
+        self.alice(self.clients,dict(p,role="personal"),expected=400)
+        self.alice(self.clients,p,member="bob",expected=412)
+        self.bob(self.clients,p,expected=404)
+        self.bob(f"/{self.other}/clients",p,expected=400)
+        self.alice(f"/{self.group}/clients",p,expected=404)
+        self.assertEqual(exchange(self.host,route,token,body)[0],403)
+        grant = self.alice(self.clients,p)
+        self.assertEqual(grant["role"],"personal-write")
+        self.alice(self.clients,p,expected=409)
+        self.assertNotIn(p["code"],json.dumps(self.alice(self.clients)))
+        for wrong in (original,self.app,p["code"],grant["credential"],self.alice(self.clients,dict(name="Old",role="write"))["token"]):
+            self.assertEqual(exchange(self.host,route,wrong,body)[0],403)
+        for other in (self.other,self.group):
+            self.assertEqual(exchange(self.host,f"/v1/personal-write/{other}/entries",token,body)[0],403)
+        self.assertEqual(exchange(self.host,self.route,token)[0],403)
+        self.assertEqual(exchange(self.host,self.route,original)[0],200)
+        self.assertNotIn("mars_remember",call_tools(profile,[])[0])
+        for field in ("source","space","kind","tags","scope","target","owner"):
+            self.assertEqual(exchange(self.host,route,token,dict(body,**{field:"x"}))[0],400)
+        self.assertEqual(exchange(self.host,route+"?version=1",token,body)[0],404)
+        with closing(self.catalog.connect()) as db,db:
+            self.catalog.begin_write(db,self.space)
+            check = personal_devices.require_writer
+            who = self.owner.owner
+            self.assertEqual(check(self.catalog,db,who,self.space,grant["credential"]),grant["credential"])
+            for bad in (("other",*who[1:]),(who[0],"x",who[2]),(*who[:2],"bob")):
+                with self.assertRaises(PermissionError):
+                    check(self.catalog,db,bad,self.space,grant["credential"])
+        # Simulate reassignment to another allowlisted account. The old device
+        # must not follow the new owner even if the original Space ID remains.
+        for account in ("carol", "alice"):
+            self.catalog.personal_accounts.add(("workspace-a","carol"))
+            with closing(self.catalog.connect()) as db,db:
+                self.catalog.begin_write(db,self.space)
+                db.execute("UPDATE browser_personal_spaces SET member=? WHERE space=?", (account,self.space))
+            if account=="carol":
+                self.assertEqual(exchange(self.host,route,token,body)[0],403)
+                self.assertEqual(exchange(self.host,route,token)[0],403)
+        self.catalog.personal_accounts={("workspace-b","alice")}
+        self.assertEqual(exchange(self.host,route,token,body)[0],403)
+        self.catalog.personal_accounts={("workspace-a","alice")}
+        self.catalog.personal_writes=False
+        self.assertEqual(exchange(self.host,route,token,body)[0],404)
+        self.assertEqual(exchange(self.host,self.route,original)[1]["items"],[])
+        self.assertTrue(self.owner.revoke(self.space,grant["credential"])["revoked"])
+        self.catalog.personal_writes=True
+        self.assertEqual(exchange(self.host,route,token,body)[0],403)
+
+    def test_writer_both_directions(self):
+        self.catalog.personal_writes=True
+        devices = [self.device(name,write=True) for name in ("Pi","Codex")]
+        grants = [self.alice(self.clients,d[0]) for d in devices]
+        for sender, reader in (devices,devices[::-1]):
+            new = dict(space="personal",request_id=str(uuid4()),title="Preference",body="Short")
+            save = ("mars_remember",new)
+            tools, (created,retry,changed) = call_tools(sender[2],[save,save,("mars_remember",dict(new,body="Changed"))])
+            self.assertEqual(tools,{"mars_remember","mars_revise","mars_read","mars_search","mars_spaces"})
+            self.assertEqual(created,retry)
+            self.assertIn("409",changed)
+            self.assertEqual(created["version"],1)
+            ref = dict(space="personal",id=created["id"])
+            edit = ("mars_revise",dict(ref,action="correct",expected_version=1,body="Brief",reason="Update"))
+            read = ("mars_read",ref)
+            _, (one,two,stale,detail) = call_tools(reader[2],[read,edit,edit,read])
+            self.assertEqual((one["body"],one["version"]),("Short",1))
+            self.assertEqual((two["id"],two["version"]),(ref["id"],2))
+            self.assertIn("409",stale)
+            self.assertEqual(detail["body"],"Brief")
+            withdraw = ("mars_revise",dict(ref,action="withdraw",expected_version=2,reason="Forget"))
+            _, (updated,gone,reused) = call_tools(sender[2],[read,withdraw,save])
+            self.assertEqual(updated,detail)
+            self.assertEqual((gone["state"],gone["version"]),("withdrawn",3))
+            self.assertIn("409",reused)
+            _, (missing,empty) = call_tools(reader[2],[read,("mars_search",dict(space="personal",q="Brief"))])
+            self.assertIn("404",missing)
+            self.assertFalse(empty["items"])
+        for pos, (data,token,profile) in enumerate(devices):
+            self.owner.revoke(self.space,grants[pos]["credential"])
+            _, errors = call_tools(profile,[save,read,edit,withdraw])
+            self.assertTrue(all("403" in m and "Do not save elsewhere" in m for m in errors))
+            if not pos:
+                _, (result,) = call_tools(devices[1][2],[("mars_remember",dict(new,request_id=str(uuid4())))])
+                self.assertEqual(result["version"],1)
+
+    def test_writer_revoke_in_flight_and_rollback(self):
+        self.catalog.personal_writes=True
+        data,token,_ = self.device("Pi",write=True)
+        grant = self.alice(self.clients,data)
+        route = "/v1/personal-write"+self.path
+        body = dict(request_id=str(uuid4()),title="New",body="Never returned")
+        original = personal_devices.write
+        def replace(*args):
+            self.owner.revoke(self.space,grant["credential"])
+            self.alice(self.clients,data)
+            return original(*args)
+        with patch.object(personal_devices,"write",replace):
+            self.assertEqual(exchange(self.host,route,token,body)[0],403)
+        store=self.catalog.store(self.space)
+        with patch.object(personal_devices.revisions,"version_number",side_effect=ValueError):
+            self.assertEqual(exchange(self.host,route,token,body)[0],400)
+        with store.connect() as db:
+            for table in ("entries","scoped_creates"):
+                self.assertEqual(db.execute("SELECT count(*) FROM "+table).fetchone()[0],0)
+        key=exchange(self.host,route,token,body)[1]["id"]
+        active=self.alice(self.clients)["items"][0]
+        lookup=personal_devices.snapshot
+        def revoke(*args):
+            row=lookup(*args)
+            self.owner.revoke(self.space,active["credential"])
+            return row
+        with patch.object(personal_devices,"snapshot",revoke):
+            self.assertEqual(exchange(self.host,route+"/"+key,token),(403,{"error":"Personal device denied"}))
+
+    def test_writer_config_and_delegated_notes(self):
+        self.assertRaises(ValueError,personal_devices.configure,dict(MARS_PERSONAL_WRITES="enabled"),{})
+        self.assertRaises(ValueError,personal_devices.configure,dict(MARS_PERSONAL_WRITES="true"),{})
+        self.catalog.personal_writes=True
+        data,token,_ = self.device("Pi",write=True)
+        self.alice(self.clients,data)
+        from ledger.scoped import save_memory
+        for source in ("coforge-dm","dm-product-"+"a"*25,"qa-fixture"):
+            payload=dict(request_id=str(uuid4()),title="Private",body="Protected")
+            memory=save_memory(self.catalog.store(self.space),payload,source=source)
+            url="/v1/personal-write"+self.path+"/"+memory["id"]
+            for action in ("correct","withdraw"):
+                edit=dict(action=action,expected_version=1,reason="test")
+                if action=="correct":
+                    edit["body"]="Changed"
+                self.assertEqual(exchange(self.host,url+"/revise",token,edit)[0],404)
+            self.assertEqual(exchange(self.host,url,token)[0],404 if source=="qa-fixture" else 200)
 
     def test_gate_and_account(self):
         data, token, _ = self.device("Pi")

@@ -1,0 +1,6 @@
+# Dedicated staging only. Requires a confirmed DM pair and offline add-personal.
+# This does not grant device writes. See note-access.md before selecting overlays.
+services:
+  mars:
+    environment:
+      MARS_NOTE_ACCESS: enabled

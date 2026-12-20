@@ -16,13 +16,18 @@ SOURCE_ID = SPACE_ID
 QUERY_STOP_WORDS = frozenset("about after are before can could did does find for from had has have how into please that the their them then there these they this those was were what when where which who why will with would you your".split())
 
 
-def personal_filter(dm_source):
+def personal_filter(dm_source, shared=()):
     """Only a trusted receiver can select a DM scope. None is the owner's device."""
     direct = "e.source IN ('','coforge-dm')"
     if dm_source is None:
         return f"({direct} OR substr(e.source,1,11)='dm-product-' OR substr(e.source,1,15)='dm-development-')", ()
     if dm_source == "coforge-dm":
         return direct, ()
+    if shared:
+        versions = json.dumps([f"{key}:{version}" for key, version, _ in shared])
+        return """(e.source=? OR (e.source='' AND e.id||':'||CAST(
+            (SELECT coalesce(max(revision),0)+1 FROM versions WHERE entry=e.id) AS TEXT)
+            IN (SELECT value FROM json_each(?))))""", (dm_source, versions)
     return "e.source=?", (dm_source,)
 
 
@@ -446,7 +451,7 @@ class Store:
 
     def search(self, space="default", collection="", query="", source="", limit=50, offset=0, relaxed=False,
                *, connection=None, team_visible_at=None, require_lease=False, fill=False, exclude_ids=(),
-               published_only=False, personal_only=False, dm_source=None):
+               published_only=False, personal_only=False, dm_source=None, shared=()):
         if collection and collection not in COLLECTIONS:
             raise ValueError("Unknown collection")
         query = string(query, "search", 400)
@@ -465,7 +470,7 @@ class Store:
             where.append("e.id NOT IN (SELECT value FROM json_each(?))")
             args.append(json.dumps(list(exclude_ids)))
         if personal_only:
-            predicate, values = personal_filter(dm_source)
+            predicate, values = personal_filter(dm_source, shared)
             where.extend([predicate, "e.id IN (SELECT entry FROM scoped_creates)"])
             args.extend(values)
         if published_only:

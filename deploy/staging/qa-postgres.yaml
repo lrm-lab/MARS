@@ -1,0 +1,7 @@
+services:
+  mars:
+    secrets:
+      - mars_qa_postgres
+secrets:
+  mars_qa_postgres:
+    file: ./secrets/mars_qa_postgres

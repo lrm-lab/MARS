@@ -10,7 +10,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from ledger import (agent_invites, agent_status as managed, delegated_dm, hosted_dm, hosted_graph, hosted_search,
-                    personal_devices, published_pairing, staging_private)
+                    personal_devices, published_pairing, staging_private, staging_qa)
 from ledger.protocol import ROOT
 from ledger.coforge_app import APP_PREFIX, MANIFEST_PATH, manifest
 from ledger.coforge_identity import CoForgeVerifier
@@ -38,7 +38,9 @@ class HostedHandler(ScopedHandler):
             if self.client_address[0] == "127.0.0.1":
                 catalog = self.server.catalog
                 headers["X-MARS-Agent-Access"] = "legacy" if catalog.agent_status is catalog.LEGACY else "managed"
-            self.result(200, hosted_dm.discovery(self.server.app_manifest, window), headers=headers)
+            qa = getattr(self.server.catalog, "qa", None)
+            app = hosted_dm.discovery(self.server.app_manifest, window)
+            self.result(200, staging_qa.discovery(app, qa.spec if qa else None), headers=headers)
             return
         if not self.server.browser_login:
             if self.command == "GET" and self.path in ("/", "/coforge/portal.css"):
@@ -72,6 +74,13 @@ class HostedHandler(ScopedHandler):
                 return
             self.result(200, filename.read_bytes(), mime)
             return
+        qa = getattr(self.server.catalog, "qa", None)
+        if qa is not None:
+            if self.command == "GET" and self.path == staging_qa.REVIEW + ".css":
+                self.result(200, staging_qa.CSS, "text/css; charset=utf-8")
+                return
+            if qa.respond(self):
+                return
         # The older inventory and private trial do not implement managed Agent consent.
         catalog = self.server.catalog
         if catalog.agent_status is not catalog.LEGACY and (
@@ -128,6 +137,7 @@ def main(*, agent_status=SpaceCatalog.LEGACY):
     access = "legacy" if agent_status is SpaceCatalog.LEGACY else "managed"
     app = manifest(os.environ["APP_ORIGIN"])
     trial = staging_private.configure(os.environ, app)
+    qa = staging_qa.configure(os.environ, app)
     personal_accounts = personal_devices.configure(os.environ, app)
     window = hosted_dm.configure(os.environ, app, personal_accounts)
     graph_groups = hosted_graph.configure(os.environ, app)
@@ -137,13 +147,13 @@ def main(*, agent_status=SpaceCatalog.LEGACY):
         try:
             # This single GET can straddle expiry. Accept only a complete manifest
             # valid at one end of the request, without extending the receiver window.
-            before = hosted_dm.discovery(app, window)
+            before = staging_qa.discovery(hosted_dm.discovery(app, window), qa)
             connection.request("GET", MANIFEST_PATH)
             with connection.getresponse() as response:
                 if response.getheader("X-MARS-Agent-Access") != access:
                     raise SystemExit("Unexpected MARS Agent access mode")
                 observed = json.load(response) if response.status == 200 else None
-            if observed != before and observed != hosted_dm.discovery(app, window):
+            if observed != before and observed != staging_qa.discovery(hosted_dm.discovery(app, window), qa):
                 raise SystemExit("Unexpected MARS application manifest")
             if os.environ.get("MARS_MODE") == "hosted":
                 connection.request("GET", "/")
@@ -193,6 +203,9 @@ def main(*, agent_status=SpaceCatalog.LEGACY):
         raise SystemExit("Upgrade the hosted invitation table offline first")
     catalog.invite_groups = invite_groups
     stop = threading.Event()
+    if qa:
+        catalog.qa = staging_qa.open_service(qa, catalog)
+        threading.Thread(target=catalog.qa.sweep, args=(stop,), daemon=True).start()
     if os.environ.get("MARS_SEARCH") == "enabled":
         if not login:
             raise SystemExit("Group search requires hosted mode")
@@ -209,6 +222,8 @@ def main(*, agent_status=SpaceCatalog.LEGACY):
             server.serve_forever()
         finally:
             stop.set()
+            if qa and hasattr(catalog.qa.catalog, "close"):
+                catalog.qa.catalog.close()
             if hasattr(catalog, "close"):
                 catalog.close()
 

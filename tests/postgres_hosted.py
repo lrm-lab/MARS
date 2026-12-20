@@ -20,6 +20,7 @@ import coforge_login_smoke as login
 import hosted_dm_smoke
 import hosted_search_smoke
 import staging_private_smoke
+import staging_qa_smoke
 import team_source_smoke
 import published_clients_smoke
 import personal_devices_smoke
@@ -145,6 +146,17 @@ class Contracts(unittest.TestCase):
                 def factory(root, **kwargs):
                     return stack.enter_context(closing(PostgresCatalog(root, dsn, **kwargs)))
 
+                if isinstance(case, staging_qa_smoke.StagingQA):
+                    # The QA catalog must never share the normal service database.
+                    separate = stack.enter_context(database())
+                    with psycopg.connect(separate) as conn:
+                        pg_schema.create(conn, pg_schema.CATALOG)
+                    sources = iter((dsn, separate))
+
+                    def qa_factory(root, **kwargs):
+                        return stack.enter_context(closing(PostgresCatalog(root, next(sources), **kwargs)))
+
+                    stack.enter_context(patch.object(staging_qa_smoke, "SpaceCatalog", qa_factory))
                 for module in (login, identity, access, staging_private_smoke, team_source_smoke):
                     stack.enter_context(patch.object(module, "SpaceCatalog", factory))
                 stack.callback(case.doCleanups)
@@ -154,7 +166,7 @@ class Contracts(unittest.TestCase):
 def add_contracts():
     for suite in (first_device_smoke.FirstDevice, delegated_dm_smoke.DelegatedDM, hosted_dm_smoke.HostedDM, group_pairing_smoke.GroupPairing,
                   agent_invites_smoke.Invitations, personal_devices_smoke.PersonalDevices,
-                  staging_private_smoke.Trial, login.BrowserLoginSmoke, hosted_search_smoke.HostedSearch,
+                  staging_private_smoke.Trial, staging_qa_smoke.StagingQA, login.BrowserLoginSmoke, hosted_search_smoke.HostedSearch,
                   published_clients_smoke.PublishedClients, team_source_smoke.Choice, access.AccessSyncSmoke):
         for method in unittest.defaultTestLoader.getTestCaseNames(suite):
             setattr(Contracts, method, lambda self, cls=suite, name=method: self.run_contract(cls(name)))

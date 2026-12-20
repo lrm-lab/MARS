@@ -814,7 +814,7 @@ class ScopedHandler(JsonHandler):
         else:
             self.result(200, reply)
 
-    def read_entries(self, store, space, kind, entry, raw_query, *, app_only=False):
+    def read_entries(self, store, space, kind, entry, raw_query, *, app_only=False, publication_catalog=None):
         version = None
         if app_only and entry and raw_query:
             matched = re.fullmatch(r"revision=([1-9][0-9]{0,18})", raw_query)
@@ -830,7 +830,8 @@ class ScopedHandler(JsonHandler):
             result = self.read_snapshot(store, space, kind, entry, raw_query)
         if kind == "publication":
             # Recheck the portal grant after all reads, including search pagination.
-            self.server.catalog.authorize(self.headers.get("Authorization", ""), space, {"read"}, app_only=True)
+            catalog = publication_catalog or self.server.catalog
+            catalog.authorize(self.headers.get("Authorization", ""), space, {"read"}, app_only=True)
         if kind == "team":
             self.server.catalog.authorize(self.headers.get("Authorization", ""), space, {"read"},
                                           app_only=app_only)

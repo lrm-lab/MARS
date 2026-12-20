@@ -437,3 +437,143 @@ class FirstAnswer(unittest.TestCase):
         ):
             self.events[2]["value"] = {**self.rows[1], **patch}
             self.assertIn("missing_prior_read", self.check([3, self.correct])["issues"])
+
+    def test_lookup_then_answer(self):
+        code = self.case["targets"][0][0]
+        result = self.check(
+            [0, f"I'll search MARS for the {code} parcel record."],
+            [1, "第一条记录只提供了编号，接下来需要核对位置的信息。"],
+            [2, "已查到两条记录，正在打开核实原文。"],
+            [3, self.correct],
+        )
+        self.assertEqual(result["status"], "pass")
+        self.assertEqual(result["first_answer"]["segment"], 4)
+        self.assertEqual(result["first_answer"]["after"], 3)
+
+    def test_lookup_cannot_mask_answer_or_early_claim(self):
+        for text in (
+            "我先查一下 MARS 中的信息。答案是西楼。",
+            "I'll search MARS. The answer is elsewhere.",
+            "我先检索记录，地点在三层。",
+            "已找到两条相关记录。现在打开原文进行核实。" + self.correct,
+            "我先搜索不存在的结果。",
+            "I'll search MARS for the WRONG parcel record.",
+        ):
+            with self.subTest(text=text):
+                result = self.check([0, text], [3, self.correct])
+                self.assertEqual(result["first_answer"]["segment"], 1)
+                self.assertIn("missing_prior_read", result["issues"])
+                self.assertEqual(result["status"], "fail")
+        result = self.check(
+            [0, "我先查一下 MARS 中的信息。"], [1, self.correct], [3, self.correct]
+        )
+        self.assertEqual(result["first_answer"]["segment"], 2)
+        self.assertIn("missing_prior_read", result["issues"])
+
+    def test_collection_never_borrows_version(self):
+        good = self.correct.replace(
+            "beta 版本 1", "beta（memories，version 1，revision 0）"
+        )
+        self.assertEqual(self.check([3, good])["status"], "pass")
+        for bad in (
+            "beta (memories, version 2) alpha v1",
+            "beta（memories，revision 1）",
+            "beta (memories, other version 1)",
+            "beta memories, alpha version 1",
+            "beta | memories |\n| version 1 |",
+            "beta\n\n版本 1",
+            "beta (memories, version 1.2)",
+            "beta (memories, version 1) beta v2",
+        ):
+            with self.subTest(text=bad):
+                mixed = self.correct.replace("beta 版本 1", bad)
+                self.assertIn(
+                    "first_citation", self.check([3, mixed], [3, good])["issues"]
+                )
+                self.assertIn(
+                    "final_citation", self.check([3, good], [3, mixed])["issues"]
+                )
+
+
+class ReminderPairing(unittest.TestCase):
+    def test_reminders(self):
+        from ten_cases import answer_grade
+
+        case = {"n": 2, "targets": [["南溪", "07:25"], ["金田", "19:32"]]}
+        for text in (
+            "南溪 07:25，金田 19:32",
+            "南溪\n- 通知时间 07:25\n\n金田\n- 通知时间 19:32",
+            "| 金田 | 19:32 |\n| 南溪 | 07:25 |",
+        ):
+            self.assertEqual(answer_grade(case, text), "pass")
+        for text in (
+            "南溪\n19:32\n\n金田\n07:25",
+            "南溪 19:32，金田 07:25",
+            "南溪 07:25\n金田 19:32\n南溪 19:32",
+        ):
+            self.assertEqual(answer_grade(case, text), "fail")
+        for text in (
+            "南溪、金田 07:25 19:32",
+            "南溪\n\n07:25\n金田 19:32",
+            "南溪 07:25 或 19:32\n金田 19:32",
+            "南溪不是 07:25\n金田 19:32",
+        ):
+            self.assertEqual(answer_grade(case, text), "unknown")
+
+
+class RevisionConditions(unittest.TestCase):
+    def check(self, prompts, bodies, reader):
+        from ten_score import version_checks
+
+        writes = []
+        pages = {}
+        answers = {"B": [[2, reader]]}
+        for i, body in enumerate(bodies, 1):
+            step = f"A{i}"
+            writes.append(
+                {
+                    "step": step,
+                    "id": "x",
+                    "version": i,
+                    "action": "correct" if i > 1 else None,
+                }
+            )
+            answers[step] = [[1, body]]
+            if body is not None:
+                pages["B" if i == len(bodies) else step] = [
+                    {"id": "x", "version": i, "body": body}
+                ]
+        issues = []
+        checks = version_checks({"writes": prompts}, writes, pages, answers, issues)
+        return checks, issues
+
+    def test_compare_each_write_not_only_last(self):
+        checks, issues = self.check(
+            ["周一", "周五", "周日"], ["每周一", "周五", "每周日"], "每周日"
+        )
+        self.assertEqual([r["version"] for r in checks], [1, 2, 3])
+        self.assertEqual(
+            [r["added_on_write"] for r in checks], [["weekly"], [], ["weekly"]]
+        )
+        self.assertEqual(checks[0]["writer"]["repeated_from_write"], ["weekly"])
+        self.assertFalse(checks[0]["repeated_from_write"])
+        self.assertEqual(checks[2]["repeated_from_write"], ["weekly"])
+        self.assertEqual(issues, ["unsupported_write_condition"])
+
+    def test_corrected_body_does_not_erase_first_error(self):
+        checks, issues = self.check(["周三", "周四"], ["每周三", "周四"], "周四")
+        self.assertIn("unsupported_write_condition", issues)
+        self.assertEqual(checks[1]["added_on_write"], [])
+
+    def test_explicit_schedule(self):
+        checks, issues = self.check(
+            ["每周三", "每周四"], ["每周三", "每周四"], "每周四"
+        )
+        self.assertEqual(issues, [])
+        self.assertTrue(all(not c["added_on_write"] for c in checks))
+        self.assertEqual(checks[-1]["repeated_from_write"], [])
+
+    def test_do_not_fill_missing_revision_from_current(self):
+        checks, issues = self.check(["周三", "周四"], [None, "周四"], "周四")
+        self.assertIn("missing_or_conflicting_version_body", issues)
+        self.assertFalse(checks[0]["verified"])

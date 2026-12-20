@@ -11,7 +11,8 @@ import threading
 from unittest.mock import patch
 from uuid import uuid4
 
-from connectors_smoke import ROOT, InferenceFixture, configure_codex, cli, find_hits
+from connectors_smoke import InferenceFixture, cli, find_hits
+from ledger.private_codex import private_codex
 from private_startup_smoke import B, GOLD, INSTALL, save
 from ledger.private_owner import LocalOwner
 
@@ -82,17 +83,18 @@ stream_max_retries = 0
                                         model=dict(LEDGER_AI_URL=f"http://127.0.0.1:{self.provider.server_port}/v1",
                                                    LEDGER_EMBED_MODEL="fixture", LEDGER_CHAT_MODEL="fixture"),
                                         capture=True, tools=True, sessionsRoot=dict(codex=str(self.codex/"sessions")))))
-            configure_codex(self.codex)
-            self.env["MARS_PRIVATE_STARTUP"] = str(self.profile)
+            launch = private_codex(self.profile, self.codex)
+            self.env.update(launch["env"])
+            (self.codex / "hooks.json").write_text(json.dumps({"hooks": launch["hooks"]}))
+            server = launch["mcp_servers"]["mars_private"]
             config += f'''
-[mcp_servers.memory-ledger]
-command = {json.dumps(sys.executable)}
-args = [{json.dumps(str(ROOT / "connectors/codex_mcp.py"))}, "--private"]
+[mcp_servers.mars_private]
+command = {json.dumps(server["command"])}
+args = {json.dumps(server["args"])}
 startup_timeout_sec = 10
 default_tools_approval_mode = "writes"
-[mcp_servers.memory-ledger.env]
-MARS_PRIVATE_STARTUP = {json.dumps(str(self.profile))}
-PYTHONPATH = {json.dumps(os.environ.get("PYTHONPATH",""))}
+[mcp_servers.mars_private.env]
+MARS_PRIVATE_STARTUP = {json.dumps(server["env"]["MARS_PRIVATE_STARTUP"])}
 '''
         (self.codex / "config.toml").write_text(config)
 

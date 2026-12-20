@@ -72,6 +72,14 @@ class ReadGuidance(unittest.TestCase):
         self.assertIn("citation URL", actions["memory.read"]["description"])
         self.assertNotIn("record_ref", actions["memory.read"]["description"])
 
+    def test_client_labels_do_not_establish_ownership_or_storage(self):
+        self.assertIn("supported by direct reads", ANSWER)
+        self.assertIn("pi/codex identify clients", ANSWER)
+        self.assertIn("neither common authorship nor separate stores", ANSWER)
+        source = (Path(__file__).resolve().parents[1] / "connectors/pi.ts").read_text()
+        lines = source.split("const readHint =", 1)[1].split(";", 1)[0]
+        self.assertEqual("".join(json.loads(line.strip()) for line in lines.split("+")), READ)
+
     def test_private_read_uses_hit_id_only(self):
         with patch.dict(os.environ, MARS_PRIVATE_STARTUP="fixture"):
             tools = codex_mcp.respond({"method": "tools/list", "id": 1})["result"]["tools"]

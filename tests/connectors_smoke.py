@@ -426,9 +426,9 @@ LEDGER_DATA = {json.dumps(env["LEDGER_DATA"])}
                         print(client[0], "search → record → linked passage passed", flush=True)
                 if which == "all":
                     key = endpoint(app_url, token, "entries", {"title":"Delivery", "body":"MondayOriginal"})["id"]
-                    def revision_run(client, *steps):
+                    def revision_run(client, *steps, prompt=""):
                         provider.revision_steps = steps
-                        cli([*client, "REVISION_HANDOFF"], {**env, "LEDGER_CAPTURE": "0"}, root)
+                        cli([*client, "REVISION_HANDOFF " + prompt], {**env, "LEDGER_CAPTURE": "0"}, root)
                         last = provider.requests[-1]
                         replies = [x for x in last.get("messages",[]) if x["role"] == "tool"]
                         replies += [x for x in last.get("input",[]) if x.get("type") == "function_call_output"]
@@ -441,12 +441,31 @@ LEDGER_DATA = {json.dumps(env["LEDGER_DATA"])}
                         replies = revision_run(client, ("ledger_read", dict(id=long_key, body_offset=12000)))
                         assert "tail_marker" in json.dumps(replies[0]), replies[0]
                         assert "body_length" in json.dumps(replies[0]) and "12011" in json.dumps(replies[0])
+                    separate = revision_run(pi_args,
+                        ("ledger_revise", dict(id=key, expected_version=1, action="correct",
+                                               reason="different person", body="Evening")),
+                        ("ledger_remember", dict(title="Other person's delivery", body="Evening")),
+                        prompt="请记住另一位收件人的偏好")
+                    assert "ledger_remember" in json.dumps(separate[0])
+                    assert endpoint(app_url, token, "entries/"+key)["version"] == 1
+                    other = endpoint(app_url, token, "search?q=Evening&collection=memories")["items"]
+                    assert len(other) == 1 and other[0]["id"] != key and not other[0]["origin"]
                     short_replies = revision_run(pi_args, ("ledger_read", {"id":key}),
                                  ("ledger_revise", dict(id=key, expected_version=1, action="correct",
                                                         reason="client request", body="FridayConfirmed",
-                                                        expected_body_length=len("MondayOriginal"))))
+                                                        expected_body_length=len("MondayOriginal"))),
+                                 prompt="Please correct this delivery record")
                     assert "body_length" in json.dumps(short_replies[0])
                     assert endpoint(app_url,token,"entries/"+key)["body"] == "FridayConfirmed"
+                    current = revision_run(pi_args,
+                        ("ledger_search", dict(query="Delivery", include_history=True)),
+                        ("ledger_read", dict(id=key, version=1)), ("ledger_read", dict(id=key, version=2)),
+                        ("ledger_revise", dict(id=key, expected_version=2, action="withdraw",
+                                               reason="cancelled", expected_body_length=15)),
+                        prompt="只查询当前交付信息")
+                    assert "MondayOriginal" not in json.dumps(current)
+                    assert "FridayConfirmed" in json.dumps(current[2])
+                    assert "Withdraw with exactly" in json.dumps(current[3])
                     # Allow this one synthetic write only in the fixture's temporary CODEX_HOME.
                     writer = [*codex_args, "-c", 'mcp_servers.memory-ledger.tools.ledger_revise.approval_mode="approve"']
                     replies = revision_run(writer,
@@ -457,8 +476,11 @@ LEDGER_DATA = {json.dumps(env["LEDGER_DATA"])}
                     assert "withdrawn" in json.dumps(replies[-1]), replies[-1]
                     assert find_hits(replies[0])[0]["state"] == "historical"
                     assert "MondayOriginal" in json.dumps(replies[1]) and "FridayConfirmed" in json.dumps(replies[2])
+                    hidden = revision_run(pi_args, ("ledger_search", dict(query="Delivery", include_history=True)),
+                                          ("ledger_read", dict(id=key, version=2)), prompt="Only the active deliveries")
+                    assert "FridayConfirmed" not in json.dumps(hidden)
                     replies = revision_run(pi_args, ("ledger_search", dict(query="FridayConfirmed",include_history=True)),
-                                           ("ledger_read", dict(id=key,version=2)))
+                                           ("ledger_read", dict(id=key,version=2)), prompt="Audit delivery history")
                     assert find_hits(replies[0])[0]["head_state"] == "withdrawn"
                     assert "FridayConfirmed" in json.dumps(replies[1])
                     assert not endpoint(app_url,token,"search?q=FridayConfirmed&collection=memories")["items"]

@@ -101,12 +101,24 @@ function Selection({user,agent,t}:Props & {agent:string}) {
   const groups=current.group && !current.items.some(g=>g.space===current.group?.space)
     ? [current.group,...current.items] : current.items
   return <>
-    <div role="status">
+    <div role="status" className="team-evidence">
+      <strong>{t('团队检索范围','Team search scope')}</strong>
+      <p>{t('工作区','Workspace')} · {user.workspace_id}<br/>Agent · {agent}</p>
+      <p>{t('设置版本','Settings revision')} · {current.revision}</p>
       <p>{t('已选来源','Selected')} · {name(current.selected)} {current.group?.name}</p>
       <p>{t('宿主生效来源','Active on host')} · {name(current.active)} · {phase[current.phase] || t('未验证','Unverified')}</p>
+      {current.group && <p>{t('所选组 ID','Selected group ID')} · {current.group.space}</p>}
+      {current.phase!=='effective' && <p>{t('尚未确认宿主按这份设置检索。保存偏好不会接管读写。','The host has not confirmed this search setting. Saving a preference does not route reads or writes.')}</p>}
+      {current.phase==='effective' && <p>{t('宿主已确认本版团队检索来源。','Host confirmed the team search source for this revision.')}</p>}
+      <p>{t('频道范围和写入去向未核实。此页不切换频道，也不改变写入去向。','Channel scope and write destination are unverified. This page changes neither.')}</p>
       {current.revoked && <p>{t('原小组授权已失效，请重新选择。','Group access expired. Choose again.')}</p>}
     </div>
-    <label><input type="checkbox" checked={selected==='mars'} disabled={busy || !!preview}
+    {!preview && <button type="button" disabled={busy} onClick={async()=>{
+      setBusy(true)
+      try { apply(await getJSON<View>(path,{cache:'no-store'},user)) }
+      catch { clear() } finally { setBusy(false) }
+    }}>{t('重新核对宿主状态','Recheck host status')}</button>}
+    <label><input type="checkbox"  checked={selected==='mars'} disabled={busy || !!preview}
       onChange={e=>{select(e.target.checked?'mars':'native');choose('')}}/>
       {t('使用 MARS 团队记忆','Use MARS team memory')}</label>
     {selected==='mars' && <>

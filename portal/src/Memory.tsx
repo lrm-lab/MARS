@@ -232,6 +232,7 @@ function Results({ space, request, t }: PanelProps) {
                 <dt>{t('范围', 'Scope')}</dt><dd>{space.name} · {shared ? t('获授权的小组读者', 'Authorized readers') : label}</dd>
                 <dt>{t('出处', 'Source')}</dt><dd>{shared ? t('小组发布记录', 'Group publication') : agentSource || detail.source || t('个人记忆', 'Private memory')}</dd>
                 {shared && <><dt>{t('空间 ID', 'Space ID')}</dt><dd>{detail.provenance?.space}</dd></>}
+                {shared && <><dt>{t('追溯范围','Trace scope')}</dt><dd>{t('仅本组发布版。此记录未提供原频道消息链接。查看原消息须在来源频道重新核权。','Group publication only. No original channel message link is available. Check access in the source channel to read the original.')}</dd></>}
                 <dt>{t('记录', 'Entry')}</dt><dd>{detail.provenance?.entry ?? detail.id}</dd>
                 {!shared && detail.origin && <><dt>{t('原文', 'Origin')}</dt><dd>{detail.origin} {detail.origin_message}</dd></>}
                 {detail.updated_at && <><dt>{t('更新', 'Updated')}</dt><dd>{detail.updated_at}</dd></>}

@@ -62,7 +62,7 @@ export function scheduleGuard(pi) {
     const write = name.endsWith("_remember");
     const correct = name.endsWith("_revise") && args.action === "correct";
     const read = name.endsWith("_read") && args.version === undefined &&
-      args.message_id === undefined && args.reference_id === undefined && !args.original;
+      args.message_id === undefined && args.reference_id === undefined && !args.original && !args.body_offset;
     if (!write && !correct && !read) return execute();
     const scope = binding();
     const key = version => JSON.stringify([scope, args.space, args.id, version]);
@@ -83,6 +83,8 @@ export function scheduleGuard(pi) {
       const item = JSON.parse(result.content[0].text);
       if (item.id === args.id && item.version != null && !item.truncated && !item.historical &&
           (!item.collection || item.collection === "memories") && typeof item.body === "string" &&
+          !item.body_offset && !item.next_body_offset &&
+          (item.body_length === undefined || item.body_length === Array.from(item.body).length) &&
           typeof item.title === "string" && (!args.space || item.space_alias === args.space))
         await turn.send(["read", key(item.version), item.title, item.body]);
     }

@@ -49,6 +49,50 @@ class Migration(unittest.TestCase):
         self.root = Path(self.enterContext(TemporaryDirectory()))
         self.dsn = self.enterContext(database())
 
+    def test_sqlite_rollback_while_another_writer_keeps_lock(self):
+        import sqlite3
+        from threading import Event
+        from time import sleep
+        from ledger.scoped import CatalogConnection
+        from space_creation_smoke import fail_at, inventory
+        cat = SpaceCatalog(self.root)
+        viewer = owner(cat)
+        entered, proceed = Event(), Event()
+        cleanup = CatalogConnection.cleanup
+        def overlap(db, created):
+            entered.set()
+            self.assertTrue(proceed.wait(10))
+            cleanup(db, created)
+        def write(key):
+            return save_memory(cat.store(key),dict(request_id=str(uuid4()),title="Keep",body="Original"))["id"]
+        original = cat.create_space("w","user","other")["space"]
+        records = {original: write(original)}
+        fail_at(cat,"browser_personal_defaults")
+        with patch.object(CatalogConnection,"cleanup",overlap), ThreadPoolExecutor(2) as pool:
+            failure = pool.submit(viewer.personal_home)
+            self.assertTrue(entered.wait(10))
+            with closing(cat.connect()) as other, other:
+                other.execute("BEGIN IMMEDIATE")
+                good = cat.insert_space(other,"w","user","other")
+                records[good] = write(good)
+                proceed.set()
+                sleep(5.2)  # Longer than SQLite's original writer timeout.
+                with self.assertRaises(sqlite3.IntegrityError):
+                    failure.result(timeout=2)
+        def verify(expected):
+            self.assertEqual(inventory(cat),(expected,expected))
+            for key, note in records.items():
+                self.assertEqual(cat.store(key).get(note)["body"],"Original")
+            with database() as fresh:
+                self.assertEqual(migrate(fresh,"import",self.root),migrate(fresh,"verify",self.root))
+        verify(set(records))
+        with closing(cat.connect()) as db:
+            db.execute("DROP TRIGGER fail")
+        with ThreadPoolExecutor(5) as pool:
+            ids = set(pool.map(lambda _: viewer.personal_home()["default_space"], range(5)))
+        self.assertEqual(len(ids),1)
+        verify(set(records)|ids)
+
     def test_import_after_failed_sqlite_creation(self):
         import sqlite3
         from space_creation_smoke import fail_at, inventory

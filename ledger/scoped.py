@@ -115,7 +115,7 @@ class CatalogConnection(sqlite3.Connection):
         path.parent.mkdir(mode=0o700)
         if self.created is None:
             self.created = {}
-        self.created[space] = path
+        self.created[space] = path, path.parent.stat()
 
     def __exit__(self, kind, value, traceback):
         created, self.created = self.created, None
@@ -131,18 +131,18 @@ class CatalogConnection(sqlite3.Connection):
         return result
 
     def cleanup(self, created):
-        # The writer lock was released by rollback. Recheck under a fresh lock,
-        # including for a concurrent retry that may already have committed.
-        self.execute("BEGIN IMMEDIATE")
-        try:
-            for space, path in created.items():
-                if self.execute("SELECT 1 FROM spaces WHERE id=?", (space,)).fetchone():
-                    continue
-                for suffix in ("-shm", "-wal", "-journal", ""):
-                    path.with_name(path.name + suffix).unlink(missing_ok=True)
-                path.parent.rmdir()
-        finally:
-            self.rollback()
+        # WAL readers can check committed rows while another writer holds the lock.
+        # A retry cannot reserve this ID until our exclusive directory is removed.
+        # Only touch files inside that exact directory, with rmdir as our final action.
+        for space, (path, directory) in created.items():
+            if self.execute("SELECT 1 FROM spaces WHERE id=?", (space,)).fetchone():
+                continue
+            current = path.parent.lstat()
+            if (current.st_dev, current.st_ino) != (directory.st_dev, directory.st_ino):
+                raise OSError("Space directory changed during rollback")
+            for suffix in ("-shm", "-wal", "-journal", ""):
+                path.with_name(path.name + suffix).unlink(missing_ok=True)
+            path.parent.rmdir()
 
 
 class SpaceCatalog:

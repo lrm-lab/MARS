@@ -6,6 +6,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from ledger.intelligence import Intelligence, ModelError
+from ledger.knowledge import direct_profile
 from ledger.store import Store
 
 
@@ -28,7 +29,23 @@ def check(condition, message):
         raise AssertionError(message)
 
 
+def check_chinese_properties():
+    for subject, prop, verb, value in (
+        ("星湾考察", "目的地", "是", "青屿"),
+        ("研发组的负责人", "电话", "是", "公开座机"),
+        ("星湾考察", "负责人", "为", "阿简"),
+        ("星湾考察", "时间", "改为", "周五"),
+        ("研发组的考察", "目的地", "设为", "西港"),
+        ("星湾考察的目的地", "负责人", "是", "小陈"),
+        ("研发组的项目", "地点", "是", "北区"),
+    ):
+        text = f"{subject}的{prop}{verb}{value}。"
+        expected = dict(entity=subject, property=prop, value=value, scope="", quote=text)
+        check(direct_profile({"body": text, "tags": []})["claims"] == [expected], text)
+
+
 def main():
+    check_chinese_properties()
     with tempfile.TemporaryDirectory() as tmp:
         store = Store(Path(tmp) / "knowledge.db")
         store.save_space({"id": "work", "name": "Work"})

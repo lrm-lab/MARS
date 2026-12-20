@@ -434,6 +434,27 @@ LEDGER_DATA = {json.dumps(env["LEDGER_DATA"])}
                         replies += [x for x in last.get("input",[]) if x.get("type") == "function_call_output"]
                         assert len(replies) == len(steps), replies
                         return replies
+                    endpoint(app_url, token, "entries", dict(title="QuartzList", body="Delivery list", collection="library"))
+                    thread = endpoint(app_url, token, "capture", dict(source="pi", native_id="meeting", messages=[
+                        dict(id="turn1", role="user", text="Meet at IndigoPlace"), dict(id="turn2", role="assistant", text="OK")]))
+                    for prompt, scope, term, link, marker in (
+                        ("请查当前项目资料库里的交付清单，引用附件原文", "library", "QuartzList",
+                         dict(id=entry, reference_id=provider.citation_id), "CITED_PASSAGE"),
+                        ("现在帮我找一下会话里约定的地点，引用原消息", "threads", "IndigoPlace",
+                         dict(id=thread["id"], message_id="turn1"), "Meet at IndigoPlace")):
+                        first = len(provider.requests)
+                        hits, passage, context = revision_run(pi_args, ("ledger_search", dict(query=term, collection=scope)),
+                            ("ledger_read", link), ("ledger_working_memory", {}), prompt=prompt)
+                        assert "LEDGER_STARTUP_TOKEN" in json.dumps(provider.requests[first])
+                        assert find_hits(hits) and marker in json.dumps(passage) and "OUTSIDE_RANGE" not in json.dumps(passage)
+                        assert "LEDGER_STARTUP_TOKEN" in json.dumps(context)
+                    draft = endpoint(app_url, token, "entries", dict(title="Draft", body="Tentative"))["id"]
+                    withdraw = ("ledger_revise", dict(id=draft, action="withdraw", expected_version=1, reason="cancelled"))
+                    _, refusal = revision_run(pi_args, ("ledger_remember", dict(title="Decision", body="Confirmed")),
+                                              withdraw, prompt="单独记录决议，草案作废")
+                    assert "ledger_remember" in json.dumps(refusal)
+                    assert endpoint(app_url, token, "entries/"+draft)["version"] == 1
+                    assert "withdrawn" in json.dumps(revision_run(pi_args, withdraw, prompt="请撤回草案记录"))
                     # Pi and Python count Unicode code points at the same page boundary.
                     long_key = endpoint(app_url, token, "entries", {
                         "title": "Paging", "body": "字" * 11999 + "🌏tail_marker"})["id"]
@@ -445,7 +466,7 @@ LEDGER_DATA = {json.dumps(env["LEDGER_DATA"])}
                         ("ledger_revise", dict(id=key, expected_version=1, action="correct",
                                                reason="different person", body="Evening")),
                         ("ledger_remember", dict(title="Other person's delivery", body="Evening")),
-                        prompt="请记住另一位收件人的偏好")
+                        prompt="请记住另一人的偏好，不要修改前一人的记录")
                     assert "ledger_remember" in json.dumps(separate[0])
                     assert endpoint(app_url, token, "entries/"+key)["version"] == 1
                     other = endpoint(app_url, token, "search?q=Evening&collection=memories")["items"]

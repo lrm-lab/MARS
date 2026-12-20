@@ -49,7 +49,7 @@ PRIVATE_MANIFEST_ROUTE = re.compile(r"/v1/spaces/([a-f0-9-]{36})/private-memory/
 MCP_ROUTE = re.compile(r"/v1/spaces/([a-f0-9-]{36})/mcp")
 GRAPH_ROUTE = re.compile(r"/spaces/([a-f0-9-]{36})/graph")
 BROWSER_SPACES_ROUTE = re.compile(PERSONAL_SPACES
-                                  + r"(?:/([a-f0-9-]{36})/(clients|entries|members|publications|applications|agent-invites|graph)(?:/([a-f0-9-]{36}))?)?")
+                                  + r"(?:/([a-f0-9-]{36})/(default|clients|entries|members|publications|applications|agent-invites|graph)(?:/([a-f0-9-]{36}))?)?")
 ENTRY_FIELDS = {"title", "body", "kind", "tags", "pinned"}
 SPACE_ROLES = {
     "user": {"read", "write"},
@@ -110,6 +110,8 @@ class SpaceCatalog:
     personal_accounts = frozenset()
     invite_groups = frozenset()
     has_invite_table = True
+    has_default_table = True
+    personal_defaults = False
 
     def __init__(self, directory, *, coforge=None):
         self.root = Path(directory) / "scoped"
@@ -913,8 +915,15 @@ class ScopedHandler(JsonHandler):
                 data = self.read_entries(catalog.store(space), space, kind, child, raw_query)
         elif raw_query:
             raise RequestError(404, "Endpoint not found")
-        elif space is None and self.command == "GET":
-            data = {"items": viewer.list()}
+        elif (space is None and self.command == "GET") or (
+                resource == "default" and child is None and self.command == "POST" and catalog.personal_defaults):
+            if space and (not expected or not member):
+                raise RequestError(412, "Confirm the current account and workspace")
+            # Only the signed-in portal bootstraps a home. Legacy inventory reads stay read-only.
+            if catalog.personal_defaults and expected and member:
+                data = viewer.personal_home(space, self.read_memory() if space else None)
+            else:
+                data = {"items": viewer.list()}
             if getattr(login, "team_sources", None) is not None:
                 data["teamSources"] = True
             for item in data["items"]:

@@ -338,6 +338,65 @@ class BrowserLoginSmoke(unittest.TestCase):
         self.assertEqual(self.fetch(listing, cookie=session, method="POST", origin=ORIGIN,
                                     data=data, workspace="workspace-b")[0], 200)
 
+    def test_default_first_login_serializes_and_keeps_account_boundaries(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Barrier
+        from ledger.browser_spaces import BrowserSpaces
+
+        self.catalog.personal_defaults = True
+        ask = self.browser("first")
+        gate = Barrier(5, timeout=5)
+
+        def load(_):
+            gate.wait()
+            return ask()
+
+        with ThreadPoolExecutor(max_workers=5) as pool:
+            results = list(pool.map(load, range(5)))
+        self.assertTrue(all(result == ask() for result in results))
+        home = results[0]
+        self.assertFalse(home["needs_default"])
+        self.assertEqual(len(home["items"]), 1)
+        space = home["default_space"]
+        self.assertEqual(home["items"], [dict(space=space, name="个人空间", kind="user",
+                                             owner=True, role="write", is_default=True)])
+        self.assertEqual(ask(f"/{space}/clients"), {"items": []})
+        ask("", dict(name="Another"))
+        self.assertEqual(self.browser("first")()["default_space"], space)
+        other = self.browser("second")
+        self.assertNotEqual(other()["default_space"], space)
+        other(f"/{space}/default", {"revision": home["default_revision"]}, expected=404)
+        for issuer, work in [(ISSUER, "workspace-b"), ("https://other.test/oidc", "workspace-a")]:
+            viewer = BrowserSpaces(self.catalog, issuer, dict(workspace_id=work, sub="first"))
+            self.assertNotEqual(viewer.personal_home()["default_space"], space)
+
+    def test_default_existing_and_explicit_multiple_choice(self):
+        single = self.browser("one")
+        old = single("", {"name": "Old"})["space"]
+        self.catalog.personal_defaults = True
+        self.assertEqual(single()["default_space"], old)
+        multi = self.browser("multi")
+        group = multi("", {"name": "个人空间", "kind": "shared"})["space"]
+        a, b = [multi("", {"name": name})["space"] for name in ("A", "B")]
+        pending = multi()
+        self.assertTrue(pending["needs_default"])
+        self.assertIsNone(pending["default_space"])
+        self.assertFalse(any("is_default" in item for item in pending["items"]))
+        rev = dict(revision=pending["default_revision"])
+        multi(f"/{group}/default", rev, expected=404)
+        multi(f"/{a}/default", rev, member="other", expected=412)
+        multi("", dict(name="C"))
+        multi(f"/{a}/default", rev, expected=409)
+        rev = dict(revision=multi()["default_revision"])
+        selected = multi(f"/{b}/default", rev)
+        self.assertEqual(selected, multi())
+        self.assertEqual(selected["items"][0]["space"], b)
+        multi(f"/{a}/default", rev, expected=409)
+        self.assertEqual(multi()["default_space"], b)
+        group_only = self.browser("group-only")
+        group_only("", {"name": "个人空间", "kind": "shared"})
+        self.assertEqual(group_only()["items"][0]["name"], "个人空间 2")
+
     def browser(self, subject):
         self.provider.override_claims = self.provider.override_profile = {"sub": subject}
         flow, callback = self.begin()

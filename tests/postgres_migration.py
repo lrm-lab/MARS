@@ -49,6 +49,38 @@ class Migration(unittest.TestCase):
         self.root = Path(self.enterContext(TemporaryDirectory()))
         self.dsn = self.enterContext(database())
 
+    def test_personal_upgrade_preserves_legacy_and_default(self):
+        migrate(self.dsn, "init", self.root)
+        with psycopg.connect(self.dsn) as db:
+            db.execute("DROP TABLE mars_catalog.browser_personal_defaults")
+        with closing(PostgresCatalog(self.root, self.dsn)) as pg:
+            self.assertFalse(pg.has_default_table)
+            space = owner(pg).create(dict(name="Previous"))["space"]
+            with self.assertRaises(Mismatch):
+                migrate(self.dsn, "add-personal", self.root)
+        wait_for_shutdown(self.dsn)
+        before = self.root / "legacy"
+        report = migrate(self.dsn, "export", before)
+        self.assertEqual(report, migrate(self.dsn, "verify", before))
+        altered = self.root / "altered"
+        migrate(self.dsn, "export", altered)
+        self.assertEqual(owner(SpaceCatalog(altered)).personal_home()["default_space"], space)
+        with self.assertRaisesRegex(Mismatch, "browser_personal_defaults"):
+            migrate(self.dsn, "verify", altered)
+        for _ in range(2):
+            migrate(self.dsn, "add-personal", self.root)
+        self.assertEqual(report, migrate(self.dsn, "verify", before))
+        with closing(PostgresCatalog(self.root, self.dsn)) as pg:
+            self.assertTrue(pg.has_default_table)
+            view = owner(pg).personal_home()
+            self.assertEqual(view["default_space"], space)
+        wait_for_shutdown(self.dsn)
+        after = self.root / "upgraded"
+        report = migrate(self.dsn, "export", after)
+        self.assertEqual(owner(SpaceCatalog(after)).personal_home(), view)
+        with database() as fresh:
+            self.assertEqual(report, migrate(fresh, "import", after))
+
     def test_invite_addition_to_existing_catalog_and_roundtrip(self):
         from ledger import agent_invites
         migrate(self.dsn, "init", self.root)

@@ -154,6 +154,10 @@ def main():
         raise SystemExit("Expected hosted or registration mode")
     os.umask(0o077)
     catalog = open_catalog("/data", verifier)
+    if "MARS_DEFAULT_PERSONAL" in os.environ:
+        if not login or os.environ["MARS_DEFAULT_PERSONAL"] != "enabled" or not catalog.has_default_table:
+            raise SystemExit("Personal defaults require hosted mode and offline add-personal")
+        catalog.personal_defaults = True
     catalog.private_trial = trial
     catalog.personal_accounts = personal_accounts
     catalog.published_clients = bool(login) and os.environ.get("MARS_PUBLISHED_CLIENTS") == "enabled"

@@ -8,6 +8,13 @@ from . import agent_invites, personal_devices, published_pairing
 from .store import string
 
 PERSONAL_SPACES = "/coforge/personal-spaces"
+DEFAULT_SCHEMA = """
+CREATE TABLE IF NOT EXISTS browser_personal_defaults (
+    issuer TEXT NOT NULL, workspace TEXT NOT NULL, member TEXT NOT NULL,
+    space TEXT NOT NULL UNIQUE REFERENCES browser_personal_spaces(space),
+    PRIMARY KEY (issuer, workspace, member)
+);
+"""
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS browser_personal_spaces (
     space TEXT PRIMARY KEY REFERENCES spaces(id),
@@ -65,7 +72,7 @@ CREATE TABLE IF NOT EXISTS browser_space_agents (
     role TEXT NOT NULL CHECK(role IN ('read', 'write')),
     PRIMARY KEY (space, member)
 );
-""" + agent_invites.SCHEMA
+""" + agent_invites.SCHEMA + DEFAULT_SCHEMA
 MAX_SPACES = 50
 MAX_CLIENTS = 30
 
@@ -94,7 +101,7 @@ class BrowserSpaces:
                 p.member=? AS owns, CASE WHEN p.member=? THEN 'write' ELSE m.role END AS role
             FROM browser_personal_spaces p JOIN spaces s ON s.id=p.space
             LEFT JOIN browser_space_members m ON m.space=p.space AND m.member=?
-            WHERE p.issuer=? AND p.workspace=? AND (? IS NULL OR p.space=?)
+            WHERE p.issuer=? AND p.workspace=? AND s.workspace=p.workspace AND (? IS NULL OR p.space=?)
               AND (p.member=? OR (s.kind='shared' AND m.role IS NOT NULL))
             ORDER BY p.name, p.space""", (member, member, member, issuer, workspace, space, space, member))
 
@@ -122,11 +129,60 @@ class BrowserSpaces:
                     return dict(row)
             if len(profiles) >= MAX_SPACES:
                 raise ValueError("Personal Space limit reached")
-            # The existing bearer authorizer uses an opaque, Space-specific owner label.
-            owner = "coforge-user:" + sha256(json.dumps((*self.owner, name)).encode()).hexdigest()
-            space = self.catalog.insert_space(db, self.owner[1], kind, owner)
-            db.execute("INSERT INTO browser_personal_spaces VALUES (?, ?, ?, ?, ?)", (space, *self.owner, name))
-            return {"space": space, "name": name, "kind": kind}
+            return self._insert(db, name, kind)
+
+    def _insert(self, db, name, kind):
+        # The existing bearer authorizer uses an opaque, Space-specific owner label.
+        owner = "coforge-user:" + sha256(json.dumps((*self.owner, name)).encode()).hexdigest()
+        space = self.catalog.insert_space(db, self.owner[1], kind, owner)
+        db.execute("INSERT INTO browser_personal_spaces VALUES (?, ?, ?, ?, ?)", (space, *self.owner, name))
+        return {"space": space, "name": name, "kind": kind}
+
+    def personal_home(self, choice=None, payload=None):
+        """Serialize with manual creation on the verified browser principal."""
+        if choice and (not isinstance(payload, dict) or payload.keys() != {"revision"}):
+            raise ValueError("Expected the reviewed inventory revision")
+        with closing(self.catalog.connect()) as db, db:
+            self.catalog.begin_write(db, self.owner)
+            items = [self.space_view(row) for row in self.accessible(db)]
+            mine = sorted(item["space"] for item in items if item["owner"] and item["kind"] == "user")
+            row = db.execute("""SELECT space FROM browser_personal_defaults
+                WHERE issuer=? AND workspace=? AND member=?""", self.owner).fetchone()
+            default = row["space"] if row else None
+            if default and default not in mine:
+                raise ApplicationChanged("Default Space ownership changed")
+
+            def revision():
+                return sha256(json.dumps([self.owner, mine, default]).encode()).hexdigest()
+
+            if choice:
+                if choice not in mine:
+                    raise KeyError(choice)
+                if default or payload["revision"] != revision():
+                    raise ApplicationChanged("Review the current personal Spaces")
+                default = choice
+            elif not mine:
+                names = {item["name"] for item in items if item["owner"]}
+                if len(names) >= MAX_SPACES:
+                    raise ApplicationChanged("Space limit reached")
+                name = "个人空间"
+                index = 1
+                while name in names:
+                    index += 1
+                    name = f"个人空间 {index}"
+                created = self._insert(db, name, "user")
+                default = created["space"]
+                mine.append(default)
+                items.append(dict(created, owner=True, role="write"))
+            elif len(mine) == 1:
+                default = mine[0]
+            if default and not row:
+                db.execute("INSERT INTO browser_personal_defaults VALUES (?, ?, ?, ?)", (*self.owner, default))
+            for item in items:
+                if item["space"] == default:
+                    item["is_default"] = True
+            items.sort(key=lambda item: item["space"] != default)
+            return dict(items=items, default_space=default, default_revision=revision(), needs_default=not default)
 
     def require_space(self, db, space):
         row = self.accessible(db, space).fetchone()

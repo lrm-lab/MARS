@@ -13,6 +13,7 @@ import psycopg
 from psycopg import sql
 
 from . import agent_invites, pg_schema as layout
+from .browser_spaces import DEFAULT_SCHEMA
 from .postgres import read_config
 from .scoped import SpaceCatalog
 from .store import Store
@@ -64,19 +65,18 @@ def compare(pg, local, schema, *, load=False, export=False):
     catalog = schema == layout.CATALOG
     expected = CATALOG if catalog else SPACE
     present = {row[0] for row in local.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-    optional = {"browser_agent_invites"} if catalog else LAZY
+    optional = {"browser_agent_invites", "browser_personal_defaults"} if catalog else LAZY
     if present - set(expected) - (set() if catalog else FTS) or set(expected) - present - optional:
         raise Mismatch("Unsupported SQLite tables or missing required tables")
     remote = {row[0] for row in pg.execute(
         "SELECT tablename FROM pg_tables WHERE schemaname=%s", (schema,))}
-    # Only pre-invitation catalogs can omit this table. All other PG tables
-    # (including per-space tables that were lazy on SQLite) stay mandatory.
-    legacy = catalog and "browser_agent_invites" not in remote
-    if legacy:
-        if "browser_agent_invites" in present and local.execute(
-                "SELECT 1 FROM browser_agent_invites LIMIT 1").fetchone():
-            raise Mismatch("Cannot reconcile invitation rows with pre-invitation PostgreSQL")
-        remote.add("browser_agent_invites")
+    # Only known additive catalog tables can be absent before offline upgrade.
+    missing = optional - remote if catalog else set()
+    for table in missing:
+        if table in present and local.execute(f"SELECT 1 FROM {table} LIMIT 1").fetchone():
+            label = "invitation" if table == "browser_agent_invites" else table
+            raise Mismatch("Cannot reconcile " + label + " rows with legacy PostgreSQL")
+    remote.update(missing)
     if remote != set(expected) | ({"schema_version"} if catalog else set()):
         raise Mismatch("Unsupported PostgreSQL schema")
     if export:
@@ -85,7 +85,7 @@ def compare(pg, local, schema, *, load=False, export=False):
             local.execute("DELETE FROM spaces")  # Empty destination has a default row.
     report = {}
     for table in expected:
-        if legacy and table == "browser_agent_invites":
+        if table in missing:
             report[table] = fingerprint(())
             continue
         # Table names come exclusively from the bundled DDL. Columns are
@@ -177,6 +177,10 @@ def migrate(dsn, action, directory):
         elif layout.CATALOG not in existing or pg.execute(
                 "SELECT version FROM mars_catalog.schema_version").fetchall() != [(layout.VERSION,)]:
             raise Mismatch("Missing or unsupported catalog")
+        if action == "add-personal":
+            pg.execute("SET LOCAL search_path TO mars_catalog, pg_temp")
+            pg.execute(DEFAULT_SCHEMA)
+            return {}
         if action == "add-invites":
             pg.execute("SET LOCAL search_path TO mars_catalog, pg_temp")
             pg.execute(agent_invites.SCHEMA.replace(" INTEGER", " BIGINT"))
@@ -198,7 +202,7 @@ def migrate(dsn, action, directory):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("init", "import", "export", "verify", "add-invites"))
+    parser.add_argument("action", choices=("init", "import", "export", "verify", "add-invites", "add-personal"))
     parser.add_argument("--offline", action="store_true", required=True)
     parser.add_argument("--directory", type=Path, default=Path("/data"))
     args = parser.parse_args()

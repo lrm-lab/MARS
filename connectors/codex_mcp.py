@@ -5,6 +5,7 @@ from pathlib import Path
 from urllib.parse import quote, urlencode
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from ledger.codex_turn import TurnGuard
 from ledger.mcp_rpc import BODY_OFFSET, READ_HELP, TEXT, body_page, respond as rpc_response
 from ledger.protocol import SPACE, call
 
@@ -124,8 +125,18 @@ def run_tool(name, args):
     raise ValueError("Unknown tool")
 
 
-def respond(request, *, list_tools=listing, call_tool=run_tool, server_name="memory-ledger"):
-    return rpc_response(request, list_tools=list_tools, call_tool=call_tool, server_name=server_name)
+def respond(request, *, list_tools=listing, call_tool=run_tool, server_name="memory-ledger", guard=None):
+    if guard is None or request.get("method") != "tools/call":
+        return rpc_response(request, list_tools=list_tools, call_tool=call_tool, server_name=server_name)
+
+    def guarded(name, args):
+        return guard.dispatch(request["params"], call_tool, name, args)
+
+    guard.verdict = None
+    reply = rpc_response(request, list_tools=list_tools, call_tool=guarded, server_name=server_name)
+    if reply and guard.verdict is not None:
+        reply["result"]["_meta"] = {"mars/schedule": guard.verdict}
+    return reply
 
 
 def serve(accept=respond):
@@ -141,4 +152,5 @@ def serve(accept=respond):
 if __name__ == "__main__":
     if "--private" in sys.argv and not os.environ.get("MARS_PRIVATE_STARTUP"):
         sys.exit("Missing private profile")
-    serve()
+    from functools import partial
+    serve(partial(respond, guard=TurnGuard()))

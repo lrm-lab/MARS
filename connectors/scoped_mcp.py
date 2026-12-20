@@ -13,7 +13,7 @@ from urllib.parse import urlencode, urlsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 import uuid
 
-from codex_mcp import TEXT, respond, serve
+from codex_mcp import TEXT, TurnGuard, respond, serve
 from ledger.mcp_rpc import BODY_OFFSET, READ_HELP, body_page
 from ledger.protocol import space_credential
 from ledger.scoped_mcp import (CURRENT_READ, CURRENT_SEARCH, HELP, REVISION, REQUIRED, SAVE_HELP, VERSION,
@@ -441,7 +441,7 @@ def main():
         profiles = Profiles(args.profile)
     except (OSError, KeyError, ValueError, TypeError, AttributeError) as error:
         parser.exit(1, f"Unable to load MARS profile ({type(error).__name__})\n")
-    serve(partial(respond, list_tools=profiles.tools, call_tool=profiles.call, server_name="mars-spaces"))
+    serve(partial(respond, list_tools=profiles.tools, call_tool=profiles.call, server_name="mars-spaces", guard=TurnGuard()))
 
 
 if __name__ == "__main__":

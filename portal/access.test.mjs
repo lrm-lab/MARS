@@ -16,7 +16,7 @@ for(const width of [390,1440]) {
  p.on('pageerror',e=>errors.push(e.name))
  const own={kind:'user',space:personal,role:'write',name:'我的记忆',owner:true}
  const team={kind:'shared',space:group,role:'write',name:'松果协作组',owner:true,agent_invites:true}
- let choose=true, status=200, bad=false, revoked=false, expire=false
+ let choose=true, status=200, bad=false, revoked=false, expires=0
  const permissions=['search','read','remember','revise']
  const grants={space:personal,revision:'r1',expires_at:Math.floor(Date.now()/1000)+800,
    items:[{agent,scope:'product',state:'pending',permissions},{agent:other,scope:'development',state:'pending',permissions}]}
@@ -47,7 +47,11 @@ for(const width of [390,1440]) {
      if(write){revoked=true;return reply(body)}
      return reply({items:revoked?[]:[{kind:'app_agent',member:other,role:'read'}]})
    }
-   if(path===root+'/'+group+'/agent-invites') return reply({items:[{member:agent,invite:uuid(9),space:group,expires:Math.floor(Date.now()/1000)+(expire?-1:800)}]})
+   if(path===root+'/'+group+'/agent-invites'){
+     const now=Math.floor(await p.evaluate(()=>Date.now())/1000)
+     if(!expires) expires=now+800
+     return reply({items:expires<=now?[]:[{member:agent,invite:uuid(9),space:group,expires}]})
+   }
    if(path.endsWith('/applications') || path.endsWith('/entries'))return reply({items:[]})
    errors.push(path);return reply({},404)
  })
@@ -89,6 +93,7 @@ for(const width of [390,1440]) {
  bad=false;grants.expires_at=1;await p.reload();await show('已过期')
  assert.equal(await p.getByRole('button',{name:'撤回授权'}).count(),0)
  assert.equal(writes.length,3)
+ await p.clock.install()
  await p.selectOption('#space',group)
  await show('复制邀请')
  const panel=p.locator('.agent-panel')
@@ -96,9 +101,18 @@ for(const width of [390,1440]) {
  await shot('team')
  await click('撤销');await click('确认');await show('已撤销该授权。')
  assert.deepEqual(writes.at(-1),{member:other,kind:'app_agent',role:null,expected_role:'read'})
- expire=true;await p.reload();await p.getByRole('alert').filter({hasText:'邀请已过期。'}).waitFor()
+ await show('复制邀请')
+ await p.clock.fastForward(801000)
+ await p.getByRole('alert').filter({hasText:'邀请已过期。'}).waitFor()
  assert.equal(await panel.getByRole('button',{name:'复制邀请'}).count(),0)
  await shot('expired')
+ await p.reload()
+ await show('没有待领取邀请。若邀请已过期，核对下方名单后重新邀请。')
+ assert.equal(await p.getByText(agent,{exact:true}).count(),0)
+ await p.getByLabel('接收 Agent 的完整 ID').fill(agent)
+ await click('核对邀请')
+ await show('确认邀请 Agent')
+ assert.equal(writes.length,4)
  assert.deepEqual(errors,[])
  console.log(width,'default, no implicit grant, confirm both, revoke one, 401/403/404/409/412, mismatched view, expired, group revocation and expired invitation passed')
  await p.close()

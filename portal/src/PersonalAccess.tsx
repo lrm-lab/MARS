@@ -93,7 +93,7 @@ export function PersonalAccess({user,space,t,request}:PanelProps) {
   return <section className="agent-flow personal-agents">
     <h2><ShieldCheck size={20}/>{pending?t('确认个人空间授权','Confirm personal access'):t('个人空间授权','Personal access')}</h2>
     <p>{space.name} · {user.name || user.sub}</p><small>{space.space}</small>
-    <p className="meta">{t('每个 Agent 仅能搜索、读取、更正和撤回自己范围内的当前记录。明确说「记住」时才保存。每次使用仍需核对会话权限。',
+    <p className="meta">{t('每个 Agent 仅能搜索、读取、更正和撤回自己范围内的当前记录。如需保存，请明确说「记住」并核对结果。每次使用仍需核对会话权限。',
       'Each Agent may search, read, correct and withdraw current records in its own scope. Say “remember” to save. Each turn requires a valid session.')}</p>
     {current.items.map(i=>{
       const status=expired && i.state!=='revoked'?'expired':i.state

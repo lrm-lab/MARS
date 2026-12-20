@@ -66,6 +66,7 @@ async function pairDevice(page,width,group,origin) {
     await review.click()
     const dialog = page.getByRole('dialog')
     const summary = await dialog.innerText()
+    await dialog.getByText(/Disconnecting blocks.*chat history.*new chat/).waitFor()
     for (const text of ['guest','Read only','Paired Pi','Published conclusions only',group,'workspace-test',code.slice(-12)])
       assert.ok(summary.includes(text))
     await button(dialog,'Cancel').click()
@@ -84,8 +85,10 @@ async function pairDevice(page,width,group,origin) {
     const device=row(page,grant.credential)
     await device.waitFor()
     await button(device,'Disconnect').click()
+    await page.getByRole('dialog').getByText(/Disconnecting blocks.*chat history.*new chat/).waitFor()
     await confirm(page)
     await device.waitFor({state:'detached'})
+    await page.getByText(/Disconnecting blocks.*chat history.*new chat/).waitFor()
     console.log(width,'group approval, saved profile and disconnect passed')
   } finally {
     if (terminal.exitCode===null) {terminal.kill();await done}

@@ -550,6 +550,14 @@ class BrowserLoginSmoke(unittest.TestCase):
         graph = f"/{group}/graph"
         members = f"/{group}/members"
         owner(members, dict(member="reader", role="read"))
+        agent = str(uuid4())
+        owner(members, dict(kind="app_agent", member=agent, role="read"))
+        signed = self.app_token(agent)
+        app = APP_PREFIX + "/spaces"
+        def read(path, expected=200):
+            status, data = exchange(self.endpoint, app+path, signed)
+            self.assertEqual(status, expected)
+            return data
         draft = dict(title="Review", body="Atlas -> uses -> Nova", target=group)
         timed = dict(draft, event_time="2022-01-06T00:30:00+08:00")
         owner(route, timed, expected=400)
@@ -563,6 +571,8 @@ class BrowserLoginSmoke(unittest.TestCase):
         for bad in ("axis=other", "until=2022-01-01", "axis=event&until=2022-01-01T09:00",
                     "axis=event&axis=recorded", "axis=recorded&include_history=1"):
             viewer(graph+"?"+bad, expected=400)
+            read(graph+"?"+bad, 400)
+        read(graph+"?until=2022-01-05T16:30:00Z", 400)
         def commit(payload, when):
             preview = owner(route, payload)
             with patch("ledger.store.now", return_value=when):
@@ -579,7 +589,9 @@ class BrowserLoginSmoke(unittest.TestCase):
         created, changed = "2025-01-01T00:00:00.000000+00:00", "2025-02-01T00:00:00.000000+00:00"
         entry = commit(timed, created)["entry"]
         def view(axis, until="", offset=0):
-            data = viewer(graph+"?"+urlencode(dict(axis=axis, until=until, q="Atlas", offset=offset)))
+            path = graph+"?"+urlencode(dict(axis=axis, until=until, q="Atlas", offset=offset))
+            data = viewer(path)
+            self.assertEqual(read(path), data)
             for hidden in (source, note, "Private original", "Private title", "2001-01-01"):
                 self.assertNotIn(hidden, json.dumps(data))
             return data["sources"]
@@ -588,6 +600,8 @@ class BrowserLoginSmoke(unittest.TestCase):
             dict(id=entry, revision=1, space=group, event_time=preview["event_time"],
                  recorded_at=created, effective_at=created)])
         self.assertEqual(view("recorded", "2022-01-05T23:59:59Z"), [])
+        self.assertEqual(view("event", "2022-01-06T00:29:59.999999+08:00"), [])
+        self.assertEqual(view("recorded", "2024-12-31T23:59:59.999999Z"), [])
         self.assertEqual(view("recorded", created)[0]["id"], entry)
         correct = dict(timed, entry=entry, expected_version=1, action="correct", reason="move",
                        event_time="2022-01-04T00:00:00Z")
@@ -596,6 +610,12 @@ class BrowserLoginSmoke(unittest.TestCase):
         self.assertEqual(view("recorded", changed)[0]["recorded_at"], created)
         self.assertEqual(view("event")[0]["effective_at"], changed)
         self.assertEqual(view("event")[0]["event_time"], "2022-01-04T00:00:00.000000+00:00")
+        citation = f"/{group}/entries/{entry}?revision="
+        read(citation+"1", 409)
+        current = view("recorded", changed)[0]
+        item = read(citation+str(current["revision"]))
+        self.assertEqual(item["provenance"], dict(space=current["space"], entry=current["id"], revision=2))
+        self.assertEqual(item["body"], draft["body"])
         viewer(graph+"/"+entry+"?revision=1", expected=409)
         self.assertEqual(viewer(graph+"/"+entry+"?revision=2")["body"], draft["body"])
         owner(route, correct, expected=409)
@@ -613,6 +633,8 @@ class BrowserLoginSmoke(unittest.TestCase):
         owner(route, dict(withdrawal, event_time=timed["event_time"]), expected=400)
         self.assertTrue(commit(withdrawal, "2025-04-01T00:00:00.000000+00:00")["withdrawn"])
         self.assertEqual(view("recorded", "2026-01-01T00:00Z"), [])
+        self.assertEqual(view("event"), [])
+        read(citation+"3", 404)
         viewer(graph+"/"+entry+"?revision=3", expected=404)
         owner(members, dict(member="reader", role=None))
         viewer(graph+"?axis=event", expected=404)
@@ -621,6 +643,9 @@ class BrowserLoginSmoke(unittest.TestCase):
         owner = self.browser("owner")
         group = owner("", dict(name="Test", kind="shared"))["space"]
         self.catalog.graph_groups = {group}
+        agent = str(uuid4())
+        owner(f"/{group}/members", dict(kind="app_agent", member=agent, role="read"))
+        signed = self.app_token(agent)
         keys = []
         for day in range(1, 12):
             source, note = self.private_note(owner)
@@ -630,6 +655,8 @@ class BrowserLoginSmoke(unittest.TestCase):
             keys.append(owner(path, dict(draft, confirmation=owner(path, draft)["confirmation"]))["entry"])
         path = f"/{group}/graph?axis=event&until=2022-01-09T23:59:59Z&q=Atlas&offset="
         first, last = owner(path+"0"), owner(path+"8")
+        for offset, expected in (("0", first), ("8", last)):
+            self.assertEqual(exchange(self.endpoint, APP_PREFIX+"/spaces"+path+offset, signed), (200, expected))
         self.assertEqual(first["next_offset"], 8)
         self.assertIsNone(last["next_offset"])
         self.assertEqual([s["id"] for s in first["sources"]+last["sources"]], keys[:9][::-1])
@@ -651,6 +678,10 @@ class BrowserLoginSmoke(unittest.TestCase):
             configure(env,manifest("https://other.test"))
         self.assertEqual(configure(env, app),{group})
         self.assertEqual(app["actions"][-1]["name"],"graph.query")
+        schema = app["actions"][-1]["input_schema"]
+        self.assertEqual(schema["required"], ["space"])
+        self.assertEqual(schema["properties"]["axis"]["enum"], ["event", "recorded"])
+        self.assertEqual(schema["properties"]["until"]["type"], "string")
 
     def test_graph_pages_beyond_local_profile_limits(self):
         from ledger.knowledge import direct_profile
@@ -717,7 +748,9 @@ class BrowserLoginSmoke(unittest.TestCase):
         read(signed=self.app_token(agent, "workspace-b"),status=403)
         read(app+"?q=test&q=x",400)
         read(app+"?include_history=1",400)
-        read(app+"?axis=event",400)
+        read(app+"?axis=unknown",400)
+        read(APP_PREFIX+f"/spaces/{other}/graph?axis=event",403)
+        read(app+"?axis=recorded",403,signed=self.app_token(agent, "workspace-b"))
         browser(f"/{other}/graph",expected=404)
         browser(path,member="stale",expected=412)
         self.catalog.store(group).save({"title":"Internal", "body":"Hidden -> cannot -> leak"})
@@ -759,7 +792,7 @@ class BrowserLoginSmoke(unittest.TestCase):
             return page
         revoke.first = True
         with patch.object(hosted_graph,"page",revoke):
-            read(status=403)
+            read(app+"?axis=event",403)
         read(old,403)
         read(status=403)
         browser(path)

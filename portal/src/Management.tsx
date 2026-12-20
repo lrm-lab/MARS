@@ -1,4 +1,5 @@
 import {useEffect, useRef, useState} from 'react'
+import {DeviceHistory} from './DeviceHistory'
 import {Link} from 'react-router'
 import {useQuery} from '@tanstack/react-query'
 import {Laptop, ShieldCheck, UserRound} from 'lucide-react'
@@ -25,7 +26,7 @@ function roleLabel(role:Device['role'],t:Translate) {
   if (role==='published') return t('仅已发布结论 · 只读','Published conclusions only · Read only')
   return role==='write'?t('读写','Read and write'):t('只读','Read only')
 }
-function Confirm({choice,scope,t,finish}:{choice:Decision;scope:string;t:Translate;finish:(error?:unknown)=>void}) {
+function Confirm({choice,scope,t,finish,device}:{device?:boolean;choice:Decision;scope:string;t:Translate;finish:(error?:unknown)=>void}) {
   const ref = useRef<HTMLDialogElement>(null)
   const [busy,setBusy] = useState(false)
   useEffect(()=>{ref.current?.showModal()},[])
@@ -33,6 +34,7 @@ function Confirm({choice,scope,t,finish}:{choice:Decision;scope:string;t:Transla
     onCancel={e=>{e.preventDefault();if (!busy) finish()}}>
     <h2 id="action">{choice.action}</h2>
     <p>{choice.detail}</p><p className="meta">{scope}</p>
+    {device && <DeviceHistory t={t}/>}
     <div className="review-actions">
       <button disabled={busy} onClick={()=>finish()}>{t('取消','Cancel')}</button>
       <button className="primary" disabled={busy} onClick={async()=>{
@@ -237,6 +239,7 @@ export function DeviceReview({user,space,t,device}:Pick<PanelProps,'user'|'space
     <p>{device.client} · {space.name} · {space.owner?t('组主','Owner'):roleLabel(space.role,t)}</p>
     <p>{user.sub} · {user.workspace_id}</p><p className="meta">{space.space}</p>
     <p>{t('仅确认你刚在本机发起的请求。此设备可读取本组现有和后续发布的结论。','Approve only a request you just started locally. This device can read current and future publications in this group.')}</p>
+    {(state==='approved' || (!expired && (state==='review'||state==='pending'))) && <DeviceHistory t={t}/>}
     {state==='approved' ? <p role="status">{t('已批准。设备将自动保存并核对读取结果。','Approved. The device will save its profile and verify access.')}</p> :
       state==='cancelled' ? <p role="status">{t('已取消，未授权。','Cancelled. No access granted.')}</p> :
       state==='failed' ? <p role="alert">{t('请检查客户端列表，断开未使用的授权后再试。','Check Clients and disconnect unused grants before retrying.')}</p> :
@@ -414,6 +417,7 @@ export default function Management({user,space,request,t,page,invite}:PanelProps
     <div className="grant scope-row"><ShieldCheck size={18}/><div>{scope}</div>
       <button onClick={()=>{setError('');setNotice('');refresh()}}>{t('刷新','Refresh')}</button></div>
     {error && <p role="alert">{error}</p>}{notice && <p role="status">{typeof notice==='string'?notice:t(...notice)}</p>}
+    {clients && notice && !choice && <DeviceHistory t={t}/>}
     {showInvites && <div className="agent-panel">
     {pending.isError ? <p role="alert">{errorText(pending.error,t)}</p> :
       pending.data && members.data && <AgentInvites key={'agent-invites-'+generation} space={space} t={t} request={request}
@@ -462,11 +466,11 @@ export default function Management({user,space,request,t,page,invite}:PanelProps
         <h3>{t('连接个人设备','Pair a personal device')}</h3>
         <p>{t('在自己的设备上，从 MARS 源码目录运行下方命令。每台设备使用新的目录。','Run this command in the MARS repository on your device. Use a new directory per device.')}</p>
         <code>{'python3 connectors/scoped_mcp.py --pair '+location.origin+' '+space.space+' "$HOME/.config/mars/new-device"'}</code>
-        <p className="meta">{t('只确认自己生成的配对码。只读设备可读取手写记忆和 Agent 委托记录的当前版，不能写入或查看历史。请勿分享设备目录。','Only approve codes from your own devices. Read access includes current direct and delegated notes in this space, without writes or history. Keep the directory private.')}</p>
+        <p className="meta">{t('只确认自己生成的配对码。只读设备可读取手写记忆和 Agent 委托记录的当前版，不能写入或查看旧版本。请勿分享设备目录。','Only approve codes from your own devices. Read access includes current direct and delegated notes in this space, without writes or earlier versions. Keep the directory private.')}</p>
         {space.personal_writes && <details>
           <summary>{t('单独授权个人读写','Authorize personal writes separately')}</summary>
-          <p>{t('请为每台设备另建目录。设备可读当前个人记忆（含 Agent 委托记录），可新增、更正和撤回手写记录。此配对不含委托记录更正、查看历史或发布到小组的权限。',
-            'Use a fresh directory per device. Read current personal notes including delegated Agent notes and manage direct notes. Pairing alone does not grant edits to delegated notes, history or group publishing.')}</p>
+          <p>{t('请为每台设备另建目录。设备可读当前个人记忆（含 Agent 委托记录），可新增、更正和撤回手写记录。此配对不含委托记录更正、查看旧版本或发布到小组的权限。',
+            'Use a fresh directory per device. Read current personal notes including delegated Agent notes and manage direct notes. Pairing alone does not grant edits to delegated notes, access to earlier versions or group publishing.')}</p>
           <code>{'python3 connectors/scoped_mcp.py --pair-write '+location.origin+' '+space.space+' "$HOME/.config/mars/new-writer"'}</code>
         </details>}
         <form onSubmit={e=>{
@@ -504,7 +508,7 @@ export default function Management({user,space,request,t,page,invite}:PanelProps
               <input required maxLength={80} value={device} placeholder="Pi / Codex" onChange={e=>setDevice(e.target.value)}/></label>
             <button className="primary" disabled={!device.trim()}>{t('连接设备','Connect device')}</button>
           </form>}
-          {issued && <div><label>{t('仅显示一次，请存入该设备的私有配置。','Shown once. Save in the device’s private configuration.')}
+          {issued && <div>{!notice && !choice && <DeviceHistory t={t}/>}<label>{t('仅显示一次，请存入该设备的私有配置。','Shown once. Save in the device’s private configuration.')}
             <input type="password" autoComplete="off" readOnly value={issued} onFocus={e=>e.target.select()}/></label>
             <button onClick={()=>navigator.clipboard.writeText(issued).then(()=>setNotice(t('已复制。','Copied.')),
               ()=>setError(t('无法复制，请检查浏览器权限。','Clipboard unavailable. Check browser permissions.')))}>{t('复制','Copy')}</button>
@@ -512,7 +516,7 @@ export default function Management({user,space,request,t,page,invite}:PanelProps
         </details>
       </>}
     </section>}
-    {choice && <Confirm choice={choice} scope={scope} t={t} finish={e=>{
+    {choice && <Confirm choice={choice} device={clients} scope={scope} t={t} finish={e=>{
       setChoice(undefined)
       if (e) {setNotice('');setError(errorText(e,t))}
       else setError('')

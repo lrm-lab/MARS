@@ -94,6 +94,21 @@ def namespace(root, env, file):
     file.chmod(0o400)
 
 
+def check_team_reads(actions, original):
+    assert [a["name"] for a in actions] == FOUR
+    assert actions[:3] == original
+    assert all(a["effect"] == "read" and a["endpoint"]["method"] == "GET" for a in actions)
+    graph = actions[-1]
+    assert graph["endpoint"]["path"] == "/spaces/{space}/graph"
+    assert graph["required_scopes"] == [] and graph["idempotency"] == "safe"
+    schema = graph["input_schema"]
+    assert schema["required"] == ["space"] and schema["additionalProperties"] is False
+    fields = schema["properties"]
+    assert set(fields) == {"space", "q", "offset", "axis", "until"}
+    assert fields["axis"]["type"] == "string" and fields["axis"]["enum"] == ["event", "recorded"]
+    assert fields["until"]["type"] == "string" and fields["until"]["maxLength"] == 48
+
+
 def check():
     if not __debug__:
         sys.exit("Run without optimization")
@@ -126,14 +141,14 @@ def check():
         with patch.object(hosted_dm, "BINDING", file):
             pair = preflight(env)
             app = coforge_app.manifest(env["APP_ORIGIN"])
+            original = coforge_app.manifest(env["APP_ORIGIN"])["actions"]
             hosted_graph.configure(env, app)
-            assert [a["name"] for a in app["actions"]] == FOUR
-            assert all(a["effect"] == "read" for a in app["actions"])
+            check_team_reads(app["actions"], original)
             expanded = hosted_dm.discovery(app, pair)["actions"]
             assert [a["name"] for a in expanded] == FOUR + PERSONAL and expanded[:4] == app["actions"]
             with patch.object(hosted_dm, "time", return_value=pair.expires_at):
                 assert hosted_dm.discovery(app, pair) == app
-            print("Discovery 4 -> 8 -> 4, original read specs unchanged")
+            print("Discovery 4 -> 8 -> 4, graph.query retains optional axis and until")
 
             def reject(name, fields=env, row=doc):
                 file.write_text(json.dumps(row) if isinstance(row, dict) else row)

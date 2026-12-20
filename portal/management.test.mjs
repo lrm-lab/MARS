@@ -87,6 +87,7 @@ async function check(width, colorScheme) {
   await fits()
   if (process.env.MARS_SHOTS) await page.screenshot({path:resolve(process.env.MARS_SHOTS,'access-'+width+'-'+colorScheme+'.png')})
   await row('guest-b').getByRole('button',{name:'Review'}).click()
+  assert.equal(await page.getByText(/Disconnecting blocks/).count(),0)
   await page.keyboard.press('Escape')
   assert.equal(writes.length,0)
   await row('guest-b').getByRole('button',{name:'Review'}).click()
@@ -139,6 +140,7 @@ async function check(width, colorScheme) {
   await page.locator('.manual-device summary').last().click()
   await page.getByPlaceholder('Pi / Codex').fill('Codex')
   await button('Connect device').click()
+  await page.getByRole('dialog').getByText(/Disconnecting blocks/).waitFor()
   await confirm()
   await seen('id-c')
   assert.equal(await page.locator('input[type=password][readonly]').inputValue(),'illustrative-only')
@@ -167,6 +169,89 @@ async function check(width, colorScheme) {
   await page.close()
   console.log(width,colorScheme,'applications, independent grants and device controls passed')
 }
+
+async function deviceHistory(width,locale) {
+  const zh=locale==='zh-CN'
+  const t=(cn,en)=>zh?cn:en
+  const page=await browser.newPage({viewport:{width,height:900},locale,hasTouch:width<500})
+  page.setDefaultTimeout(5000)
+  const personal={...group,kind:'user',name:'Notes',personal_clients:true,is_default:true,personal_writes:true}
+  const devices=[{credential:'legacy',role:'personal',name:'Pi'}]
+  const button=name=>page.getByRole('button',{name,exact:true})
+  const hint=page.getByText(zh?/断开后.*会话历史.*新开会话/:/Disconnecting blocks.*chat history.*new chat/)
+  async function checkHint(step,dialog=false) {
+    await hint.waitFor()
+    assert.equal(await hint.count(),1)
+    assert.equal(await hint.evaluate(el=>!!el.closest('dialog')),dialog)
+    assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth &&
+      [...document.querySelectorAll('dialog')].every(el=>el.scrollWidth<=el.clientWidth)))
+    if(process.env.MARS_SHOTS) await page.screenshot({path:resolve(process.env.MARS_SHOTS,step+'-'+locale+'-'+width+'.png'),fullPage:!dialog})
+  }
+  const actions=[]
+  await page.route('**/*',route=>{
+    const request=route.request()
+    const {pathname,origin,search}=new URL(request.url())
+    assert.equal(origin,site)
+    if(assets.has(pathname))return route.fulfill({path:resolve(assets.get(pathname))})
+    const send=json=>route.fulfill({json})
+    if(pathname==='/coforge/session')return send({user:{workspace_id:'ws',sub:'owner'}})
+    if(pathname===root && search==='?connect'){
+      const {action,space,device}=request.postDataJSON()
+      actions.push(action)
+      if(action==='review')return send({state:'review',space,device,writable:true})
+      assert.equal(action,'approve-write')
+      devices.push({credential:'writer',role:'personal-write',name:'Codex'})
+      return send({state:'confirmed',space,role:'personal-write'})
+    }
+    if(pathname===root)return send({items:[personal]})
+    if(pathname===base+'/clients')return send({items:devices})
+    assert.equal(pathname,base+'/clients/writer')
+    assert.equal(request.method(),'DELETE')
+    actions.push('delete')
+    devices.pop()
+    return send({revoked:true})
+  })
+  await page.addInitScript(()=>{
+    if(!location.hash)sessionStorage.setItem('mars-connection',JSON.stringify({
+      client:'Codex',ticket:'A'.repeat(43),device:'0123456789',group:null,workspace:null,until:Date.now()+300000
+    }))
+  })
+  await page.goto(site+'/app/')
+  const read=button(t('确认只读连接','Confirm read-only access'))
+  await page.getByRole('checkbox').waitFor()
+  assert.ok(await read.isEnabled())
+  assert.ok(!await page.getByRole('checkbox').isChecked())
+  await checkHint('default')
+  await page.getByRole('checkbox').check()
+  await checkHint('write')
+  await button(t('确认读写连接','Confirm read and write access')).click()
+  await page.getByText(zh?/已确认读写/:/Read and write confirmed/).waitFor()
+  await checkHint('approved')
+  await page.getByRole('link',{name:t('查看客户端','View clients')}).click()
+  const writer=page.locator('.grant').filter({hasText:'writer'})
+  await writer.waitFor()
+  assert.equal(await hint.count(),0)
+  await writer.getByRole('button').click()
+  await checkHint('disconnect',true)
+  await button(t('取消','Cancel')).click()
+  await page.getByRole('dialog').waitFor({state:'detached'})
+  assert.deepEqual(actions,['review','approve-write'])
+  await writer.getByRole('button').click()
+  await button(t('确认','Confirm')).click()
+  await writer.waitFor({state:'detached'})
+  await page.getByText(t('已断开该设备。','Device disconnected.'),{exact:true}).waitFor()
+  await checkHint('disconnected')
+  const legacy=page.locator('.grant').filter({hasText:'legacy'})
+  assert.match(await legacy.innerText(),zh?/仅读当前版本/:/Current versions only/)
+  await legacy.getByRole('button').click()
+  await checkHint('old-reader',true)
+  await button(t('取消','Cancel')).click()
+  assert.deepEqual(actions,['review','approve-write','delete'])
+  await page.close()
+  console.log(width,locale,'device history, default read, write approval, cancel, disconnect and retained reader passed')
+}
+
 try {
+  for (const width of [390,1440]) for (const locale of ['zh-CN','en-US']) await deviceHistory(width,locale)
   for (const width of [390,1440]) for (const theme of ['light','dark']) await check(width,theme)
 } finally {await browser.close()}

@@ -40,9 +40,17 @@ claims have been resolved.
 
 ## Group publication timeline
 
-Only the hosted browser in a graph-enabled group has these controls. No new
-migration, App action, grant, or production configuration is needed. The
-original graph request without an axis and the App contract are unchanged.
+The portal and the signed `graph.query` action use the same time filters in
+graph-enabled groups. The existing read grant is sufficient. No storage change
+is required. Without an axis the original update order and source fields remain
+unchanged. Refresh the App manifest and check that both optional parameters
+are listed before using them.
+
+For example, pass `--param space="$GROUP" --param axis=event`
+and `--param until=2026-01-06T00:30:00+08:00` to the action. Keep the same
+filters when following `next_offset`. A cutoff requires an axis. With either
+axis each source also has `event_time` (null when unconfirmed), `recorded_at`
+and `effective_at`. Pass only its `space`, `id` and `revision` to `memory.read`.
 
 - A person who owns the private source and can publish to the group may enter
   an optional event time in the browser's local time zone. Check the offset in
@@ -50,7 +58,7 @@ original graph request without an axis and the App contract are unchanged.
   to the publication, revision and audience. Each new version needs its own
   confirmation. Omitting the time clears it, including on repeat publication
   and correction. Existing undated publications remain unconfirmed.
-- The browser graph accepts axis=event or axis=recorded and optional until
+- Both graph readers accept axis=event or axis=recorded and optional until
   (an inclusive ISO instant with offset). The browser converts local end of
   day to UTC. Event order uses only the confirmed instant. Undated records
   sort last and drop out with a date filter. Recording order uses the group's

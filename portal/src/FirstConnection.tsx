@@ -1,4 +1,5 @@
 import {useEffect,useState} from 'react'
+import {DeviceHistory} from './DeviceHistory'
 import {Link} from 'react-router'
 import {getJSON,spacesPath,type Space,type Translate,type User} from './api'
 import {uuid,groupLogin} from './launch'
@@ -92,6 +93,7 @@ export function FirstConnection({user,items,request,t}:{user:User;items:Space[];
     {space && <><h2>{space.name}</h2><p>{space.space}</p>
       <p>{group?t('仅可读取本组现在及以后发布的结论。','Read current and future publications in this group only.')
         :t('本机客户端可读取默认个人空间的当前记录，包含产品与开发两个范围。','This device can read current records in your default personal space, including both product and development scopes.')}</p></>}
+    {space && (state==='approved' || (!expired && (state==='review'||state==='sending'))) && <DeviceHistory t={t}/>}
     {state==='approved'?<p role="status">{writable?t('已确认读写。请回到终端检查授权和回读结果。','Read and write confirmed. Check the grant and first read in your terminal.'):t('已授权。请回到终端查看配置路径和首次读取结果。','Approved. Return to the terminal for your profile and first read.')}</p>
       :state==='cancelled'?<p role="status">{t('已取消。可继续使用本机库。','Cancelled. Continue using your local library.')}</p>
       :state==='failed'?<p role="alert">{t('未能核实结果。请检查客户端授权后重新发起。','Check Clients before starting again.')}</p>
@@ -102,8 +104,8 @@ export function FirstConnection({user,items,request,t}:{user:User;items:Space[];
         {canWrite && <>
           <label><input type="checkbox" checked={write} disabled={state==='sending'}
             onChange={e=>allowWrite(e.currentTarget.checked)}/> {t('允许写入个人记忆','Allow writes to personal memory')}</label>
-          <p>{t('可按明确要求新建、更正和撤回个人记录。不会自动保存聊天或向团队发布。已有只读连接保持不变。',
-            'Create, correct and withdraw personal notes on request. No automatic chat capture or team publication. Existing readers stay read-only.')}</p>
+          <p>{t('可按明确要求新建、更正和撤回个人记录。MARS 不会自动将聊天存入个人空间或发布到团队。已有只读连接保持不变。',
+            'Create, correct and withdraw personal notes on request. MARS won’t automatically save chats to this space or publish to the team. Existing readers stay read-only.')}</p>
         </>}
         <div className="review-actions">
           <button disabled={state==='sending'} onClick={()=>act('cancel')}>{t('取消','Cancel')}</button>

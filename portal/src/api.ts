@@ -1,7 +1,7 @@
 export type User = { sub: string; workspace_id: string; workspace_slug?: string; name?: string }
 export type Space = {
   space: string; name: string; kind: 'user' | 'shared'; owner: boolean
-  role: 'read' | 'write'; is_default?:boolean; dm_agents?:boolean; agent_invites?: boolean; published_search?: boolean; graph?: boolean; personal_clients?: boolean; published_clients?: boolean
+  role: 'read' | 'write'; is_default?:boolean; dm_agents?:boolean; note_access?:boolean; agent_invites?: boolean; published_search?: boolean; graph?: boolean; personal_clients?: boolean; personal_writes?: boolean; published_clients?: boolean
 }
 export type Translate = (zh: string, en: string) => string
 export type PanelProps = {

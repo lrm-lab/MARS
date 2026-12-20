@@ -114,3 +114,6 @@
 }
 .mem-meta button[aria-pressed=true] { color: var(--accent); background: var(--accent-quiet); border-color: var(--accent) }
 .mem-dialog select { appearance: auto; display: block }
+.note-access {margin-block:1rem; padding:1rem; border:1px solid var(--line); border-radius:12px; overflow-wrap:anywhere}
+.note-access div {margin-top:.75rem; padding-top:.75rem; border-top:1px solid var(--line)}
+.note-access small {display:block; color:var(--muted); margin-block:.4rem}

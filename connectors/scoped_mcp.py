@@ -19,7 +19,7 @@ from ledger.protocol import space_credential
 from ledger.scoped_mcp import (CURRENT_READ, CURRENT_SEARCH, HELP, REVISION, REQUIRED, SAVE_HELP, VERSION,
                                current_search_args, valid_types)
 from ledger import published_pairing
-from ledger.personal_devices import pairing_code
+from ledger.personal_devices import pairing_code, writer_code
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -43,17 +43,17 @@ def endpoint(value):
     return value
 
 
-def pair(directory, origin, space):
+def pair(directory, origin, space, *, write=False):
     origin = endpoint(origin)
     space = canonical_uuid(space)
     directory.mkdir(mode=0o700, parents=True, exist_ok=False)
     token = "mars_" + secrets.token_urlsafe(32)
     config = {"endpoint": origin, "spaces": {"personal": {
-        "id": space, "token_file": "device.token", "view": "personal", "write": False}}}
+        "id": space, "token_file": "device.token", "view": "personal-write" if write else "personal", "write": write}}}
     for name, content in (("device.token", token), ("profile.json", json.dumps(config))):
         with os.fdopen(os.open(directory / name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as f:
             f.write(content + "\n")
-    return pairing_code(space, token)
+    return writer_code(space, token) if write else pairing_code(space, token)
 
 
 def save_profile(directory, token, config):
@@ -153,7 +153,10 @@ class Profiles:
             if type(write) is not bool:
                 raise ValueError("A Space write option must be boolean")
             view = binding.get("view", "entries")
-            if view not in ("entries", "published", "personal") or (view != "entries" and write):
+            if view == "personal-write":
+                if not write or len(config["spaces"]) != 1:
+                    raise ValueError("Keep a writable personal device in its own profile")
+            elif view not in ("entries", "published", "personal") or (view != "entries" and write):
                 raise ValueError("Device profiles are read-only")
             self.routes[alias] = "spaces" if view == "entries" else view
             self.spaces[alias] = (scope, token_file, write)
@@ -162,12 +165,18 @@ class Profiles:
     def tools(self):
         alias = {**TEXT, "enum": list(self.spaces)}
         writable = {**TEXT, "enum": [name for name, (_, _, write) in self.spaces.items() if write]}
+        device = "personal-write" in self.routes.values()
         definitions = [("mars_spaces", "List this client's configured Spaces.", {}, [], True)]
         if self.spaces:
             search = {"space": alias, "q": TEXT}
             read = {"space": alias, "id": TEXT, "body_offset": BODY_OFFSET}
             search_help, read_help = CURRENT_SEARCH, CURRENT_READ
-            if writable["enum"]:
+            if device:
+                scope = (" Selected personal Space only. Product and development scope labels "
+                         "are Agent-specific preferences, never general defaults. No local fallback.")
+                search_help += scope
+                read_help += scope + READ_HELP
+            if writable["enum"] and not device:
                 search["include_history"] = {"type": "boolean"}
                 read["version"] = VERSION
                 limits = (" Omit version and include_history for read-only and group Spaces. "
@@ -180,8 +189,11 @@ class Profiles:
                 ("mars_read", read_help, read, ["space", "id"], True),
             ])
         if writable["enum"]:
-            definitions.append(("mars_revise", HELP, {"space": writable, **REVISION}, ["space", *REQUIRED], False))
-            definitions.append(("mars_remember", SAVE_HELP,
+            policy = ("Only on explicit request. Selected cloud personal Space only. "
+                      "No chat capture, history, team sharing or fallback to another store. "
+                      "Edit direct notes only. An Agent note requires explicit owner approval for a single correction of that version. Stop on access errors. " if device else "")
+            definitions.append(("mars_revise", policy + HELP, {"space": writable, **REVISION}, ["space", *REQUIRED], False))
+            definitions.append(("mars_remember", policy + SAVE_HELP,
                                 {"space": writable, "title": TEXT, "body": TEXT, "request_id": TEXT},
                                 ["space", "title", "body"], False))
         return [
@@ -201,6 +213,9 @@ class Profiles:
                 return json.load(response)
         except HTTPError as error:
             error.close()
+            if path.startswith("/v1/personal-write/") and error.code in (401, 403, 404):
+                raise ValueError(f"Personal device or note unavailable (HTTP {error.code}). "
+                                 "Check the selected Space and device approval. Stop. Do not save elsewhere.") from None
             if error.code == 409 and data and "request_id" in data:
                 raise ValueError("Create conflict. Check for a changed request or withdrawn record. "
                                  "Use a new request_id only for an explicit new save (HTTP 409)") from None
@@ -208,7 +223,12 @@ class Profiles:
                 raise ValueError("Revision conflict (HTTP 409). Re-read the same ID with mars_read, "
                                  "check the current version and body_length and reconcile changes. "
                                  "Do not create a new entry.") from None
+            if path.startswith("/v1/personal-write/"):
+                raise ValueError(f"Personal device request failed (HTTP {error.code}). Do not save elsewhere.") from None
             raise ValueError(f"MARS rejected the request (HTTP {error.code})") from None
+        except (OSError, json.JSONDecodeError):
+            raise ValueError("MARS result unknown. Check the same Space before retrying. "
+                             "Reuse the same create request_id. Do not save elsewhere.") from None
 
     def call(self, tool, args):
         specs = {spec["name"]: spec["inputSchema"] for spec in self.tools()}
@@ -361,13 +381,15 @@ def verify_personal(profile, space):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--connect", nargs=2, metavar=("CLIENT", "ORIGIN_OR_GROUP_LINK"))
     parser.add_argument("--manual", action="store_true", help="Show a local one-use URL")
     mode.add_argument("--profile", type=Path)
     mode.add_argument("--pair", nargs=3, metavar=("ORIGIN", "SPACE", "NEW_DIRECTORY"),
                       help="Create an isolated read-only profile. Confirm the device code in MARS.")
+    mode.add_argument("--pair-write", nargs=3, metavar=("ORIGIN", "SPACE", "NEW_DIRECTORY"),
+                      help="Create a separate personal write profile. Requires explicit owner approval in MARS.")
     mode.add_argument("--pair-published", nargs=2, metavar=("ORIGIN", "GROUP"),
                       help="Confirm a device in the browser, then save a published-only profile.")
     parser.add_argument("--directory", type=Path, help="New private directory for --pair-published")
@@ -394,9 +416,9 @@ def main():
     if args.directory or args.browser:
         parser.error("--directory and --browser require --pair-published")
     try:
-        if args.pair:
-            origin, space, directory = args.pair
-            print(pair(Path(directory).expanduser(), origin, space))
+        if args.pair or args.pair_write:
+            origin, space, directory = args.pair or args.pair_write
+            print(pair(Path(directory).expanduser(), origin, space, write=bool(args.pair_write)))
             return
         profiles = Profiles(args.profile)
     except (OSError, KeyError, ValueError, TypeError, AttributeError) as error:

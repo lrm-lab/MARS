@@ -15,6 +15,12 @@ CREATE TABLE IF NOT EXISTS browser_dm_grants (
     revoked INTEGER NOT NULL DEFAULT 0 CHECK (revoked IN (0,1)),
     PRIMARY KEY (space, binding, agent)
 );
+CREATE TABLE IF NOT EXISTS browser_dm_notes (
+    space TEXT NOT NULL REFERENCES spaces(id), binding TEXT NOT NULL, entry TEXT NOT NULL,
+    permission TEXT NOT NULL CHECK (permission IN ('read','correct')),
+    recipient TEXT NOT NULL, agent TEXT NOT NULL, version INTEGER NOT NULL CHECK(version>=0),
+    generation TEXT NOT NULL, PRIMARY KEY(space,binding,entry,permission,recipient)
+);
 """
 PERMISSIONS = ("search", "read", "remember", "revise")
 

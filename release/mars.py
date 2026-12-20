@@ -17,13 +17,46 @@ mars codex --published-profile FILE     Start Codex with one paired group
 mars pi [args...]                       Run Pi with the MARS extension
 mars codex [args...]                    Run Codex with MARS MCP
 mars codex-hooks install|remove          Opt in or out of persistent Codex hooks
+mars pair-write ORIGIN SPACE NEW_DIR     Prepare a personal device for browser approval
+mars pi|codex --personal-write-profile FILE  Use one approved personal Space for this run
 mars --version                           Print the installed release"""
 
 
 def main():
     cmd, *args = sys.argv[1:] or ["--help"]
+    if cmd in ("pi", "codex") and any(arg.split("=", 1)[0] == "--personal-write-profile" for arg in args):
+        if (args[0] != "--personal-write-profile" or len(args) < 2 or
+                any(arg.split("=", 1)[0] in ("--personal-write-profile", "--cloud-profile", "--published-profile")
+                    for arg in args[1:])):
+            sys.exit("Choose exactly one --personal-write-profile FILE immediately after pi or codex")
     if cmd == "--version":
         print((ROOT / "VERSION").read_text().strip())
+    elif cmd == "pair-write":
+        os.execv(sys.executable, [sys.executable, "-B", str(ROOT / "connectors/scoped_mcp.py"),
+                                  "--pair-write", *args])
+    elif cmd in ("pi", "codex") and args[:1] == ["--personal-write-profile"]:
+        if "MARS_PRIVATE_STARTUP" in os.environ:
+            sys.exit("Use one personal write profile outside a managed Agent session")
+        path = Path(args[1]).expanduser().absolute()
+        try:
+            from ledger.protocol import space_credential
+            profiles = json.loads(path.read_text())["spaces"]
+            entry = profiles["personal"]
+            if (set(profiles) != {"personal"} or entry["view"] != "personal-write"
+                    or entry["write"] is not True or entry["token_file"] != "device.token"):
+                raise ValueError()
+            space_credential(path.parent / "device.token")
+        except (KeyError, OSError, TypeError, ValueError):
+            sys.exit("Use the separate profile.json from pair-write. No other Space was selected.")
+        # Only the selected child process. Never edit the installed hooks or user config.
+        os.environ.update(MARS_CLOUD_PERSONAL="1", LEDGER_CAPTURE="0")
+        if cmd == "pi":
+            os.environ.update(MARS_PROFILE=str(path), MARS_PYTHON=sys.executable)
+            os.execvp("pi", ["pi", "--extension", str(ROOT / "connectors/pi-scoped.ts"), *args[2:]])
+        argv = ["-B", str(ROOT / "connectors/scoped_mcp.py"), "--profile", str(path)]
+        config = ("mcp_servers.mars_personal={command=" + json.dumps(sys.executable, ensure_ascii=False)
+                  + ",args=" + json.dumps(argv, ensure_ascii=False) + "}")
+        os.execvp("codex", ["codex", "-c", config, *args[2:]])
     elif cmd == "serve":
         from ledger.server import main as serve
         sys.argv = ["mars serve", *args]

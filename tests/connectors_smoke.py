@@ -475,6 +475,15 @@ LEDGER_DATA = {json.dumps(env["LEDGER_DATA"])}
                     reschedule("只改到 11 点", "每周五 8 点", "每周五 11 点", True)
                     reschedule("取消每周重复，仅这一次", "每周五 11 点", "每周五 11 点", False)
                     reschedule("取消每周重复，仅这一次", "每周五 11 点", "周五 11 点", True)
+                    reschedule("改为每周五 11 点", "周五 11 点", "每周五 11 点", True)
+                    reschedule("取消每周提醒，改为每天 9 点", "每周五 11 点", "9 点", False)
+                    reschedule("取消每周提醒，改为每天 9 点", "每周五 11 点", "每天 9 点", True)
+                    dropped, saved = revision_run(pi_args, schedule_write("9 点跑步"), schedule_write("每天 9 点跑步"),
+                                                 prompt="记住每天 9 点跑步")
+                    assert "Missing recurrence" in json.dumps(dropped) and "recurrence" not in json.dumps(saved)
+                    for prompt in ("记住每天 9 点开会，另记地址为西楼", "记住书名《每天 9 点》，作者住西楼"):
+                        unrelated, = revision_run(pi_args, schedule_write("西楼", "地址"), prompt=prompt)
+                        assert "recurrence" not in json.dumps(unrelated)
                     print("Pi schedule checks, retries, time-only edits and cancellation passed", flush=True)
                     draft = endpoint(app_url, token, "entries", dict(title="Draft", body="Tentative"))["id"]
                     withdraw = ("ledger_revise", dict(id=draft, action="withdraw", expected_version=1, reason="cancelled"))

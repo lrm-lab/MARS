@@ -448,6 +448,34 @@ LEDGER_DATA = {json.dumps(env["LEDGER_DATA"])}
                         assert "LEDGER_STARTUP_TOKEN" in json.dumps(provider.requests[first])
                         assert find_hits(hits) and marker in json.dumps(passage) and "OUTSIDE_RANGE" not in json.dumps(passage)
                         assert "LEDGER_STARTUP_TOKEN" in json.dumps(context)
+                    # A bare weekday must not acquire a recurrence on either write path.
+                    def schedule_write(body, title="Studio"):
+                        return "ledger_remember", dict(title=title, body=body)
+                    refused, _ = revision_run(pi_args,
+                        schedule_write("每周三 9 点"), schedule_write("周三 9 点"), prompt="记住排练在周三 9 点")
+                    assert "Unsupported recurrence" in json.dumps(refused)
+                    slots = endpoint(app_url, token, "search?q=Studio&collection=memories")["items"]
+                    assert len(slots) == 1
+                    slot = slots[0]["id"]
+
+                    def reschedule(prompt, current, body, allowed, title="Studio"):
+                        before = endpoint(app_url, token, "entries/" + slot)
+                        assert before["body"] == current
+                        _, result = revision_run(pi_args, ("ledger_read", dict(id=slot)),
+                            ("ledger_revise", dict(id=slot, expected_version=before["version"], action="correct",
+                                reason="requested", title=title, body=body, expected_body_length=len(current))), prompt=prompt)
+                        after = endpoint(app_url, token, "entries/" + slot)
+                        assert ("recurrence" in json.dumps(result)) == (not allowed)
+                        assert after["version"] == before["version"] + int(allowed)
+                        assert after["body"] == (body if allowed else current)
+                    reschedule("改为周五 8 点", "周三 9 点", "每周五 8 点", False)
+                    reschedule("改为周五 8 点", "周三 9 点", "周五 8 点", False, "每周五排练")
+                    reschedule("改为每周五 8 点", "周三 9 点", "每周五 8 点", True)
+                    reschedule("只改到 11 点", "每周五 8 点", "周五 11 点", False)
+                    reschedule("只改到 11 点", "每周五 8 点", "每周五 11 点", True)
+                    reschedule("取消每周重复，仅这一次", "每周五 11 点", "每周五 11 点", False)
+                    reschedule("取消每周重复，仅这一次", "每周五 11 点", "周五 11 点", True)
+                    print("Pi schedule checks, retries, time-only edits and cancellation passed", flush=True)
                     draft = endpoint(app_url, token, "entries", dict(title="Draft", body="Tentative"))["id"]
                     withdraw = ("ledger_revise", dict(id=draft, action="withdraw", expected_version=1, reason="cancelled"))
                     _, refusal = revision_run(pi_args, ("ledger_remember", dict(title="Decision", body="Confirmed")),

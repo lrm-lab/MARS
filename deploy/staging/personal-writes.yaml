@@ -1,0 +1,5 @@
+# Optional isolated candidate, only on top of personal-clients.yaml.
+services:
+  mars:
+    environment:
+      MARS_PERSONAL_WRITES: enabled

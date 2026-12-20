@@ -9,7 +9,7 @@ import './management.css'
 type Role = 'read'|'write'
 type Member = {member:string; role:Role; kind?:'agent'|'user'|'app_agent'}
 type Application = Member & {request:string; space:string; workspace:string; name:string; expires:number}
-type Device = {credential:string; name:string; role:Role|'published'|'personal'}
+type Device = {credential:string; name:string; role:Role|'published'|'personal'|'personal-write'}
 type Decision = {action:string; detail:string; apply:()=>Promise<void>}
 function errorText(e:unknown,t:Translate) {
   if (e instanceof ApiError) {
@@ -20,6 +20,7 @@ function errorText(e:unknown,t:Translate) {
   return t('操作结果未知，请刷新后核对。','Outcome unknown. Reload to verify.')
 }
 function roleLabel(role:Device['role'],t:Translate) {
+  if (role==='personal-write') return t('读当前个人记忆（含 Agent 委托记录），新增、更正与撤回手写记录','Read current notes including delegated Agent notes, create, correct and withdraw direct notes')
   if (role==='personal') return t('个人记忆 · 仅读当前版本','Personal notes · Current versions only')
   if (role==='published') return t('仅已发布结论 · 只读','Published conclusions only · Read only')
   return role==='write'?t('读写','Read and write'):t('只读','Read only')
@@ -337,7 +338,9 @@ export default function Management({user,space,request,t,page,invite}:PanelProps
   const [error,setError] = useState('')
   const [device,setDevice] = useState('')
   const [code,setCode] = useState('')
-  const validCode = code.startsWith('M1.'+space.space+'.') && /^M1\.[a-f0-9-]{36}\.[a-f0-9]{64}$/.test(code)
+  const writeCode = space.personal_writes && code.startsWith('M2.'+space.space+'.') && /^M2\.[a-f0-9-]{36}\.[a-f0-9]{64}$/.test(code)
+  const deviceRole = writeCode ? 'personal-write' : 'personal'
+  const validCode = writeCode || code.startsWith('M1.'+space.space+'.') && /^M1\.[a-f0-9-]{36}\.[a-f0-9]{64}$/.test(code)
   const [issued,setIssued] = useState<string>()
   const [generation,change] = useState(0)
   function refresh() {change(n=>n+1)}
@@ -459,21 +462,27 @@ export default function Management({user,space,request,t,page,invite}:PanelProps
         <h3>{t('连接个人设备','Pair a personal device')}</h3>
         <p>{t('在自己的设备上，从 MARS 源码目录运行下方命令。每台设备使用新的目录。','Run this command in the MARS repository on your device. Use a new directory per device.')}</p>
         <code>{'python3 connectors/scoped_mcp.py --pair '+location.origin+' '+space.space+' "$HOME/.config/mars/new-device"'}</code>
-        <p className="meta">{t('只确认自己生成的配对码。设备可读取本空间全部当前手写记忆，不能写入或查看历史。请勿分享设备目录。','Only approve codes from your own devices. Access covers all current direct notes in this space, without writes or history. Keep the directory private.')}</p>
+        <p className="meta">{t('只确认自己生成的配对码。只读设备可读取手写记忆和 Agent 委托记录的当前版，不能写入或查看历史。请勿分享设备目录。','Only approve codes from your own devices. Read access includes current direct and delegated notes in this space, without writes or history. Keep the directory private.')}</p>
+        {space.personal_writes && <details>
+          <summary>{t('单独授权个人读写','Authorize personal writes separately')}</summary>
+          <p>{t('请为每台设备另建目录。设备可读当前个人记忆（含 Agent 委托记录），可新增、更正和撤回手写记录。此配对不含委托记录更正、查看历史或发布到小组的权限。',
+            'Use a fresh directory per device. Read current personal notes including delegated Agent notes and manage direct notes. Pairing alone does not grant edits to delegated notes, history or group publishing.')}</p>
+          <code>{'python3 connectors/scoped_mcp.py --pair-write '+location.origin+' '+space.space+' "$HOME/.config/mars/new-writer"'}</code>
+        </details>}
         <form onSubmit={e=>{
           e.preventDefault()
           const name=device.trim()
-          if (name && validCode) setChoice({action:t('允许设备只读个人记忆','Allow read-only personal access'),
-            detail:[user.sub,name,roleLabel('personal',t),code.slice(-12)].join(' · '),apply:async()=>{
+          if (name && validCode) setChoice({action:writeCode ? t('确认授权设备读写个人记忆','Allow personal device writes') : t('允许设备只读个人记忆','Allow read-only personal access'),
+            detail:[user.sub,name,roleLabel(deviceRole,t),code.slice(-12)].join(' · '),apply:async()=>{
               const result=await request<Device & {space:string}>(base+'/clients',{
-                method:'POST',body:JSON.stringify({role:'personal',name,code})})
-              if (!result.credential || result.space!==space.space || result.role!=='personal') throw new Error()
+                method:'POST',body:JSON.stringify({role:deviceRole,name,code})})
+              if (!result.credential || result.space!==space.space || result.role!==deviceRole) throw new Error()
               setCode('');setDevice('');setNotice(t('已授权。请在设备上使用 profile.json。','Approved. Use profile.json on your device.'))
             }})
         }}>
           <label>{t('设备名称','Device name')}<input required maxLength={80} value={device} onChange={e=>setDevice(e.target.value)} placeholder="Pi / Codex"/></label>
           <label>{t('配对码','Pairing code')}<input required autoComplete="off" spellCheck={false} value={code} onChange={e=>setCode(e.target.value.trim())}/></label>
-          <button className="primary" disabled={!validCode||!device.trim()}>{t('核对设备','Review device')}</button>
+          <button className="primary" disabled={!validCode||!device.trim()}>{writeCode ? t('核对读写授权','Review write access') : t('核对设备','Review device')}</button>
         </form>
         {code && !validCode && <p role="alert">{t('请核对配对码和当前空间。','Check the pairing code and current space.')}</p>}
       </section>}

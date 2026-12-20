@@ -86,6 +86,9 @@ def revise(store, space, key, data, *, client, scoped=False, connection=None, dm
         row = store.need_entry(db, key)
         if row["space"] != space or row["collection"] != "memories":
             raise KeyError("Memory not found")
+        if client == "personal-device" and row["source"] != "":
+            if not edit or dm_source == "coforge-dm" or dm_source != row["source"]:
+                raise KeyError("No correction permission for this version")
         if client == "coforge-dm":
             allowed = ("", "coforge-dm") if dm_source == "coforge-dm" else (dm_source,)
             if row["source"] not in allowed:

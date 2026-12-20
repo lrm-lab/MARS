@@ -61,6 +61,7 @@ function asText(content) {
 }
 
 export default function memoryLedger(pi) {
+  if (process.env.MARS_CLOUD_PERSONAL === "1" && !("MARS_PRIVATE_STARTUP" in process.env)) return;
   let startup;
   let startupId;
   const saved = new Map();

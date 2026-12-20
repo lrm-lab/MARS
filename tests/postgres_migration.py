@@ -122,6 +122,7 @@ class Migration(unittest.TestCase):
     def test_personal_upgrade_preserves_legacy_and_default(self):
         migrate(self.dsn, "init", self.root)
         with psycopg.connect(self.dsn) as db:
+            db.execute("DROP TABLE mars_catalog.browser_dm_notes")
             db.execute("DROP TABLE mars_catalog.browser_dm_grants")
             db.execute("DROP TABLE mars_catalog.browser_personal_defaults")
         with closing(PostgresCatalog(self.root, self.dsn)) as pg:
@@ -144,6 +145,7 @@ class Migration(unittest.TestCase):
         with closing(PostgresCatalog(self.root, self.dsn)) as pg:
             self.assertTrue(pg.has_default_table)
             self.assertTrue(pg.has_dm_table)
+            self.assertTrue(pg.has_note_table)
             view = owner(pg).personal_home()
             self.assertEqual(view["default_space"], space)
             from ledger.dm_grants import Pair
@@ -152,6 +154,12 @@ class Migration(unittest.TestCase):
             def grants(catalog, action=None, **changes):
                 return pair.manage(owner(catalog), space, "POST" if action else "GET", dict(action=action, **changes))
             connected = grants(pg, "confirm", revision=grants(pg)["revision"])
+            from ledger import note_access
+            pg.dm_pair = pair
+            note = save_memory(pg.store(space), dict(title="Weekly",body="Brief",request_id=str(uuid4())))["id"]
+            preview = note_access.manage(owner(pg), space, note, "GET", None)
+            consent = note_access.manage(owner(pg), space, note, "POST", dict(action="allow", permission="read",
+                recipient="b", version=1, revision=preview["revision"]))
             revoked = grants(pg, "revoke", agent="a", revision=connected["revision"])
         wait_for_shutdown(self.dsn)
         after = self.root / "upgraded"
@@ -160,6 +168,9 @@ class Migration(unittest.TestCase):
         self.assertEqual(owner(restored).personal_home(), view)
         restored.personal_accounts = {owner(restored).owner[1:]}
         self.assertEqual(grants(restored), revoked)
+        restored.dm_pair = pair
+        restored_view = note_access.manage(owner(restored), space, note, "GET", None)
+        self.assertEqual(restored_view["items"], [item for item in consent["items"] if item["agent"] == "b"])
         with database() as fresh:
             self.assertEqual(report, migrate(fresh, "import", after))
 

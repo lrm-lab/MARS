@@ -205,6 +205,203 @@ class HostedDM(unittest.TestCase):
             check(dev,1,"development",["10:00"])
         self.pair(run)
 
+    def test_note_preview_changed_and_rollback(self):
+        self.env.update(MARS_NOTE_ACCESS="enabled", MARS_PERSONAL_WRITES="enabled")
+
+        def run():
+            self.confirm()
+            (pi, pc), (codex, _) = self.note_devices()
+            key = self.web(f"/{self.space}/entries",dict(title="Weekly",body="Keep brief",request_id=str(uuid4())))["id"]
+            initial = self.web(self.grants+"/"+key)
+            edit = dict(action="correct",expected_version=1,reason="requested",body="New private text")
+            self.assertEqual(exchange(self.host,self.route+"/"+key+"/revise",codex,edit)[0],200)
+            self.consent(key,self.agent,view=initial,expect=409)
+            self.call(404,suffix="/"+key)
+            self.assertEqual(self.call(suffix="?q=Weekly")["items"],[])
+            self.consent(key,self.agent)
+            self.assertEqual(self.call(suffix="/"+key)["body"],edit["body"])
+            self.assertEqual(self.call(suffix="?q=Weekly")["items"][0]["version"],2)
+            self.consent(key,self.agent,"revoke")
+            self.call(404,suffix="/"+key)
+            self.assertEqual(self.call(suffix="?q=Weekly")["items"],[])
+            product = self.call(data=self.note)["id"]
+            self.consent(product,pc)
+            url = self.route + "/" + product
+            with patch("ledger.note_access.time",return_value=self.until):
+                self.web(self.grants+"/"+key,expect=403)
+                self.assertEqual(exchange(self.host,url+"/revise",pi,edit)[0],404)
+            self.user.revoke(self.space,pc)
+            self.assertEqual(exchange(self.host,url+"/revise",pi,edit)[0],403)
+            self.assertEqual(self.call(suffix="/"+product)["version"],1)
+        self.pair(run)
+
+    def note_devices(self):
+        from secrets import token_urlsafe
+        from ledger.personal_devices import writer_code
+        writers = []
+        for name in ("Pi", "Codex"):
+            token = "mars_" + token_urlsafe(32)
+            client = self.web(f"/{self.space}/clients", dict(name=name, role="personal-write",
+                                                             code=writer_code(self.space, token)))
+            writers.append((token, client["credential"]))
+        self.route = f"/v1/personal-write/{self.space}/entries"
+        return writers
+
+    def consent(self, key, recipient, action="allow", *, view=None, expect=200):
+        path = self.grants + "/" + key
+        view = view or self.web(path)
+        return self.web(path, dict(action=action, recipient=recipient, permission=view["permission"],
+                                   version=view["version"], revision=view["revision"]), expect)
+
+    def test_note_roundtrip(self):
+        self.env.update(MARS_NOTE_ACCESS="enabled", MARS_PERSONAL_WRITES="enabled")
+
+        def run():
+            self.confirm()
+            (pi, pc), (codex, cc) = self.note_devices()
+            self.assertTrue(self.web()["items"][0]["note_access"])
+            for agent, peer, token, grant, other, hour in (
+                    (self.token, self.developer, pi, pc, codex, "09:00"),
+                    (self.developer, self.token, codex, cc, pi, "10:00")):
+                original = self.call(data=dict(self.note, body="周报 " + hour), token=agent())
+                key = original["id"]
+                edit = dict(action="correct", expected_version=1, body="更正周报 " + hour, reason="requested")
+                url = self.route + "/" + key
+                def revise(who, data, status):
+                    code, row = exchange(self.host, url + "/revise", who, data)
+                    self.assertEqual(code, status, row)
+                    if status == 200:
+                        self.assertEqual((row["id"],row["version"]), (key,2))
+                revise(token, edit, 404)
+                self.consent(key, self.agent, expect=409)
+                self.consent(key, grant)
+                self.consent(key, grant, "revoke")
+                revise(token, edit, 404)
+                self.consent(key, grant)
+                revise(other, edit, 404)
+                revise(token, dict(action="withdraw", expected_version=1, reason="no"), 404)
+                revise(token, edit, 200)
+                revise(token, dict(edit,expected_version=2), 404)
+                later = self.call(token=agent(), suffix="/"+key)
+                self.assertEqual((later["id"], later["version"], later["body"]), (key,2,edit["body"]))
+                self.assertEqual(exchange(self.host,url,other)[1]["body"],edit["body"])
+                self.call(404, token=peer(), suffix="/"+key)
+                self.assertNotIn(key, str(self.call(token=peer(), suffix="?q=Weekly")))
+                self.assertFalse(any(i["active"] for i in self.web(self.grants+"/"+key)["items"]))
+        self.pair(run)
+
+    def test_note_read_one_version(self):
+        self.env.update(MARS_NOTE_ACCESS="enabled", MARS_PERSONAL_WRITES="enabled")
+
+        def run():
+            grants = self.confirm()
+            (pi, pc), (codex, _) = self.note_devices()
+            def create(body):
+                code, row = exchange(self.host,self.route,pi,dict(request_id=str(uuid4()),title="Weekly",body=body))
+                self.assertEqual(code,200)
+                return row["id"]
+            key, other = create("Brief summaries"), create("Other secret")
+            path = self.grants+"/"+key
+            product = self.call(data=self.note)["id"]
+            development = self.call(data=dict(self.note, body="周报 10:00"), token=self.developer())["id"]
+            def check(visible, version=1):
+                for agent, own in ((self.token,product),(self.developer,development)):
+                    allowed = visible and own == product
+                    if allowed:
+                        item = self.call(suffix="/"+key, token=agent())
+                        self.assertEqual((item["id"],item["version"],item["read_only"]), (key,version,True))
+                    else:
+                        self.call(404,suffix="/"+key,token=agent())
+                    self.call(404,suffix="/"+other,token=agent())
+                    for suffix in ("","?q=Weekly"):
+                        rows = self.call(suffix=suffix,token=agent())["items"]
+                        self.assertEqual({i["id"] for i in rows}, {own,key} if allowed else {own})
+            check(False)
+            initial = self.web(path)
+            self.web(path, expect=401, Cookie="")
+            self.web(path, expect=412, **{"X-MARS-Member": str(uuid4())})
+            self.web(path, {}, 403, Origin="https://other.test")
+            self.consent(key,pc,expect=409)
+            self.consent(other,self.agent,view=initial,expect=409)
+            self.consent(key,self.agent)
+            check(True)
+            edit = dict(action="correct",expected_version=1,reason="requested",body="Updated preference")
+            self.call(404,suffix="/"+key,data=edit)
+            self.call(404,suffix="/"+key,data=dict(action="withdraw",expected_version=1,reason="no"))
+            self.consent(key,self.agent,"revoke")
+            check(False)
+            self.consent(key,self.agent,view=initial,expect=409)
+            old = self.consent(key,self.agent)
+            self.assertEqual(exchange(self.host,self.route+"/"+key+"/revise",codex,edit)[0],200)
+            check(False)
+            self.consent(key,self.agent,view=old,expect=409)
+            self.consent(key,self.agent)
+            check(True,2)
+            self.web(self.grants,dict(action="revoke",agent=self.agent,revision=grants["revision"]))
+            self.call(403,suffix="/"+key)
+            self.call(404,token=self.developer(),suffix="/"+key)
+        self.pair(run)
+
+    def test_note_revoke_during_read(self):
+        self.env.update(MARS_NOTE_ACCESS="enabled", MARS_PERSONAL_WRITES="enabled")
+
+        def run():
+            self.confirm()
+            key = self.web(f"/{self.space}/entries",dict(title="Weekly",body="Keep brief",request_id=str(uuid4())))["id"]
+            snapshot = dm.personal_devices.snapshot
+            for suffix in ("/"+key,"?q=Weekly"):
+                self.consent(key,self.agent)
+                calls = 0
+                def revoke(*args):
+                    nonlocal calls
+                    result = snapshot(*args)
+                    calls += 1
+                    if calls == 2:
+                        self.consent(key,self.agent,"revoke")
+                    return result
+                with patch.object(dm.personal_devices,"snapshot",revoke):
+                    self.call(403,suffix=suffix)
+                self.assertEqual(calls,2)
+                self.call(404,suffix="/"+key)
+        self.pair(run)
+
+    def test_pair_personal_writers_and_agent_preferences(self):
+        from secrets import token_urlsafe
+        from ledger.personal_devices import writer_code
+        self.env["MARS_PERSONAL_WRITES"] = "enabled"
+
+        def run():
+            grants = self.confirm()
+            route = f"/v1/personal-write/{self.space}/entries"
+            devices = []
+            for name in ("Pi", "Codex"):
+                token = "mars_" + token_urlsafe(32)
+                grant = self.web(f"/{self.space}/clients", dict(name=name, role="personal-write",
+                                                              code=writer_code(self.space, token)))
+                devices.append((token, grant["credential"]))
+            note = dict(title="Weekly", body="摘要简短", request_id=str(uuid4()))
+            code, common = exchange(self.host, route, devices[0][0], note)
+            self.assertEqual(code, 200)
+            self.assertEqual(exchange(self.host, route+"/"+common["id"], devices[1][0])[1]["body"], note["body"])
+            self.call(403, token=devices[0][0], data=self.note)
+            self.assertEqual(exchange(self.host, route, self.token(), note)[0], 403)
+            product = self.call(data=self.note)
+            development = self.call(data=dict(self.note, body="周报 10:00"), token=self.developer())
+            for token, ref in ((self.token(), product), (self.developer(), development)):
+                self.call(404, token=token, suffix="/"+common["id"])
+                self.assertEqual([x["id"] for x in self.call(token=token)["items"]], [ref["id"]])
+            for token, _ in devices:
+                rows = exchange(self.host, route+"?q=Weekly", token)[1]["items"]
+                self.assertEqual({r.get("scope"): r["id"] for r in rows},
+                                 {None: common["id"], "product": product["id"], "development": development["id"]})
+            self.web(self.grants, dict(action="revoke", agent=self.agent, revision=grants["revision"]))
+            self.call(403, suffix="/"+product["id"])
+            self.assertEqual(self.call(token=self.developer(), suffix="/"+development["id"])["version"], 1)
+            self.user.revoke(self.space, devices[0][1])
+            self.assertEqual(exchange(self.host, route, devices[0][0])[0], 403)
+            self.assertEqual(exchange(self.host, route, devices[1][0], note), (200, common))
+        self.pair(run)
+
     def test_pair_owner_only_and_no_implicit_grants(self):
         def run():
             self.call(403, data=self.note)

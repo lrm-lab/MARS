@@ -133,7 +133,7 @@ class BrowserSpaces:
 
     def _insert(self, db, name, kind):
         # The existing bearer authorizer uses an opaque, Space-specific owner label.
-        owner = "coforge-user:" + sha256(json.dumps((*self.owner, name)).encode()).hexdigest()
+        owner = personal_devices.owner_label(self.owner, name)
         space = self.catalog.insert_space(db, self.owner[1], kind, owner)
         db.execute("INSERT INTO browser_personal_spaces VALUES (?, ?, ?, ?, ?)", (space, *self.owner, name))
         return {"space": space, "name": name, "kind": kind}
@@ -200,11 +200,11 @@ class BrowserSpaces:
                 FROM browser_personal_clients m JOIN credentials c ON c.id=m.credential
                 WHERE c.space=? AND c.subject=? ORDER BY m.name, m.credential""", (space, subject))]
 
-    def issue(self, space, data):
-        device = isinstance(data, dict) and data.get("role") == "personal"
+    def issue(self, space, data, *, check_device=None):
+        device = isinstance(data, dict) and data.get("role") in ("personal", "personal-write")
         pairing = isinstance(data, dict) and data.get("role") == "published" and "code" in data
         keys = {"name", "role", "code"} if device or pairing else {"name", "role"}
-        if not isinstance(data, dict) or data.keys() != keys or data["role"] not in ("read", "write", "published", "personal"):
+        if not isinstance(data, dict) or data.keys() != keys or data["role"] not in ("read", "write", "published", "personal", "personal-write"):
             raise ValueError("Expected a client name and role")
         name = string(data["name"], "name", 80, True)
         with closing(self.catalog.connect()) as db, db:
@@ -229,13 +229,17 @@ class BrowserSpaces:
             if device:
                 if self.owner[1:] not in self.catalog.personal_accounts or access["kind"] != "user" or not access["owns"]:
                     raise KeyError(space)
-                credential = personal_devices.register(db, subject, space, data["code"])
+                if data["role"] == "personal-write" and not self.catalog.personal_writes:
+                    raise KeyError(space)
+                credential = personal_devices.register(db, subject, space, data["code"], data["role"])
             elif not pairing:
                 credential = self.catalog.mint_credential(db, space, subject, data["role"])
             db.execute("INSERT INTO browser_personal_clients VALUES (?, ?)", (credential["credential"], name))
             if data["role"] == "published":
                 db.execute("INSERT INTO published_client_events(space,credential,event) VALUES(?,?,'issued')",
                            (space, credential["credential"]))
+            if device and check_device is not None:
+                check_device(db)
             if device or pairing:
                 return {**credential, "name": name}
             return {key: credential[key] for key in ("credential", "space", "role", "token")} | {"name": name}

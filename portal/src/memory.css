@@ -128,3 +128,6 @@
 .history-event small { display:block; margin:.2rem 0 }
 .history h3 strong { display:inline-block; padding:.1rem .5rem; background:var(--accent-quiet); color:var(--accent); border-radius:.4rem }
 .mem-detail > button { margin-block:.6rem }
+.note-access {margin-block:1rem; padding:1rem; border:1px solid var(--line); border-radius:12px; overflow-wrap:anywhere}
+.note-access div {margin-top:.75rem; padding-top:.75rem; border-top:1px solid var(--line)}
+.note-access small {display:block; color:var(--muted); margin-block:.4rem}

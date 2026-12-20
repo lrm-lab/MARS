@@ -1,3 +1,4 @@
+import {NoteAccess} from "./NoteAccess"
 import { useEffect, useRef, useState } from 'react'
 import { ArrowLeft, ChevronLeft, ChevronRight, FileText, LockKeyhole, RefreshCw, Search, Send, Users } from 'lucide-react'
 import { spacesPath as root, type PanelProps } from './api'
@@ -159,7 +160,7 @@ function Results({ space, request, t }: PanelProps) {
   }, [selection])
 
   const visible = page?.items.filter(item => !titlesOnly || item.title.toLowerCase().includes(filter.q.toLowerCase()))
-  const label = shared ? t('已发布', 'Published') : t('仅自己', 'Private')
+  const label = shared ? t('已发布', 'Published') : space.note_access ? t('个人空间', 'Personal space') : t('仅自己', 'Private')
   const hint = t('在当前空间搜索', 'Search this space')
   const retry = <button type="button" onClick={() => search(filter.q)}>
     <RefreshCw size={16} />{t('重新查询', 'Search again')}
@@ -241,6 +242,8 @@ function Results({ space, request, t }: PanelProps) {
               {!shared && space.owner && space.personal_clients && (!detail.source || detail.source === 'coforge-dm' || agentSource) && detail.version != null && detail.body != null && <>
                 <OwnerHistory key={detail.id} path={path+"/"+encodeURIComponent(detail.id)} head={detail.version} request={request} t={t}
                   denied={fail} saved={()=>{setInput("");setTitlesOnly(false);search("")}}/>
+                {space.note_access && detail.source!=="coforge-dm" && <NoteAccess key={detail.id+":"+detail.version} entry={detail.id}
+                  version={detail.version} agentNote={!!agentSource} request={request} space={space} t={t}/> }
                 <button onClick={()=>setEditing(true)}>{t('更正个人记忆','Correct private memory')}</button>
                 {editing && <CreateNote path={path+'/'+encodeURIComponent(detail.id)} space={space} request={request} t={t}
                   previous={{title:detail.title,body:detail.body,version:detail.version}}

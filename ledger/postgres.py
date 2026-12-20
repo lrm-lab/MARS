@@ -160,6 +160,8 @@ class PostgresCatalog(SpaceCatalog):
         with closing(self.connect()) as db:
             if [r[0] for r in db.execute("SELECT version FROM schema_version")] != [layout.VERSION]:
                 raise RuntimeError("Unsupported MARS database version")
+            self.has_note_table = db.execute(
+                "SELECT to_regclass('mars_catalog.browser_dm_notes') IS NOT NULL").fetchone()[0]
             self.has_dm_table = db.execute(
                 "SELECT to_regclass('mars_catalog.browser_dm_grants') IS NOT NULL").fetchone()[0]
             self.has_default_table = db.execute(

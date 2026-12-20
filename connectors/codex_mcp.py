@@ -56,8 +56,17 @@ LEGACY_NAMES = {
 def listing():
     tools = dict(TOOLS)
     if "MARS_PRIVATE_STARTUP" in os.environ:
-        tools["ledger_read"] = ("Read a private fact or pass version for its history. Only when verifying a source, set original=true for a permitted live message.",
-                                {**TOOLS["ledger_read"][1], "original": {"type": "boolean"}}, ["id"])
+        tools["ledger_search"] = (
+            "Search private memories. For the current body pass only the hit's id to ledger_read. "
+            "Use include_history only for explicit history requests.", *TOOLS["ledger_search"][1:])
+        tools["ledger_read"] = (
+            "For the current private memory body (including 打开原文), pass only id from ledger_search. "
+            "Omit key, revision, original and version. Never use a note key as id. "
+            "Use version only for explicit history. An unavailable source message does not imply a missing memory.",
+            {**TOOLS["ledger_read"][1], "original": {
+                "type": "boolean",
+                "description": "Omit for memory text. Set true only for an explicitly requested, existing and authorized original conversation message.",
+            }}, ["id"])
     else:
         tools["ledger_read"] = (
             "Read a record, a memory version (version), or a conversation passage (message_id and text_offset). To verify a linked file, "

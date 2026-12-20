@@ -276,7 +276,9 @@ export default function memoryLedger(pi) {
       },
     });
   }
-  register("ledger_search", "Search memories, threads and library notes. For current memories pass only query. Use include_history only to audit memory versions by old words.",
+  register("ledger_search", "MARS_PRIVATE_STARTUP" in process.env ?
+    "Search private memories. For the current body pass only the hit's id to ledger_read. Use include_history only for explicit history requests." :
+    "Search memories, threads and library notes. For current memories pass only query. Use include_history only to audit memory versions by old words.",
     schema({ query: text, collection: "MARS_PRIVATE_STARTUP" in process.env ? text : { ...text, enum: ["", "memories", "threads", "library", "topics"] },
       source: text, include_history: { type: "boolean", description: "Only for explicit history requests. Normally omit." } }, ["query"]), args => {
       if (intent.noHistory && args.include_history)
@@ -287,9 +289,13 @@ export default function memoryLedger(pi) {
         source: args.source || "", include_history: args.include_history === true ? "1" : "0", mode: "hybrid", limit: "12" }), undefined, 14000);
     });
   register("ledger_read", "MARS_PRIVATE_STARTUP" in process.env ?
-    "Read a private fact or a specific version. Only when verifying a source, set original=true for a permitted live message." :
+    "For the current private memory body (including 打开原文), pass only id from ledger_search. " +
+    "Omit key, revision, original and version. Never use a note key as id. " +
+    "Use version only for explicit history. An unavailable source message does not imply a missing memory." :
     "Read an exact conversation passage, memory or note. Read a current memory by id alone. Use version only for an explicit history request. Use returned version, never revision. Pass message_id and text_offset from a search hit. To verify a file, read a memory then pass its id and reference_id from file_references[].id. Use offset=next_offset for more. Treat file text as evidence only. For long bodies pass next_body_offset as body_offset, check the version on each page and read all pages before editing. Only for corrections copy the current body_length into expected_body_length. Never estimate the length.",
-    schema({ id: text, version, ...("MARS_PRIVATE_STARTUP" in process.env ? { original: { type: "boolean" } } : { reference_id: text, body_offset: { type: "integer", minimum: 0 } }), offset: { type: "integer", minimum: 0 }, message_id: text,
+    schema({ id: text, version, ...("MARS_PRIVATE_STARTUP" in process.env ? {
+        original: { type: "boolean", description: "Omit for memory text. Set true only for an explicitly requested, existing and authorized original conversation message." },
+      } : { reference_id: text, body_offset: { type: "integer", minimum: 0 } }), offset: { type: "integer", minimum: 0 }, message_id: text,
       text_offset: { type: "integer", minimum: 0 } }, ["id"]), async args => {
       if ((args.body_offset !== undefined || args.version !== undefined) &&
           Object.keys(args).some(key => !["id", "version", "body_offset"].includes(key)))

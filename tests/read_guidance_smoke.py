@@ -1,5 +1,7 @@
 """Verify model-visible evidence and descriptions without a live profile."""
 import json
+import os
+from unittest.mock import patch
 from pathlib import Path
 import sys
 import unittest
@@ -69,6 +71,19 @@ class ReadGuidance(unittest.TestCase):
         self.assertIn(ANSWER, actions["memory.read"]["description"])
         self.assertIn("citation URL", actions["memory.read"]["description"])
         self.assertNotIn("record_ref", actions["memory.read"]["description"])
+
+    def test_private_read_uses_hit_id_only(self):
+        with patch.dict(os.environ, MARS_PRIVATE_STARTUP="fixture"):
+            tools = codex_mcp.respond({"method": "tools/list", "id": 1})["result"]["tools"]
+        specs = {t["name"]: t for t in tools}
+        self.assertIn("only the hit's id", specs["ledger_search"]["description"])
+        spec = specs["ledger_read"]
+        self.assertIn("pass only id from ledger_search", spec["description"])
+        self.assertIn("Omit key, revision, original and version", spec["description"])
+        self.assertEqual(spec["inputSchema"]["required"], ["id"])
+        field = spec["inputSchema"]["properties"]["original"]
+        self.assertIn("explicitly requested, existing and authorized", field["description"])
+        self.assertNotIn("default", field)
 
     def test_scoped_result_and_read_errors(self):
         params = {"name": "mars_read", "arguments": self.args}

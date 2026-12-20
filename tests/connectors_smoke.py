@@ -440,9 +440,12 @@ LEDGER_DATA = {json.dumps(env["LEDGER_DATA"])}
                     for client in (pi_args, codex_args):
                         replies = revision_run(client, ("ledger_read", dict(id=long_key, body_offset=12000)))
                         assert "tail_marker" in json.dumps(replies[0]), replies[0]
-                    revision_run(pi_args, ("ledger_read", {"id":key}),
+                        assert "body_length" in json.dumps(replies[0]) and "12011" in json.dumps(replies[0])
+                    short_replies = revision_run(pi_args, ("ledger_read", {"id":key}),
                                  ("ledger_revise", dict(id=key, expected_version=1, action="correct",
-                                                        reason="client request", body="FridayConfirmed")))
+                                                        reason="client request", body="FridayConfirmed",
+                                                        expected_body_length=len("MondayOriginal"))))
+                    assert "body_length" in json.dumps(short_replies[0])
                     assert endpoint(app_url,token,"entries/"+key)["body"] == "FridayConfirmed"
                     # Allow this one synthetic write only in the fixture's temporary CODEX_HOME.
                     writer = [*codex_args, "-c", 'mcp_servers.memory-ledger.tools.ledger_revise.approval_mode="approve"']
@@ -450,6 +453,7 @@ LEDGER_DATA = {json.dumps(env["LEDGER_DATA"])}
                         ("ledger_search", dict(query="MondayOriginal", include_history=True)),
                         ("ledger_read", dict(id=key,version=1)), ("ledger_read", dict(id=key)),
                         ("ledger_revise", dict(id=key,expected_version=2,action="withdraw",reason="cancelled")))
+                    assert all("body_length" in json.dumps(r) for r in replies[1:3])
                     assert "withdrawn" in json.dumps(replies[-1]), replies[-1]
                     assert find_hits(replies[0])[0]["state"] == "historical"
                     assert "MondayOriginal" in json.dumps(replies[1]) and "FridayConfirmed" in json.dumps(replies[2])

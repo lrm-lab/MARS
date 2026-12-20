@@ -11,6 +11,7 @@ type Publication = { version: number; title: string; body: string; state: 'curre
   recorded_from: string; ended_by?: { action: string; reason: string } }
 type History = { entry?: string; version?: number; items: Publication[] }
 type Preview = {
+  event_time?: string
   confirmation: string
   group: string
   title: string
@@ -27,6 +28,9 @@ export default function Publish({ path, request, t, denied, close }: Props) {
   const [preview, setPreview] = useState<Preview>()
   const [history, setHistory] = useState<History>()
   const [action, setAction] = useState<'correct'|'withdraw'>()
+  const [eventTime, setEventTime] = useState('')
+  const graph = groups?.some(group => group.space===draft.target && group.graph)
+  const zone = Intl.DateTimeFormat().resolvedOptions().timeZone
   const [reason, setReason] = useState('')
   const withdraw = action === 'withdraw'
   const [busy, setBusy] = useState(false)
@@ -74,7 +78,16 @@ export default function Publish({ path, request, t, denied, close }: Props) {
     if (busy || signal.aborted) return
     setBusy(true)
     setError('')
-    const text = { title: draft.title.trim(), body: draft.body.trim() }
+    const instant = graph && !withdraw && eventTime ? new Date(eventTime) : undefined
+    // Reject a missing wall-clock time in a daylight-saving gap.
+    if (instant && (!Number.isFinite(+instant) || instant.getHours()!==Number(eventTime.slice(11,13))
+        || instant.getDate()!==Number(eventTime.slice(8,10)) || instant.getMinutes()!==Number(eventTime.slice(14,16)))) {
+      setBusy(false)
+      setError(t('请核对本地日期、时间和时区。','Check the local date, time and time zone.'))
+      return
+    }
+    const text = { title: draft.title.trim(), body: draft.body.trim(),
+      ...(instant && {event_time:instant.toISOString()}) }
     const data = { target: draft.target, ...(!withdraw && text), ...(action && {
       action, entry: history?.entry, expected_version: history?.version, reason: reason.trim(),
     }) }
@@ -93,6 +106,7 @@ export default function Publish({ path, request, t, denied, close }: Props) {
         if (signal.aborted) return
         if (!result.confirmation || !result.recipients?.length || !result.group ||
             !Number.isSafeInteger(result.revision) || result.title !== (withdraw ? '' : text.title) || result.body !== (withdraw ? '' : text.body)) throw new Error()
+        if (instant ? !result.event_time || Date.parse(result.event_time)!==+instant : result.event_time) throw new Error()
         setPreview(result)
       }
     } catch (reason) {
@@ -112,6 +126,9 @@ export default function Publish({ path, request, t, denied, close }: Props) {
         : preview ? <section>
           {withdraw ? <h3>{t('撤回当前结论，历史版本不会重新生效。','Withdraw this conclusion without restoring earlier versions.')}</h3>
             : <><h3>{preview.title}</h3><p className="mem-body">{preview.body}</p></>}
+          {graph && !withdraw && <p>{t('发生时间','Event time')} · {preview.event_time
+            ? new Date(preview.event_time).toLocaleString(undefined,{timeZoneName:'shortOffset'})+' · '+zone
+            : t('未确认，本版不保留之前的时间','Unconfirmed. This version clears any previous time.')}</p>}
           {action && <p>{reason}</p>}
           <strong>{preview.group} · v{preview.revision + 1}</strong>
           <ul>{preview.recipients.map(person => <li key={person.kind + ':' + person.member}>
@@ -119,11 +136,11 @@ export default function Publish({ path, request, t, denied, close }: Props) {
             {' · '}{person.role === 'write' ? t('读写', 'Read and write') : t('只读', 'Read only')}
           </li>)}</ul>
         </section> : <>
-          <p>{t('仅发送手写结论，个人原文保留在私有空间。', 'Only the conclusion is shared. The original stays private.')}</p>
+          <p>{t('个人原文保留在私有空间。', 'The original stays private.')}</p>
           <label>{t('目标小组', 'Group')}<select required disabled={busy} value={draft.target}
             onChange={e => {
               setDraft({ ...draft, target: e.target.value })
-              setAction(undefined); setHistory(undefined); setReason('')
+              setAction(undefined); setHistory(undefined); setReason(''); setEventTime('')
             }}>
             <option value="">{t('请选择', 'Select a group')}</option>
             {groups.map(s => <option key={s.space} value={s.space}>{s.name} · {s.space}</option>)}
@@ -138,7 +155,7 @@ export default function Publish({ path, request, t, denied, close }: Props) {
             </details>)}
             {history.items[0]?.state==='current' && <div className="mem-actions">
               <button type="button" disabled={busy} onClick={() => {
-                setAction('correct')
+                setAction('correct'); setEventTime('')
                 setDraft({target:draft.target,title:history.items[0].title,body:history.items[0].body})
               }}>{t('更正当前版','Correct current')}</button>
               <button type="button" disabled={busy} onClick={() => setAction('withdraw')}>{t('撤回当前版','Withdraw current')}</button>
@@ -146,6 +163,13 @@ export default function Publish({ path, request, t, denied, close }: Props) {
           </section>}
           {action && <label>{t('变更原因（不要填写私密原文）','Reason (omit private text)')}
             <input required disabled={busy} value={reason} maxLength={500} onChange={e => setReason(e.target.value)} /></label>}
+          {graph && !withdraw && <>
+            <label>{t('发生时间（可选）','Event time (optional)')} · {zone}
+              <input type="datetime-local" value={eventTime} disabled={busy} onChange={e=>setEventTime(e.target.value)}/>
+            </label>
+            <small>{t('仅填写可共享的时间。留空表示本版未确认，不沿用上版时间。',
+              'Share only a time the group may see. Leave blank for unconfirmed, even on updates.')}</small>
+          </>}
           {!withdraw && <><label>{t('标题', 'Title')}<input required disabled={busy} value={draft.title} maxLength={200}
             onChange={e => setDraft({ ...draft, title: e.target.value })} /></label>
           <label>{t('共享结论', 'Conclusion')}<textarea required disabled={busy} rows={4} maxLength={4000}

@@ -3,7 +3,7 @@ import {createRequire} from 'node:module'
 import {once} from 'node:events'
 import {resolve} from 'node:path'
 const {chromium}=createRequire(import.meta.url)(process.env.LEDGER_PLAYWRIGHT || 'playwright')
-const [base,group]=process.argv.slice(2)
+const [base,group,publisher,personal]=process.argv.slice(2)
 const browser=await chromium.launch({executablePath:process.env.MARS_GRAPH_BROWSER})
 const opened=[]
 try {
@@ -45,6 +45,7 @@ try {
     assert.deepEqual(errors,[])
     console.log(width,locale,colorScheme,'graph, entity, source and relation passed')
   }
+  await checkClocks()
   console.log('revoke')
   await once(process.stdin,'data')
   process.stdin.pause()
@@ -57,3 +58,113 @@ try {
   }
   console.log('All active graph details cleared on revocation')
 } finally { await browser.close() }
+
+async function checkClocks() {
+  const mobile = {viewport:{width:390,height:860},hasTouch:true,isMobile:true,locale:'zh-CN',timezoneId:'Asia/Shanghai'}
+  const writer = await browser.newPage(mobile)
+  const east = await browser.newPage(mobile)
+  const west = await browser.newPage({viewport:{width:1440,height:900},locale:'en-US',timezoneId:'America/Los_Angeles'})
+  const errors=[]
+  for (const p of [writer,east,west]) {
+    p.setDefaultTimeout(7000)
+    p.on('pageerror',e=>errors.push(e.message))
+  }
+  async function shot(p,name) {
+    assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth))
+    if (process.env.MARS_SHOTS) await p.screenshot({path:resolve(process.env.MARS_SHOTS,name+'.png'),fullPage:true})
+  }
+  const button=(p,name)=>p.getByRole('button',{name,exact:true})
+  const dialog=writer.getByRole('dialog')
+  const update=async (action,version)=>{
+    await button(writer,'向小组发布结论').tap()
+    await dialog.locator('select').selectOption(group)
+    if(action){
+      await button(dialog,'查看发布历史与撤回').tap()
+      await button(dialog,action+'当前版').tap()
+      await dialog.getByLabel(/变更原因/).fill('计划调整')
+    }
+    if(action!=='撤回'){
+      await dialog.getByLabel('标题',{exact:true}).fill('同名记录')
+      await dialog.getByLabel('共享结论').fill('Atlas -> reviews -> '+['','May','April','June'][version])
+      const field=dialog.locator('input[type=datetime-local]')
+      assert.equal(await field.inputValue(),'')
+      if(version!==3) await field.fill('2022-01-06T00:30')
+    }
+    await button(dialog,action==='撤回'?'预览撤回':'预览发布').tap()
+    if(action!=='撤回'){
+      await dialog.getByText(version===3?/未确认，本版/:/Asia\/Shanghai/).waitFor()
+      await shot(writer,'preview-v'+version)
+    }
+    await button(dialog,action==='撤回'?'确认撤回':'确认发布').tap()
+    await writer.getByText(new RegExp('Atlas · v'+version+'$')).first().waitFor()
+  }
+  await writer.goto(publisher+'/app/#/w/workspace-a/'+personal+'/memory')
+  await writer.getByText('Late private note',{exact:true}).first().tap()
+  await update('',1)
+  for (const p of [east,west]) {
+    await p.goto(base+'/app/#/w/workspace-a/'+group+'/graph')
+    await p.locator('.group-timeline').waitFor()
+    assert.equal(await p.locator('.group-timeline li').count(),6)
+    assert.equal(await p.getByText(/首次录入|First recorded/).count(),6)
+    assert.equal(await p.getByText(/当前版生效|Current version effective/).count(),6)
+    assert.equal(await p.locator('.group-timeline li').filter({hasText:/未确认|Unconfirmed/}).count(),5)
+    const titles=await p.locator('.group-timeline button').filter({hasText:'同名记录'}).allInnerTexts()
+    assert.equal(new Set(titles).size,3)
+    const day=p.locator('input[type=date]')
+    await day.fill('2022-01-05')
+    const empty=p.getByText(/没有符合条件的记忆|No memories in this range/)
+    await empty.waitFor()
+    if(p===east) await shot(p,'east-recorded')
+    await p.locator('.group-filter select').selectOption('event')
+    if(p===east) {
+      await p.getByText(/按发生时间可见补录/).waitFor()
+      await empty.waitFor()
+      await shot(p,'east-before')
+      await day.fill('2022-01-06')
+    }
+    const hit=p.locator('.group-timeline button')
+    await hit.waitFor()
+    assert.equal(await hit.count(),1)
+    assert.ok(!(await p.locator('body').innerText()).includes('Private original'))
+    await shot(p,p===east?'east-event':'west-event')
+    if (p===east) await hit.tap()
+    else await hit.click()
+    await p.locator('.kg-body').filter({hasText:'May'}).waitFor()
+    assert.match(await p.locator('.kg-focus small').innerText(),/v1/)
+  }
+  await update('更正',2)
+  async function refresh(){
+    await east.evaluate(()=>window.dispatchEvent(new Event('focus')))
+    await east.getByRole('alert').waitFor()
+    assert.equal(await east.locator('.kg-body,.kg-map,.group-timeline').count(),0)
+    await button(east,'查询').tap()
+  }
+  await refresh()
+  await east.locator('.group-timeline button').tap()
+  await east.locator('.kg-body').filter({hasText:'April'}).waitFor()
+  await east.locator('.kg-focus').getByText(/当前版生效/).waitFor()
+  await shot(east,'east-v2')
+  const id=(await east.locator('.kg-focus small').innerText()).split(' · ')[1]
+  await update('更正',3)
+  await refresh()
+  await east.getByText('没有符合条件的记忆。').waitFor()
+  await east.locator('.group-filter select').selectOption('recorded')
+  await east.getByText(/不回放旧版/).waitFor()
+  await east.getByText('没有符合条件的记忆。').waitFor()
+  await button(east,'清除日期').tap()
+  await east.locator('.group-timeline button').filter({hasText:'v3'}).tap()
+  await east.locator('.kg-body').filter({hasText:'June'}).waitFor()
+  await east.locator('.kg-focus').getByText(/未确认/).waitFor()
+  assert.ok((await east.locator('.kg-focus small').innerText()).includes(id+' · v3'))
+  await shot(east,'east-v3')
+  await update('撤回',4)
+  await refresh()
+  await east.locator('.group-timeline').waitFor()
+  assert.equal(await east.locator('.group-timeline li').count(),5)
+  assert.ok(!(await east.locator('body').innerText()).includes('June'))
+  assert.equal(await east.locator('.group-timeline button').filter({hasText:'v3'}).count(),0)
+  await shot(east,'east-withdrawn')
+  assert.deepEqual(errors,[])
+  await Promise.all([writer,east,west].map(p=>p.close()))
+  console.log('Mobile confirmation, Shanghai Jan 6 vs Los Angeles Jan 5, undated, two corrections (reconfirm, clear) and withdrawal passed')
+}

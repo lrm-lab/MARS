@@ -67,7 +67,7 @@ class CoForgeVerifier:
         self.audience = string(audience, "CoForge app client ID", 200, True)
         self.keys = keys if keys is not None else jwt.PyJWKClient(self.issuer + "/jwks", lifespan=60, timeout=4)
 
-    def verify(self, authorization, *, task=False):
+    def _verified_claims(self, authorization):
         if not authorization.startswith("Bearer ") or len(authorization) > 8192:
             raise InvalidAgentToken("Expected a CoForge Agent bearer token")
         token = authorization[7:]
@@ -95,11 +95,33 @@ class CoForgeVerifier:
             raise InvalidAgentToken("Invalid CoForge Agent identity") from None
         if workspace != claims["workspace_id"] or agent != claims["sub"]:
             raise InvalidAgentToken("Invalid CoForge Agent identity")
+        return claims
+
+    def verify(self, authorization, *, task=False):
+        claims = self._verified_claims(authorization)
+        workspace, agent = claims["workspace_id"], claims["sub"]
         if task:
             return self.issuer, workspace, agent, claims.get("mars_context")
         if "mars_context" in claims:
             raise InvalidAgentToken("Task credentials cannot access general endpoints")
         return self.issuer, workspace, agent
+
+    def verify_dm(self, authorization):
+        """Strict first subset of CoForge agent-delegation v1. No task or thread scope."""
+        claims = self._verified_claims(authorization)
+        actor, conversation, proof = (claims.get(k) for k in ("act", "conversation", "delegation"))
+        if ("mars_context" in claims or not isinstance(actor, dict) or actor.keys() != {"sub"}
+                or not isinstance(conversation, dict) or conversation.keys() != {"id", "kind"}
+                or conversation["kind"] != "dm" or not isinstance(proof, dict)
+                or proof.keys() != {"version", "context_id", "basis"}
+                or type(proof["version"]) is not int or proof["version"] != 1
+                or proof["basis"] != "human_message"):
+            raise InvalidAgentToken("Expected a delegated direct message")
+        fields = (actor["sub"], conversation["id"], claims.get("jti"), proof["context_id"])
+        if any(not isinstance(x, str) or not 0 < len(x) <= 200 or x.strip() != x for x in fields):
+            raise InvalidAgentToken("Invalid delegation fields")
+        scope = (self.issuer, claims["workspace_id"], claims["sub"], actor["sub"], conversation["id"])
+        return scope, claims["jti"], proof["context_id"], claims["exp"]
 
 
 def set_modes(db, issuer, workspace, agent, *, personal=None, team=None):

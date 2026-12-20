@@ -455,7 +455,7 @@ class Store:
             where.append("e.id NOT IN (SELECT value FROM json_each(?))")
             args.append(json.dumps(list(exclude_ids)))
         if personal_only:
-            where.append("e.source='' AND e.id IN (SELECT entry FROM scoped_creates)")
+            where.append("e.source IN ('','coforge-dm') AND e.id IN (SELECT entry FROM scoped_creates)")
         if published_only:
             where.append("EXISTS (SELECT 1 FROM publications p WHERE p.entry=e.id)")
         if team_visible_at is not None:

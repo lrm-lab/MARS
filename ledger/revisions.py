@@ -73,7 +73,7 @@ def change(db, store, key, edit, event):
         db.execute("DELETE FROM embedding_cache WHERE entry=?", (key,))
 
 
-def revise(store, space, key, data, *, client, scoped=False):
+def revise(store, space, key, data, *, client, scoped=False, connection=None):
     # Only full memory edits support this precondition, never withdrawals or group proposals.
     length = None
     if isinstance(data, dict) and "expected_body_length" in data:
@@ -82,19 +82,19 @@ def revise(store, space, key, data, *, client, scoped=False):
         if data.get("action") != "correct" or type(length) is not int or length < 1:
             raise ValueError("Invalid expected_body_length")
     expected, event, edit = revision_input(data, sources=not scoped)
-    with store.connect(write=True) as db:
+    with store.connect(write=True) if connection is None else nullcontext(connection) as db:
         row = store.need_entry(db, key)
         if row["space"] != space or row["collection"] != "memories":
             raise KeyError("Memory not found")
-        if client == "personal-web" and row["source"]:
+        if client in ("personal-web", "coforge-dm") and row["source"] not in ("", "coforge-dm"):
             raise KeyError("Not a direct personal note")
         if scoped and not db.execute("SELECT 1 FROM scoped_creates WHERE entry=?", (key,)).fetchone():
             raise KeyError("Memory not found")
         if version_number(db, key) != expected:
-            raise Conflict("Memory changed, read again before revising")
+            raise Conflict("Memory changed, read the same ID again and reconcile changes. Do not create a duplicate.")
         size = len(row["body"])
         if length is not None and length != size:
-            raise Conflict("Body length changed, read the current version again")
+            raise Conflict("Body length mismatch. Re-read the same ID and copy its current body_length. Do not create a duplicate.")
         if edit and size > BODY_PAGE_SIZE and len(edit["body"]) < size and length is None:
             raise Conflict("Read all body pages before shortening a long memory and supply expected_body_length")
         if edit and row["title"] == row["body"]:

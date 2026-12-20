@@ -186,6 +186,20 @@ class PostgresCatalog(SpaceCatalog):
         return SpaceStore(self, space)
 
     @contextmanager
+    def catalog_view(self, space, records=None):
+        if records is None:
+            with closing(self.connect()) as db:
+                yield db
+            return
+        # Mirror locked_records in reverse. Never wait for a second pool slot
+        # while holding the Space lock. An exception aborts the outer transaction.
+        with database_errors():
+            layout.select_schema(records.conn, layout.CATALOG)
+        yield records
+        with database_errors():
+            layout.select_schema(records.conn, layout.schema(space))
+
+    @contextmanager
     def locked_records(self, acl, space):
         # Reuse the ACL transaction instead of waiting for a second pool slot.
         lock(acl.conn, space)

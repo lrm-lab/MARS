@@ -9,6 +9,9 @@ import sys
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT))
 HELP = """mars serve [--port PORT] [--data DIR]   Start local Web
+mars pair-published ORIGIN GROUP [--browser Pi|Codex]  Pair and verify a group device
+mars pi --published-profile FILE        Start Pi with one paired group
+mars codex --published-profile FILE     Start Codex with one paired group
 mars pi [args...]                       Run Pi with the MARS extension
 mars codex [args...]                    Run Codex with MARS MCP
 mars codex-hooks install|remove          Opt in or out of persistent Codex hooks
@@ -24,6 +27,28 @@ def main():
         sys.argv = ["mars serve", *args]
         serve(model_help="Keyword search is available. For optional model setup see "
                          "https://github.com/lrm-lab/MARS#readme")
+    elif cmd == "pair-published":
+        os.execv(sys.executable, [sys.executable, "-B", str(ROOT / "connectors/scoped_mcp.py"),
+                                  "--pair-published", *args])
+    elif cmd in ("pi", "codex") and args[:1] == ["--published-profile"]:
+        if len(args) < 2:
+            sys.exit("Expected the profile.json saved by pair-published")
+        path = Path(args[1]).expanduser().absolute()
+        try:
+            profile = json.loads(path.read_text())
+            binding = profile["spaces"]["project"]
+            if (set(profile["spaces"]) != {"project"} or binding["view"] != "published"
+                    or binding["write"] is not False or binding["token_file"] != "device.token"):
+                raise ValueError()
+        except (KeyError, OSError, TypeError, ValueError):
+            sys.exit("Expected a paired, published-only group profile")
+        if cmd == "pi":
+            os.environ.update(MARS_PROFILE=str(path), MARS_PYTHON=sys.executable)
+            os.execvp("pi", ["pi", "--extension", str(ROOT / "connectors/pi-scoped.ts"), *args[2:]])
+        argv = ["-B", str(ROOT / "connectors/scoped_mcp.py"), "--profile", str(path)]
+        config = ("mcp_servers.mars_group={command=" + json.dumps(sys.executable, ensure_ascii=False)
+                  + ",args=" + json.dumps(argv, ensure_ascii=False) + "}")
+        os.execvp("codex", ["codex", "-c", config, *args[2:]])
     elif cmd == "pi":
         os.environ.setdefault("LEDGER_CAPTURE", "0")
         os.execvp("pi", ["pi", "--extension", str(ROOT / "connectors/pi.ts"), *args])

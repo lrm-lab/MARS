@@ -22,6 +22,13 @@ LOGOUT = "/coforge/logout"
 FLOW_COOKIE = "__Host-mars_flow"
 SESSION_COOKIE = "__Host-mars_session"
 OPAQUE = re.compile(r"[a-zA-Z0-9_-]{43}")
+# These are portal navigation hints only. Never accept URLs, arbitrary
+# fragments (notably device codes), or arbitrary provider parameters.
+_ROUTE_ID = r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"
+GROUP_RETURN = re.compile(
+    rf"/app/#/(?:w/(?P<space_ws>{_ROUTE_ID})/{_ROUTE_ID}/(?:memory|graph|access|clients)"
+    rf"|join/(?P<join_ws>{_ROUTE_ID})/{_ROUTE_ID})"
+)
 FLOW_SECONDS = 300
 SESSION_SECONDS = 3600
 MAX_ACTIVE = 4096
@@ -74,15 +81,24 @@ class BrowserLogin:
                 raise OSError("Login capacity temporarily unavailable")
             collection[key] = (expires, data)
 
-    def begin(self):
+    def begin(self, return_to=None, *, select_account=False):
+        target = GROUP_RETURN.fullmatch(return_to) if return_to is not None else None
+        if (return_to is not None or select_account) and not target:
+            raise ValueError("Invalid group return path")
         state = token_urlsafe(32)
         nonce = token_urlsafe(32)
         verifier = token_urlsafe(32)
-        self.retain(self.flows, state, monotonic() + FLOW_SECONDS, (nonce, verifier))
+        self.retain(self.flows, state, monotonic() + FLOW_SECONDS, (nonce, verifier, return_to))
         params = {"client_id": self.verifier.audience, "redirect_uri": self.origin + CALLBACK,
                   "response_type": "code", "scope": "openid profile identity", "state": state,
                   "nonce": nonce, "code_challenge_method": "S256",
                   "code_challenge": base64url(sha256(verifier.encode()).digest())}
+        if target:
+            # Only suggest a workspace. The provider chooses from eligible memberships.
+            params["workspace_hint"] = target["space_ws"] or target["join_ws"]
+            if select_account:
+                # A single remembered workspace can otherwise redirect to the same wrong identity.
+                params["prompt"] = "select_account"
         return self.verifier.issuer + "/auth?" + urlencode(params), set_cookie(FLOW_COOKIE, state, FLOW_SECONDS)
 
     def provider(self, path, authorization, data=None):
@@ -119,7 +135,7 @@ class BrowserLogin:
             flow = self.flows.pop(expected, None)
         if flow is None or flow[0] <= monotonic():
             raise LoginDenied("CoForge sign-in expired or already completed")
-        nonce, pkce = flow[1]
+        nonce, pkce, return_to = flow[1]
         data = self.provider("/token", self.client_auth, {
             "grant_type": "authorization_code", "code": code, "code_verifier": pkce,
             "redirect_uri": self.origin + CALLBACK,
@@ -135,7 +151,7 @@ class BrowserLogin:
         secret = token_urlsafe(32)
         lifetime = min(expires, SESSION_SECONDS)
         self.retain(self.sessions, secret, monotonic() + lifetime, (access, subject))
-        return set_cookie(SESSION_COOKIE, secret, lifetime)
+        return set_cookie(SESSION_COOKIE, secret, lifetime), return_to
 
     def subject(self, token, nonce, access):
         signing = self.verifier

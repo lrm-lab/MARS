@@ -59,6 +59,34 @@ class ScopedHttpMcpSmoke(unittest.TestCase):
     def tool_content(result):
         return json.loads(result["content"][0]["text"])
 
+    def test_short_correction_retains_identity_across_transports(self):
+        self.space = self.catalog.create_space("testing", "user", "owner")["space"]
+        writer = self.catalog.issue(self.space, "owner", "write")
+        config = profile(self.root, self.url, "short", {"me": (writer, True)})
+        text = "周四🌏e\u0301"
+        args = dict(title="Decision", body=text)
+        saved = self.tool_content(self.call(writer, "mars_remember", args))
+        key = saved["id"]
+        first = self.tool_content(self.call(writer, "mars_read", dict(id=key)))
+        self.assertEqual((first["body_length"], first["version"]), (5, 1))
+        edit = dict(id=key, action="correct", expected_version=1, reason="changed", body="周五")
+        _, (conflict, current) = call_tools(config, [
+            ("mars_revise", dict(edit, space="me", expected_body_length=6)),
+            ("mars_read", dict(space="me", id=key))])
+        self.assertIn("HTTP 409", conflict)
+        self.assertIn("same ID", conflict)
+        self.assertEqual(current["body_length"], 5)
+        change = dict(edit, expected_body_length=current["body_length"])
+        updated = self.tool_content(self.call(writer, "mars_revise", change))
+        self.assertEqual((updated["id"], updated["version"]), (key, 2))
+        stale = self.call(writer, "mars_revise", dict(change, expected_body_length=2))
+        self.assertTrue(stale["isError"])
+        _, (latest, old) = call_tools(config, [
+            ("mars_read", dict(space="me", id=key)),
+            ("mars_read", dict(space="me", id=key, version=1))])
+        self.assertEqual((latest["version"], latest["body_length"], old["body_length"]), (2, 2, 5))
+        self.assertEqual([i["id"] for i in self.catalog.store(self.space).search(query="")["items"]], [key])
+
     def test_long_memory_across_transports_and_versions(self):
         self.space = self.catalog.create_space("testing", "user", "owner")["space"]
         writer = self.catalog.issue(self.space, "owner", "write")
@@ -100,6 +128,60 @@ class ScopedHttpMcpSmoke(unittest.TestCase):
         new = self.tool_content(self.call(writer, "mars_remember", fresh))["id"]
         self.assertNotEqual(old, new)
         self.assertEqual(self.tool_content(self.call(writer, "mars_remember", fresh))["id"], new)
+
+    def test_history_parameters_follow_grants(self):
+        import subprocess
+        import sys
+        from scoped_mcp_smoke import CLIENT
+        def fields(tools):
+            return {t["name"]:t["inputSchema"]["properties"] for t in tools}
+        def local(bindings):
+            cfg = profile(self.root, self.url, "schema", bindings)
+            output = subprocess.check_output([sys.executable, str(CLIENT), "--profile", str(cfg)],
+                input=json.dumps(dict(jsonrpc="2.0", id=1, method="tools/list"))+"\n", text=True)
+            return cfg, json.loads(output)["result"]["tools"]
+        def remote(grant):
+            return self.request(grant["space"], grant, "tools/list")[1]["result"]["tools"]
+        private = self.catalog.create_space("testing", "user", "personal")["space"]
+        writer = self.catalog.issue(private, "personal", "write")
+        only = {"group": (self.reader, False)}
+        for tools in (local(only)[1], remote(self.reader), remote(self.writer)):
+            self.assertNotIn("version", fields(tools)["mars_read"])
+            self.assertNotIn("include_history", fields(tools)["mars_search"])
+            self.assertIn("body_offset", fields(tools)["mars_read"])
+        cfg, mixed = local({**only, "personal": (writer, True)})
+        for tools in (mixed, remote(writer)):
+            self.assertIn("version", fields(tools)["mars_read"])
+            self.assertIn("include_history", fields(tools)["mars_search"])
+        self.assertIn("Omit version", next(t for t in mixed if t["name"]=="mars_read")["description"])
+        _, errors = call_tools(cfg, [("mars_read", dict(space="group", id=str(uuid4()), version=1)),
+                                     ("mars_search", dict(space="group", q="", include_history=True))])
+        self.assertTrue(all("without version" in error for error in errors))
+
+    def test_current_search_accepts_only_legacy_boolean_false_across_transports(self):
+        saved = self.tool_content(self.call(self.writer, "mars_remember", dict(title="Plan", body="Friday")))
+        searches = [("mars_search", dict(q="Plan")), ("mars_search", dict(q="Plan", include_history=False))]
+        denied = [("mars_search", dict(q="Plan", include_history=v)) for v in (True, 0, "false", None)]
+        denied.extend([("mars_read", dict(id=saved["id"], version=1)),
+                       ("mars_read", dict(id=saved["id"], include_history=False)),
+                       ("mars_search", dict(q="Plan", include_history=False, extra=False))])
+        for grant in (self.reader, self.writer):
+            current, legacy = [self.tool_content(self.call(grant, tool, args)) for tool, args in searches]
+            self.assertEqual([hit["id"] for hit in current["items"]], [saved["id"]])
+            self.assertEqual(legacy, current)
+            for tool, args in denied:
+                self.assertTrue(self.call(grant, tool, args)["isError"])
+        private = self.catalog.create_space("testing", "user", "personal")["space"]
+        for mixed in (False, True):
+            bindings = {"group": (self.reader, False)}
+            if mixed:
+                bindings["me"] = (self.catalog.issue(private, "personal", "write"), True)
+            cfg = profile(self.root, self.url, "compat", bindings)
+            _, (current, legacy, *errors) = call_tools(
+                cfg, [(tool, dict(args, space="group")) for tool, args in searches + denied])
+            self.assertEqual([hit["id"] for hit in current["items"]], [saved["id"]])
+            self.assertEqual(legacy, current)
+            self.assertTrue(all(isinstance(error, str) for error in errors))
 
     def test_revision_scopes_and_read_grant(self):
         self.space = self.catalog.create_space("testing", "user", "individual")["space"]

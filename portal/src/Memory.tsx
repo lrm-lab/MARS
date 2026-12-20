@@ -234,7 +234,7 @@ function Results({ space, request, t }: PanelProps) {
                 {!shared && detail.origin && <><dt>{t('原文', 'Origin')}</dt><dd>{detail.origin} {detail.origin_message}</dd></>}
                 {detail.updated_at && <><dt>{t('更新', 'Updated')}</dt><dd>{detail.updated_at}</dd></>}
               </dl>
-              {!shared && space.owner && space.personal_clients && !detail.source && detail.version != null && detail.body != null && <>
+              {!shared && space.owner && space.personal_clients && (!detail.source || detail.source === 'coforge-dm') && detail.version != null && detail.body != null && <>
                 <button onClick={()=>setEditing(true)}>{t('更正个人记忆','Correct private memory')}</button>
                 {editing && <CreateNote path={path+'/'+encodeURIComponent(detail.id)} space={space} request={request} t={t}
                   previous={{title:detail.title,body:detail.body,version:detail.version}}

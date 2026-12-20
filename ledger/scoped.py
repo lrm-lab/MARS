@@ -1,6 +1,6 @@
 """Opt-in, space-scoped memory API and local credential administration."""
 import argparse
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, nullcontext
 from functools import lru_cache
 from hashlib import sha256
 from http.server import ThreadingHTTPServer
@@ -14,7 +14,7 @@ from time import monotonic, time
 from urllib.parse import parse_qs, urlencode, urlsplit
 import uuid
 
-from . import agent_invites, app_evidence, hosted_graph, hosted_search, personal_devices, revisions
+from . import agent_invites, app_evidence, hosted_graph, hosted_search, personal_devices, published_pairing, revisions
 from .browser_spaces import ApplicationChanged, BrowserSpaces, PERSONAL_SPACES, SCHEMA as BROWSER_SPACE_SCHEMA
 from .coforge_app import APP_PREFIX, MANIFEST_PATH, manifest
 from .coforge_identity import (
@@ -135,6 +135,10 @@ class SpaceCatalog:
     @staticmethod
     def begin_write(db, scope, *related):
         db.execute("BEGIN IMMEDIATE")
+
+    def catalog_view(self, space, records=None):
+        # SQLite stores the catalog in a separate file from every Space.
+        return closing(self.connect())
 
     def locked_records(self, acl, space):
         """Serialize a private operation under an existing catalog write lock."""
@@ -263,9 +267,10 @@ class SpaceCatalog:
                 JOIN browser_personal_clients b ON b.credential=c.id
                 JOIN browser_personal_spaces p ON p.space=c.space
                 JOIN spaces s ON s.id=p.space
-                WHERE c.token_digest=? AND c.role='published' AND c.space=? AND s.kind='shared'
+                WHERE c.token_digest IN (?,?) AND c.role='published' AND c.space=? AND s.kind='shared'
                 AND (p.member=c.subject OR EXISTS (SELECT 1 FROM browser_space_members m
-                    WHERE m.space=c.space AND m.member=c.subject))""", (digest(match[1]), space)).fetchone()
+                    WHERE m.space=c.space AND m.member=c.subject))""", (digest(match[1]),
+                    published_pairing.fingerprint(space, match[1]), space)).fetchone()
             if not row or (self.coforge and row["issuer"] != self.coforge.issuer):
                 raise RequestError(403, "Published client access denied")
             if event:
@@ -350,15 +355,17 @@ class SpaceCatalog:
         return {"manifest": expected, **modes}
 
 
-def save_memory(store, data):
+def save_memory(store, data, *, source="", connection=None):
     if not isinstance(data, dict):
         raise ValueError("Expected a JSON object")
     if data.keys() - ENTRY_FIELDS - {"request_id"}:
         raise ValueError("Unknown memory field")
     request_id = uuid_argument(data.get("request_id"), "request_id")
     fields = {key: value for key, value in data.items() if key in ENTRY_FIELDS}
+    if source:
+        fields["source"] = source  # Only a trusted adapter can label the original write.
     payload_digest = digest(json.dumps(fields, sort_keys=True, allow_nan=False))
-    with store.connect(write=True) as db:
+    with store.connect(write=True) if connection is None else nullcontext(connection) as db:
         previous = db.execute("SELECT payload_digest, entry FROM scoped_creates WHERE request_id=?",
                               (request_id,)).fetchone()
         if previous:
@@ -450,6 +457,20 @@ class ScopedHandler(JsonHandler):
             except InvalidAgentToken:
                 raise RequestError(403, "Task recall denied") from None
             self.result(200, result)
+            return
+        pairing = published_pairing.ROUTE.fullmatch(path)
+        if pairing and login and catalog.published_clients and self.command == "GET":
+            space = uuid_argument(pairing[1], "space")
+            bearer = TOKEN.fullmatch(authorization)
+            if not bearer:
+                raise RequestError(403, "Expected a device key")
+            if not url.query:
+                self.result(200, published_pairing.challenge(catalog.preview_key, space, bearer[1]))
+            elif url.query == "status=1":
+                credential = catalog.published_client(authorization, space)
+                self.result(200, {"credential": credential, "role": "published", "space": space})
+            else:
+                raise ValueError("Unexpected pairing query")
             return
         device = personal_devices.ROUTE.fullmatch(path)
         if device and catalog.personal_accounts and self.command == "GET":
@@ -666,7 +687,7 @@ class ScopedHandler(JsonHandler):
                 return page
             return self.read_entries(store, space, kind, entry, query)
 
-        reply = mcp_reply(request, space=space, read=read,
+        reply = mcp_reply(request, space=space, read=read, history=writable and kind in ("user", "agent"),
                           revise=lambda key, data: self.revise(store, space, kind, key, data),
                           write=(lambda data: {**save_memory(store, data), "space": space}) if writable else None)
         if reply is None:
@@ -700,6 +721,12 @@ class ScopedHandler(JsonHandler):
                 raise RequestError(409, "Team memory changed during read")
         if app_only:
             self.attach_evidence(store, space, kind, result)
+            if kind == "publication" and not entry and result["items"]:
+                # Keep the mapping visible even if the CLI caps a long result.
+                hint = ("For memory.read use both values from the same hit. "
+                        "Replace SPACE in --param space=SPACE with provenance.space "
+                        "and ID in --param id=ID with provenance.entry. Omit revision for the current record.")
+                result = {"read_hint": hint, **result}
             if version is not None and result["citation"]["revision"] != version:
                 raise RequestError(409, "Evidence revision changed. Search again.")
         return result
@@ -801,13 +828,18 @@ class ScopedHandler(JsonHandler):
     def respond_login(self, login, path, raw_query):
         cookie = self.headers.get("Cookie", "")
         if self.command == "GET" and path == CALLBACK:
-            params = parse_qs(raw_query, max_num_fields=6)
-            if any(len(values) != 1 for values in params.values()):
+            params = parse_qs(raw_query, keep_blank_values=True, max_num_fields=6)
+            if {"return_to", "retry_to", "error"} & params.keys() or any(len(values) != 1 for values in params.values()):
                 raise LoginDenied("Invalid CoForge callback")
-            session = login.finish(cookie, params.get("state", [None])[0], params.get("code", [None])[0])
-            self.result(303, {}, headers={"Location": self.login_destination, "Set-Cookie": session})
-        elif self.command == "GET" and path == LOGIN and not raw_query:
-            location, state_cookie = login.begin()
+            session, target = login.finish(cookie, params.get("state", [None])[0], params.get("code", [None])[0])
+            self.result(303, {}, headers={"Location": target or self.login_destination, "Set-Cookie": session})
+        elif self.command == "GET" and path == LOGIN and (not raw_query or self.login_destination == "/app/"):
+            params = parse_qs(raw_query, keep_blank_values=True, strict_parsing=True, max_num_fields=1)
+            if params.keys() - {"return_to", "retry_to"}:
+                raise RequestError(404, "Endpoint not found")
+            retry = "retry_to" in params
+            target = params.get("retry_to" if retry else "return_to", [None])[0]
+            location, state_cookie = login.begin(target, select_account=retry)
             self.result(302, {}, headers={"Location": location, "Set-Cookie": state_cookie})
         elif self.command == "GET" and path == SESSION and not raw_query:
             self.result(200, {"user": login.current(cookie)})
@@ -818,7 +850,7 @@ class ScopedHandler(JsonHandler):
         else:
             raise RequestError(404, "Endpoint not found")
 
-    def group_graph(self, space, query, check, entry=None):
+    def group_graph(self, space, query, check, entry=None, *, portal=False):
         catalog = self.server.catalog
         groups = getattr(catalog, "graph_groups", ())
         if not groups:
@@ -827,8 +859,8 @@ class ScopedHandler(JsonHandler):
         if space not in groups:
             raise RequestError(403, "Graph unavailable")
         store = catalog.store(space)
-        result = hosted_graph.page(store, space, query, entry)
-        if result != hosted_graph.page(store, space, query, entry):
+        result = hosted_graph.page(store, space, query, entry, portal=portal)
+        if result != hosted_graph.page(store, space, query, entry, portal=portal):
             raise revisions.Conflict("Graph changed during read")
         check()
         return result
@@ -867,7 +899,7 @@ class ScopedHandler(JsonHandler):
                 with closing(catalog.connect()) as db:
                     if viewer.require_space(db, space)["kind"] != "shared":
                         raise KeyError(space)
-            data = self.group_graph(space, raw_query, check, child)
+            data = self.group_graph(space, raw_query, check, child, portal=True)
         elif resource == "entries" and self.command == "GET":
             with closing(catalog.connect()) as db:
                 kind = viewer.require_space(db, space)["kind"]
@@ -892,6 +924,8 @@ class ScopedHandler(JsonHandler):
                     item["graph"] = True
                 if item["kind"] == "shared" and item["owner"] and item["space"] in catalog.invite_groups:
                     item["agent_invites"] = True
+                if item["kind"] == "shared" and catalog.published_clients:
+                    item["published_clients"] = True
                 if item["space"] in catalog.group_search:
                     item["published_search"] = True
         elif space is None and self.command == "POST":
@@ -917,7 +951,10 @@ class ScopedHandler(JsonHandler):
             data = revisions.revise(catalog.store(space), "default", child, self.read_memory(),
                                     client="personal-web", scoped=True)
         elif resource == "publications" and child and self.command == "POST":
-            data = publish(viewer, space, child, self.read_memory())
+            payload = self.read_memory()
+            if isinstance(payload, dict) and "event_time" in payload and (not expected or not member):
+                raise RequestError(412, "Confirm the current account and workspace")
+            data = publish(viewer, space, child, payload)
         elif resource == "agent-invites" and space in catalog.invite_groups:
             if not member or not expected:
                 raise RequestError(412, "Confirm the current account and workspace")
@@ -943,7 +980,8 @@ class ScopedHandler(JsonHandler):
             data = {"items": viewer.clients(space)}
         elif resource == "clients" and child is None and self.command == "POST":
             payload = self.read_memory()
-            if isinstance(payload, dict) and payload.get("role") == "personal" and (not expected or not member):
+            if (isinstance(payload, dict) and ("code" in payload or payload.get("role") == "personal")
+                    and (not expected or not member)):
                 raise RequestError(412, "Confirm the current account and workspace")
             data = viewer.issue(space, payload)
         elif resource == "clients" and child and self.command == "DELETE":

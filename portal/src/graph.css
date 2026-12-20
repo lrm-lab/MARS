@@ -61,3 +61,12 @@
 .kg .kg-tools input[type=date] { width:auto; min-width:10rem }
 .kg .kg-focus,.kg .kg-map { background:var(--paper) }
 .kg .kg-map select { width:100%; text-overflow:ellipsis }
+
+.kg .group-filter select {width:auto;appearance:auto}
+.group-filter label {display:flex;white-space:nowrap;align-items:center;gap:.5rem;max-width:100%}
+.group-timeline ol {border-inline-start:2px solid var(--line);margin:.75rem .5rem;list-style:none}
+.group-timeline li {position:relative;padding:0 0 .75rem 1rem}
+.group-timeline li::before {content:"";position:absolute;left:-.35rem;top:1rem;background:var(--accent);width:.6rem;height:.6rem;border-radius:50%}
+.group-timeline .kg-link {padding-inline:0;overflow-wrap:anywhere}
+.group-clocks {display:grid;gap:.2rem;font-size:.875rem;color:var(--muted);margin-block:.4rem}
+.group-clocks span:first-child {color:var(--text);font-weight:550}

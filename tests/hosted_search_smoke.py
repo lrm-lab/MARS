@@ -102,6 +102,7 @@ class HostedSearch(TestCase):
         self.assertTrue(all(result["signal_counts"].values()), result["signal_counts"])
         self.assertTrue(all(r["provenance"]["space"] == self.a for r in result["items"]))
         page = self.owner(self.path(self.a).replace("?", "?published=1&"))
+        self.assertIn("provenance.entry", result.pop("read_hint"))
         self.assertEqual(page, result)
         for value in ("UNPUBLISHED", "Private", self.source, self.note, "OTHER GROUP", self.b):
             self.assertNotIn(value, json.dumps([self.model.calls, result]))

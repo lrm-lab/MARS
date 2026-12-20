@@ -21,7 +21,7 @@ the authorization redirect without sending a user to an identity provider.
 Publish only a reviewed image built from the intended commit. Record its digest.
 Use a dedicated Compose project and volume, one replica, and a private network
 shared with the HTTPS proxy. The application has no host port. The gateway must
-accept only its approved hostname, omit callback URLs, cookies, Authorization and
+accept only its approved hostname, omit login queries, callback URLs, cookies, Authorization and
 request bodies from logs, and forward to `mars-scoped:14244`. Avoid sharing the
 network alias with another deployment.
 
@@ -51,7 +51,9 @@ file is readable by container UID 10001 under the host's user namespace mapping.
 
 Add `-f deploy/hosted.compose.yaml` after the base file. Validate both files together
 before switching modes. The service refuses to start in hosted mode without the file.
-Verify the manifest, the temporary redirect from `/` to `/app/`, and a real login in the intended Workspace. The successful callback returns to `/app/` in the same tab.
+Verify the manifest, the temporary redirect from `/` to `/app/`, and a real login in the intended Workspace. Ordinary sign-in returns to /app/. A group link also restores the validated route when the callback uses the same browser cookie within five minutes. Keep login and callback on the same replica. Check both a permitted group and a revoked account.
+Verify CoForge supports `workspace_hint` and `prompt=select_account`. Test both a previously approved target among multiple workspaces and a single wrong account. On retry, sign out on the authorization page and return with the right account. Confirm an account outside the group still cannot read it.
+Before rollout, check isolated gateway access and error logs with synthetic login and callback queries on both success and upstream refusal. Omit the request URI from both log streams where necessary.
 The standard App needs no MARS-specific settings in CoForge Web or Daemon.
 Installation leaves native memory unchanged. The Agent must choose one permitted Space for each read.
 
@@ -191,15 +193,26 @@ installation behind HTTPS. Existing read or write grants cannot be reused.
 1. The deployment owner opts in with `MARS_PUBLISHED_CLIENTS=enabled` in hosted
    mode. Registration alone does not enable it. Never log request headers or
    queries. The shipped staging configuration leaves the option off.
-2. A signed-in member explicitly authorizes each device separately via the
-   browser API. POST to `/coforge/personal-spaces/{group}/clients` with the
-   current workspace and member preconditions and JSON
-   `{"name":"Pi on laptop","role":"published"}`. Only shared groups are
-   eligible. Store the one-time result in the local connector's protected file.
-   The existing connections list can revoke it. The Clients page under `/app/` issues only published
-   read access for a shared group and lets the user revoke one device at a time.
-3. Use the existing Pi extension or the Codex stdio bridge. Give each device
-   a distinct profile, for example:
+2. On a compatible build, the agent runs `mars pair-published ORIGIN GROUP --browser Pi`
+   or uses `Codex` on its own device. The device opens a one-use loopback page in
+   the signed-in local browser. The portal removes the fragment before routing.
+   Manual pairing without `--browser` is for human operators only. The device generates its own key. GET
+   `/v1/published/{group}/pairing` returns a signed ten-minute code. The group
+   owner or a human member with read or write access confirms their own code
+   in Clients under `/app/`. The browser submits `name`, `role=published` and
+   `code` to `/coforge/personal-spaces/{group}/clients` with current workspace
+   and member preconditions. Never log pairing bodies or codes. The signing key
+   is process-local. Complete approval on the same instance before restart.
+3. The device polls the pairing endpoint with `?status=1` and saves its profile
+   only after verifying group, role and credential ID. Follow the
+   [client steps](../docs/spaces.md#小组设备配对) for Pi or Codex. Check the
+   grant in Clients and disconnect it if the device did not finish. Browser mode
+   checks a published record using the saved profile. An empty result verifies
+   access only. Run `python3 tests/device_agent.py /path/to/installer.pyz` with
+   its matching checksum, Chromium, Pi and Codex for the scripted local smoke test.
+4. For older connectors, manual setup still accepts a name and published role
+   without a code. Store the one-time credential in a protected local file and
+   configure a distinct profile for each device.
 
 ```json
 {"endpoint":"https://mars.example.org","spaces":{"decisions":{
@@ -218,7 +231,8 @@ queries, results or private source identifiers are written to that audit table.
 Removing membership revokes the member's devices. Turning off the feature
 suspends access, so revoke individual devices before re-enabling if needed.
 
-Run `python3 tests/published_clients_smoke.py` and the native client smoke test.
+Run `python3 tests/group_pairing_smoke.py`, `python3 tests/published_clients_smoke.py`
+and the native client smoke test.
 Before rollout, repeat with two machines and separate grants, compare a revised
 publication across both devices and the App, then revoke each independently.
 External writes remain unavailable. Publication requires a separate signed-in

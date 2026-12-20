@@ -2,7 +2,10 @@
 import argparse
 import json
 import os
+import re
 import secrets
+import sys
+import time
 from functools import partial
 from pathlib import Path
 from urllib.error import HTTPError
@@ -13,7 +16,9 @@ import uuid
 from codex_mcp import TEXT, respond, serve
 from ledger.mcp_rpc import BODY_OFFSET, READ_HELP, body_page
 from ledger.protocol import space_credential
-from ledger.scoped_mcp import HELP, REVISION, REQUIRED, VERSION, valid_types
+from ledger.scoped_mcp import (CURRENT_READ, CURRENT_SEARCH, HELP, REVISION, REQUIRED, SAVE_HELP, VERSION,
+                               current_search_args, valid_types)
+from ledger import published_pairing
 from ledger.personal_devices import pairing_code
 
 
@@ -51,6 +56,83 @@ def pair(directory, origin, space):
     return pairing_code(space, token)
 
 
+def pair_published(origin, space, directory, browser=None):
+    """Wait for a signed-in member to approve this device. Never print its key."""
+    origin = endpoint(origin)
+    space = canonical_uuid(space)
+    if directory is None:
+        directory = Path.home() / ".config/mars" / ("group-" + str(uuid.uuid4()))
+    directory = directory.expanduser().absolute()
+    if directory.exists() or directory.is_symlink():
+        raise FileExistsError(directory)
+    token = "mars_" + secrets.token_urlsafe(32)
+    url = f"{origin}/v1/published/{space}/pairing"
+    opener = build_opener(ProxyHandler({}), NoRedirect())
+
+    def fetch(suffix=""):
+        request = Request(url + suffix, headers={"Authorization": "Bearer " + token})
+        with opener.open(request, timeout=8) as response:
+            result = json.loads(response.read(4096))
+            if response.status != 200 or not isinstance(result, dict):
+                raise ValueError("Unexpected pairing response")
+            return result
+
+    challenge = fetch()
+    code = challenge["code"]
+    expected = published_pairing.fingerprint(space, token)
+    if (not isinstance(code, str) or type(challenge["expires"]) is not int or
+            not re.fullmatch(r"G1\." + re.escape(space) + r"\." + str(challenge["expires"])
+                             + r"\." + expected + r"\.[a-f0-9]{64}", code)):
+        raise ValueError("Unexpected pairing code")
+    deadline = time.monotonic() + published_pairing.TTL
+    if browser:
+        from device_browser import launch
+        launch(origin, browser, code)
+    else:
+        print("Confirm this code privately in the group's Clients page within 10 minutes.", file=sys.stderr)
+        print(code, flush=True)
+    while time.monotonic() < deadline:
+        try:
+            grant = fetch("?status=1")
+        except HTTPError as error:
+            error.close()
+            if error.code != 403:
+                raise
+            time.sleep(2)
+            continue
+        if (grant.get("space") != space or grant.get("role") != "published" or
+                canonical_uuid(grant["credential"]) != published_pairing.device_id(expected)):
+            raise ValueError("Unexpected device authorization")
+        config = {"endpoint": origin, "spaces": {"project": {
+            "id": space, "token_file": "device.token", "view": "published", "write": False}}}
+        directory.mkdir(mode=0o700, parents=True, exist_ok=False)
+        created = []
+        try:
+            for name, data in (("device.token", token), ("profile.json", json.dumps(config))):
+                path = directory / name
+                with os.fdopen(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "w") as f:
+                    created.append(path)
+                    f.write(data + "\n")
+        except BaseException:
+            for path in created:
+                path.unlink(missing_ok=True)
+            directory.rmdir()
+            raise
+        profile = directory / "profile.json"
+        receipt = {"space": space, "role": "published", "credential": grant["credential"],
+                   "profile": str(profile)}
+        if browser:
+            try:
+                receipt["readback"] = verify_publication(profile, space)
+            except (OSError, ValueError, KeyError, IndexError, TypeError):
+                receipt["readback"] = "failed"
+        print(json.dumps(receipt), flush=True)
+        if receipt.get("readback") == "failed":
+            sys.exit("Profile saved. Readback failed. Check access before retrying.")
+        return
+    raise TimeoutError("Device approval timed out")
+
+
 class Profiles:
     def __init__(self, path):
         config = json.loads(path.read_text())
@@ -77,15 +159,24 @@ class Profiles:
         writable = {**TEXT, "enum": [name for name, (_, _, write) in self.spaces.items() if write]}
         definitions = [("mars_spaces", "List this client's configured Spaces.", {}, [], True)]
         if self.spaces:
+            search = {"space": alias, "q": TEXT}
+            read = {"space": alias, "id": TEXT, "body_offset": BODY_OFFSET}
+            search_help, read_help = CURRENT_SEARCH, CURRENT_READ
+            if writable["enum"]:
+                search["include_history"] = {"type": "boolean"}
+                read["version"] = VERSION
+                limits = (" Omit version and include_history for read-only and group Spaces. "
+                          "Use them only for writable personal or agent history. "
+                          "A publication revision is output only.")
+                search_help = "Search one selected Space." + limits
+                read_help = "Read the current result by id." + limits + READ_HELP
             definitions.extend([
-                ("mars_search", "Search one selected MARS Space.", {"space": alias, "q": TEXT, "include_history": {"type": "boolean"}}, ["space", "q"], True),
-                ("mars_read", "Read a result from the same selected Space." + READ_HELP,
-                 {"space": alias, "id": TEXT, "version": VERSION, "body_offset": BODY_OFFSET},
-                 ["space", "id"], True),
+                ("mars_search", search_help, search, ["space", "q"], True),
+                ("mars_read", read_help, read, ["space", "id"], True),
             ])
         if writable["enum"]:
             definitions.append(("mars_revise", HELP, {"space": writable, **REVISION}, ["space", *REQUIRED], False))
-            definitions.append(("mars_remember", "Save one durable memory to a selected writable Space.",
+            definitions.append(("mars_remember", SAVE_HELP,
                                 {"space": writable, "title": TEXT, "body": TEXT, "request_id": TEXT},
                                 ["space", "title", "body"], False))
         return [
@@ -108,12 +199,17 @@ class Profiles:
             if error.code == 409 and data and "request_id" in data:
                 raise ValueError("Create conflict. Check for a changed request or withdrawn record. "
                                  "Use a new request_id only for an explicit new save (HTTP 409)") from None
+            if error.code == 409 and path.endswith("/revise"):
+                raise ValueError("Revision conflict (HTTP 409). Re-read the same ID with mars_read, "
+                                 "check the current version and body_length and reconcile changes. "
+                                 "Do not create a new entry.") from None
             raise ValueError(f"MARS rejected the request (HTTP {error.code})") from None
 
     def call(self, tool, args):
         specs = {spec["name"]: spec["inputSchema"] for spec in self.tools()}
         if tool not in specs:
             raise ValueError("Unknown MARS tool")
+        args = current_search_args(tool, args)
         schema = specs[tool]
         if (not isinstance(args, dict) or args.keys() - schema["properties"].keys()
                 or set(schema["required"]) - args.keys() or not valid_types(args, schema["properties"])):
@@ -126,8 +222,8 @@ class Profiles:
         space, token_file, writable = self.spaces[alias]
         namespace = self.routes[alias]
         path = f"/v1/{namespace}/{space}/entries"
-        if not writable and (args.get("include_history") or "version" in args or tool == "mars_revise"):
-            raise ValueError("Revision access requires a writable Space")
+        if not writable and ("include_history" in args or "version" in args or tool == "mars_revise"):
+            raise ValueError("Read-only Space. Retry by id without version or include_history")
         if tool == "mars_search":
             params = {"q": args["q"], "limit": 12}
             if args.get("include_history"):
@@ -152,13 +248,46 @@ class Profiles:
         return {**result, "space_alias": alias}
 
 
+def verify_publication(profile, space):
+    """Use the saved profile. Only release checked identifiers, never record text."""
+    client = Profiles(profile)
+    items = client.call("mars_search", {"space": "project", "q": ""})["items"]
+    if items == []:
+        return "empty"
+    hit = items[0]
+    key = canonical_uuid(hit["id"])
+    detail = client.call("mars_read", {"space": "project", "id": key})
+    version = detail["provenance"]["revision"]
+    expected = {"space": space, "entry": key, "revision": version}
+    if (type(version) is not int or version < 1 or detail["id"] != key or
+            hit["provenance"] != expected or detail["provenance"] != expected):
+        raise ValueError("Publication changed during verification")
+    return expected
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--profile", type=Path)
     mode.add_argument("--pair", nargs=3, metavar=("ORIGIN", "SPACE", "NEW_DIRECTORY"),
                       help="Create an isolated read-only profile. Confirm the device code in MARS.")
+    mode.add_argument("--pair-published", nargs=2, metavar=("ORIGIN", "GROUP"),
+                      help="Confirm a device in the browser, then save a published-only profile.")
+    parser.add_argument("--directory", type=Path, help="New private directory for --pair-published")
+    parser.add_argument("--browser", choices=("Pi", "Codex"),
+                        help="Open local confirmation and verify one publication without printing the code.")
     args = parser.parse_args()
+    if args.pair_published:
+        try:
+            pair_published(*args.pair_published, args.directory, args.browser)
+        except FileExistsError:
+            parser.exit(1, "Choose a new directory. Existing configuration was not replaced. Check Clients for unused grants.\n")
+        except (OSError, KeyError, TypeError, ValueError, KeyboardInterrupt) as error:
+            parser.exit(1, f"Pairing stopped ({type(error).__name__}). Check Clients and disconnect "
+                           "any unused grant before retrying with a fresh code.\n")
+        return
+    if args.directory or args.browser:
+        parser.error("--directory and --browser require --pair-published")
     try:
         if args.pair:
             origin, space, directory = args.pair

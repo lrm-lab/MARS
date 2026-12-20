@@ -5,6 +5,7 @@ import hmac
 import json
 from time import time
 from . import revisions
+from .knowledge import event_timestamp
 from .store import string
 
 SCHEMA = """
@@ -64,13 +65,21 @@ def publish(viewer, source, entry, data):
     action = data.get("action")
     withdrawal = action == "withdraw"
     fields = {"target", "entry", "action", "expected_version", "reason"} if action else {"target"}
+    # A shared event instant belongs to this version only. Do not infer it
+    # from the private record, a previous version, or an Agent proposal.
+    instant = ""
     if not withdrawal:
         fields.update(("title", "body"))
+        if "event_time" in data and not history and not handoff:
+            instant = event_timestamp(data["event_time"])
+            if not instant:
+                raise ValueError("Expected a confirmed event time in a graph group")
+            fields.add("event_time")
     if not history and set(data) - {"confirmation"} != fields:
         raise ValueError("Expected a conclusion or a revision proposal")
     if action:
         expected_version, event, _ = revisions.revision_input(
-            {k:v for k,v in data.items() if k not in ("target", "entry", "confirmation")})
+            {k:v for k,v in data.items() if k not in ("target", "entry", "confirmation", "event_time")})
     title = "" if history or withdrawal else string(data["title"], "title", 200, True)
     body = "" if history or withdrawal else string(data["body"], "body", 4000, True)
     confirmation = data.get("confirmation")
@@ -87,6 +96,8 @@ def publish(viewer, source, entry, data):
         if (private["kind"] != "user" or not private["owns"]
                 or group["kind"] != "shared" or group["role"] != "write"):
             raise KeyError(target)
+        if instant and target not in getattr(catalog, "graph_groups", ()):
+            raise ValueError("Event time requires a graph group")
         audience = recipients(acl, target)
         with catalog.publication_records(acl, source, target, entry) as (record, shared, db, private_version):
             binding = publication_binding(viewer.owner, source, entry, target)
@@ -105,6 +116,8 @@ def publish(viewer, source, entry, data):
             revision = row["revision"] if row else 0
             preview = {"title": title, "body": body, "group": group["name"],
                        "recipients": audience, "revision": revision}
+            if instant:
+                preview["event_time"] = instant
             if handoff:
                 preview["proposal_context"] = context
             if history:
@@ -146,16 +159,17 @@ def publish(viewer, source, entry, data):
                 return {**preview, "confirmation": expected}
             if not hmac.compare_digest(expected, confirmation):
                 raise PreviewChanged("Publication changed. Preview again.")
+            content = {"title": title, "body": body, "event_time": instant}
             if action:
                 published = row["entry"]
-                revisions.change(db, shared, published, {"title": title, "body": body},
+                revisions.change(db, shared, published, content,
                                  {**event, "client": "publisher"})
             else:
                 if row:
                     # A fresh, independently confirmed publication after a withdrawal.
                     db.execute("UPDATE entries SET collection='memories' WHERE id=? AND collection='withdrawn'",
                                (row["entry"],))
-                published = shared.save_entry(db, {"title": title, "body": body},
+                published = shared.save_entry(db, content,
                                               row["entry"] if row else None)
             db.execute("""INSERT INTO publications VALUES (?, ?, ?, ?)
                 ON CONFLICT(binding) DO UPDATE SET revision=excluded.revision,

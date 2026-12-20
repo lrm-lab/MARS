@@ -93,6 +93,58 @@ class ReadGuidance(unittest.TestCase):
         self.assertIn("explicitly requested, existing and authorized", field["description"])
         self.assertNotIn("default", field)
 
+    def test_codex_lists_only_supported_arguments_per_mode(self):
+        from ledger import private_records, store
+
+        for private in (False, True):
+            with patch.dict(os.environ, {"MARS_PRIVATE_STARTUP": "fixture"} if private else {}, clear=True):
+                tools = codex_mcp.respond({"method": "tools/list", "id": 1})["result"]["tools"]
+            specs = {t["name"]: t for t in tools}
+            fields = {k: t["inputSchema"]["properties"] for k, t in specs.items()}
+            remember, revise = fields["ledger_remember"], fields["ledger_revise"]
+            search, read = fields["ledger_search"], fields["ledger_read"]
+            self.assertEqual(set(remember["kind"]["enum"]), (private_records if private else store).KINDS)
+            self.assertEqual(read["version"]["type"], "string" if private else "integer")
+            self.assertEqual(revise["expected_version"]["type"], read["version"]["type"])
+            for name in ("ledger_search", "ledger_read"):
+                self.assertIn("Do not look up or report old values", specs[name]["description"])
+                self.assertIn("only when explicitly requested", specs[name]["description"])
+            if private:
+                self.assertEqual(set(remember), {"title", "body", "kind"})
+                self.assertEqual(set(revise), {"id", "expected_version", "reason", "action", "title", "body"})
+                self.assertEqual(set(search), {"query", "include_history"})
+                self.assertEqual(set(read), {"id", "message_id", "original", "version"})
+                self.assertEqual(fields["ledger_working_memory"], {})
+                self.assertNotIn("ledger_synthesize", fields)
+            else:
+                self.assertEqual(set(search["collection"]["enum"]), store.COLLECTIONS | {""})
+                self.assertEqual(read["version"]["minimum"], 1)
+                self.assertIn("never revision or 0", read["version"]["description"])
+                self.assertIn("expected_body_length", revise)
+                for name in ("ledger_remember", "ledger_revise"):
+                    self.assertIn("Omit origin and origin_message", specs[name]["description"])
+                    self.assertIn("record ID in this Space", fields[name]["origin"]["description"])
+                    self.assertIn("Never message text", fields[name]["origin_message"]["description"])
+                for kind in ("relations", "claims"):
+                    quote = remember["knowledge"]["properties"][kind]["items"]["properties"]["quote"]
+                    self.assertIn("exact substring of body", quote["description"])
+
+    def test_invalid_arguments_are_forwarded_unchanged(self):
+        for tool, args in [
+            ("ledger_remember", dict(title="t", body="b", origin="user")),
+            ("ledger_remember", dict(title="t", body="b", knowledge={"claims": [
+                dict(entity="x", property="p", value="v", quote="mismatch")]})),
+            ("ledger_revise", dict(id=self.key, action="correct", expected_version=1, reason="r",
+                                   body="b", origin="codex", origin_message="a prompt")),
+        ]:
+            with patch.dict(os.environ, clear=True), patch.object(codex_mcp, "call", side_effect=ValueError("rejected")) as send:
+                reply = codex_mcp.respond({"id": 1, "method": "tools/call", "params": {"name": tool, "arguments": args}})
+            self.assertTrue(reply["result"]["isError"])
+            send.assert_called_once()
+            self.assertEqual(send.call_args.args[1], {**args, "space": codex_mcp.SPACE, "collection": "memories",
+                                                      "source": "codex", "deduplicate": True}
+                             if tool == "ledger_remember" else {k: v for k, v in args.items() if k != "id"})
+
     def test_scoped_result_and_read_errors(self):
         params = {"name": "mars_read", "arguments": self.args}
         request = {"method": "tools/call", "id": 2, "params": params}

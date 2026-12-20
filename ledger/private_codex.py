@@ -40,10 +40,15 @@ def private_codex(profile, client_home):
             "env": env.copy(),
         }
     hooks = {}
-    for event, timeout in (("SessionStart", 4), ("Stop", 10)):
-        if event == "Stop" and not capture:
-            continue
+    events = [("SessionStart", 4)]
+    if servers:
+        events.append(("UserPromptSubmit", 3))
+    if capture or servers:
+        events.append(("Stop", 10))
+    for event, timeout in events:
         command = shlex.join([sys.executable, "-I", "-B", str(connectors / "codex_hook.py"),
                               "--private", event])
+        if event == "Stop" and not capture:
+            command += " --schedule-only"
         hooks[event] = [{"hooks": [{"type": "command", "command": command, "timeout": timeout}]}]
     return {"env": {**env, "CODEX_HOME": str(client_home)}, "mcp_servers": servers, "hooks": hooks}

@@ -37,7 +37,7 @@ class PrivateCodex(OwnerFixture):
         self.cfg["runtime"]["sessionsRoot"] = {"codex": str(self.client / "sessions")}
         save(self.profile, self.cfg)
         plan = private_codex(self.profile, self.client)
-        self.assertEqual(list(plan["hooks"]), ["SessionStart", "Stop"])
+        self.assertEqual(list(plan["hooks"]), ["SessionStart", "UserPromptSubmit", "Stop"])
         self.assertEqual(plan["env"]["CODEX_HOME"], str(self.client))
         self.assertEqual(list(plan["mcp_servers"]), ["mars_private"])
         mcp = plan["mcp_servers"]["mars_private"]

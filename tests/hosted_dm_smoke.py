@@ -185,16 +185,79 @@ class HostedDM(unittest.TestCase):
                 self.assertEqual(self.https.call_count, 2)
         self.boot(run)
 
+    def probe(self):
+        portal = self.root / "portal"
+        portal.mkdir(exist_ok=True)
+        (portal / "index.html").write_text("fixture")
+        with patch.object(hosted, "PORTAL", portal), patch.object(hosted, "PORT", self.server.server_port), \
+                patch.object(sys, "argv", ["hosted.py", "check"]):
+            hosted.main()
+
     def test_hosted_health_before_and_after_expiry(self):
         def run():
-            portal = self.root / "portal"
-            portal.mkdir()
-            (portal / "index.html").write_text("fixture")
-            with patch.object(hosted, "PORTAL", portal), patch.object(hosted, "PORT", self.server.server_port), \
-                    patch.object(sys, "argv", ["hosted.py", "check"]):
-                hosted.main()
-                with patch.object(hosted_dm, "time", return_value=self.until):
-                    hosted.main()
+            self.probe()
+            with patch.object(hosted_dm, "time", return_value=self.until):
+                self.probe()
+        self.boot(run)
+
+    def test_hosted_health_expiry_after_response(self):
+        def run():
+            clock = self.until - 1
+            decode = json.load
+            received = []
+
+            def cross(response):
+                nonlocal clock
+                value = decode(response)
+                received.append(value)
+                clock = self.until
+                return received[0]  # Replay the original response on the next probe.
+
+            with patch.object(hosted_dm, "time", lambda: clock), patch.object(json, "load", cross):
+                self.probe()
+                self.assertEqual(len(received), 1)
+                self.assertEqual(len(received[0]["actions"]), 7)
+                # Replaying the same seven actions in a new, expired probe must fail.
+                with self.assertRaisesRegex(SystemExit, "Unexpected MARS application manifest"):
+                    self.probe()
+                self.assertEqual(received[1], manifest(ORIGIN))
+        self.boot(run)
+
+    def test_hosted_health_expiry_before_handler(self):
+        def run():
+            clock = self.until - 1
+            respond = hosted.HostedHandler.respond
+
+            def cross(handler):
+                nonlocal clock
+                if handler.path == MANIFEST_PATH:
+                    clock = self.until
+                return respond(handler)
+
+            with patch.object(hosted_dm, "time", lambda: clock), patch.object(hosted.HostedHandler, "respond", cross):
+                self.probe()
+                self.assertEqual(clock, self.until)
+        self.boot(run)
+
+    def test_hosted_health_rejects_wrong_manifest(self):
+        def run():
+            decode = json.load
+            clock = self.until - 1
+
+            def altered(response):
+                nonlocal clock
+                value = decode(response)
+                clock = self.until
+                value["actions"].pop()
+                return value
+
+            with patch.object(hosted_dm, "time", lambda: clock), patch.object(json, "load", altered), \
+                    self.assertRaisesRegex(SystemExit, "Unexpected MARS application manifest"):
+                self.probe()
+            with patch.object(hosted_dm, "time", return_value=self.until - 1), \
+                    patch.object(json, "load", return_value=manifest(ORIGIN)), \
+                    self.assertRaisesRegex(SystemExit, "Unexpected MARS application manifest"):
+                self.probe()
         self.boot(run)
 
     def test_hosted_config(self):

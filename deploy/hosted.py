@@ -120,9 +120,13 @@ def main():
     if sys.argv[1:] == ["check"]:
         connection = HTTPConnection("127.0.0.1", PORT, timeout=3)
         try:
+            # This single GET can straddle expiry. Accept only a complete manifest
+            # valid at one end of the request, without extending the receiver window.
+            before = hosted_dm.discovery(app, window)
             connection.request("GET", MANIFEST_PATH)
-            response = connection.getresponse()
-            if response.status != 200 or json.load(response) != hosted_dm.discovery(app, window):
+            with connection.getresponse() as response:
+                observed = json.load(response) if response.status == 200 else None
+            if observed != before and observed != hosted_dm.discovery(app, window):
                 raise SystemExit("Unexpected MARS application manifest")
             if os.environ.get("MARS_MODE") == "hosted":
                 connection.request("GET", "/")

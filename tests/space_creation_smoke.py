@@ -3,11 +3,14 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from pathlib import Path
 import sqlite3
+import sys
 from tempfile import TemporaryDirectory
 from threading import Event
 import unittest
 from unittest.mock import patch
 from uuid import uuid4
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from ledger.browser_spaces import BrowserSpaces
 from ledger.scoped import CatalogConnection, SpaceCatalog, save_memory

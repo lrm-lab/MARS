@@ -151,6 +151,39 @@ class TurnTests(unittest.TestCase):
                 meta, "unsupported", body="每天 14:00", id=self.key, expected_version=1, action="correct"
             )
 
+    def test_time_edit_needs_verified_read(self):
+        for alias, version in [(None, 1), ("personal", 1), (None, "rev1")]:
+            with self.subTest(alias=alias, version=version):
+                meta = self.submit("只改时间到 14:00")
+                args = dict(id=self.key, action="correct", expected_version=version)
+                if alias:
+                    args["space"] = alias
+                self.check(meta, "unsupported", body="14:00", **args)
+                self.read(meta, alias=alias, version="rev2" if isinstance(version, str) else 2)
+                self.check(meta, "unsupported", body="14:00", **args)
+                for extra in [
+                    {"truncated": True}, {"next_body_offset": 100}, {"body_length": 100},
+                    {"body_offset": 1}, {"args": {"version": version}}, {"args": {"body_offset": 1}},
+                ]:
+                    self.read(meta, alias=alias, version=version, **extra)
+                    self.check(meta, "unsupported", body="14:00", **args)
+                self.read(meta, alias=alias, version=version)
+                self.check(meta, "lost", body="14:00", **args)
+                self.check(meta, "ok", body="每天 14:00", **args)
+                self.check(meta, "unsupported", body="14:00", **args)
+                self.check(None, "unavailable", body="14:00", **args)
+
+    def test_read_rule_is_limited_to_time_edits_that_can_inherit(self):
+        args = dict(id=self.key, action="correct", expected_version=1)
+        meta = self.submit("只改时间到 14:00")
+        self.check(meta, "ok", body="14:00")
+        self.handler.return_value = dict(id=self.key, version=1, title="训练", body="09:00")
+        self.rpc(meta, "ledger_read", {"id": self.key})
+        self.check(meta, "ok", body="14:00", **args)
+        self.check(self.submit("调整训练地点"), "ok", body="操场", **args)
+        self.check(self.submit("改为每周五 14:00"), "ok", body="每周五 14:00", **args)
+        self.check(self.submit("取消每天，改为周五 14:00"), "ok", body="周五 14:00", **args)
+
     def test_private_revision_and_withdraw(self):
         meta = self.submit("只改时间到 14:00")
         self.read(meta, version="r1")

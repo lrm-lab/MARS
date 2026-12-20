@@ -150,6 +150,61 @@ class HostedDM(unittest.TestCase):
     def developer(self):
         return self.token(sub=self.dev, conversation=dict(kind="dm", id=self.dev_dm))
 
+    def test_owner_facts_respect_dm_source(self):
+        def run():
+            self.confirm()
+            path = f"/{self.space}/entries"
+            def draft(hour):
+                return dict(self.note, body="周报的时间是"+hour)
+            product = self.call(data=draft("09:00"))["id"]
+            dev = self.call(token=self.developer(),data=draft("10:00"))["id"]
+            mine = self.web(path,dict(title="Weekly",body=draft("08:00")["body"],request_id=str(uuid4())))["id"]
+            def review(key, payload, expect=200):
+                return self.web(path+"/"+key+"?review",payload,expect)
+            def check(key, head, purpose, values, until=""):
+                for axis in ("recorded","event"):
+                    if until and axis=="event":
+                        continue
+                    t = review(key,dict(action="timeline",axis=axis,head=head,offset=0,until=until))
+                    self.assertEqual((t["purpose"],t["total"]), (purpose,1))
+                    fact = t["items"][0]
+                    self.assertEqual(set(fact["values"]),set(values))
+                    self.assertEqual(fact["disputed"],len(values)>1)
+                return fact
+            check(product,1,"product",["09:00"])
+            check(dev,1,"development",["10:00"])
+            check(mine,1,"owner",["08:00"])
+            stamp = self.web(path+"/"+mine)["updated_at"]
+            self.call(suffix="/"+product,data=dict(action="correct",expected_version=1,
+                      reason="Later",title="New",body=draft("11:00")["body"]))
+            check(product,2,"product",["11:00"])
+            check(product,2,"product",["09:00"],stamp)
+            check(dev,1,"development",["10:00"])
+            code, _ = exchange(self.host,dm.ENTRIES,self.token(),draft("12:00"),
+                               headers={"Idempotency-Key":str(uuid4())})
+            self.assertEqual(code,200)
+            fact = check(product,2,"product",["11:00","12:00"])
+            self.assertEqual(len(fact["conflicts"]),1)
+            pair = fact["conflicts"][0]
+            choice = dict(head=2,conflict=pair["id"],revision=pair["revision"],resolution="newer_current")
+            review(dev,dict(choice,head=1,action="preview"),409)
+            preview = review(product,dict(choice,action="preview"))
+            review(product,dict(choice,action="resolve",confirmation=preview["confirmation"]))
+            check(product,2,"product",["12:00"])
+            check(dev,1,"development",["10:00"])
+            check(mine,1,"owner",["08:00"])
+            before = review(product,dict(action="compare",head=2,version=1))
+            self.assertEqual(before["purpose"],"product")
+            restore = dict(action="restore",head=2,version=1,confirmation=before["confirmation"])
+            review(product,dict(restore,source="development"),400)
+            self.assertEqual(review(product,restore)["version"],3)
+            row = self.call(suffix="/"+product)
+            self.assertEqual((row["title"],row["body"],row["scope"]),("Weekly",draft("09:00")["body"],"product"))
+            self.call(404,token=self.developer(),suffix="/"+product)
+            check(product,3,"product",["09:00","12:00"])
+            check(dev,1,"development",["10:00"])
+        self.pair(run)
+
     def test_pair_owner_only_and_no_implicit_grants(self):
         def run():
             self.call(403, data=self.note)

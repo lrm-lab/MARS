@@ -15,16 +15,22 @@ def direct(row):
 
 
 class PersonalFacts(Knowledge):
+    def __init__(self, store, source):
+        super().__init__(store)
+        # Partition before alias resolution, claim grouping and replay. Two bindings
+        # with the same display purpose need not represent the same conversation.
+        self.source = source
+
     def read(self, space, *, active_only=False, connection=None, axis="event", cutoff=""):
         # Start with live, owner-visible notes only. A withdrawn note disappears on both axes.
         rows = connection.execute("""SELECT e.*, p.metadata,
             (SELECT v.snapshot FROM versions v WHERE v.entry=e.id AND v.change_time>?
              ORDER BY v.revision LIMIT 1) AS prior
             FROM entries e LEFT JOIN knowledge_profiles p ON p.entry=e.id AND p.stamp=e.updated_at
-            WHERE e.space=? AND e.collection='memories'
+            WHERE e.space=? AND e.source=? AND e.collection='memories'
               AND EXISTS (SELECT 1 FROM scoped_creates c WHERE c.entry=e.id)
               AND NOT EXISTS (SELECT 1 FROM consolidated_memories d WHERE d.duplicate=e.id)
-            ORDER BY e.created_at,e.id""", (cutoff if axis == "recorded" and cutoff else None, space))
+            ORDER BY e.created_at,e.id""", (cutoff if axis == "recorded" and cutoff else None, space, self.source))
         items = []
         for row in rows:
             if not direct(row):
@@ -42,9 +48,9 @@ class PersonalFacts(Knowledge):
         return self.collect(items, axis, cutoff)
 
 
-def snapshot(store, db, key, number):
+def snapshot(store, db, key, number, source):
     item = revisions.read_version(store, "default", key, number, connection=db)
-    if not direct(item):
+    if not direct(item) or item["source"] != source:
         raise KeyError(key)
     return {k: item[k] for k in ("version", "title", "body", "recorded_from", "recorded_until")}
 
@@ -70,13 +76,16 @@ def review(viewer, space, key, data):
                             WHERE space=? AND issuer=? AND workspace=? AND member=? FOR SHARE""",
                             (space, *viewer.owner)).fetchone():
                         raise KeyError(space)
-            if not direct(store.need_entry(db, key)) or not db.execute(
+            note = store.need_entry(db, key)
+            if not direct(note) or not db.execute(
                     "SELECT 1 FROM scoped_creates WHERE entry=?", (key,)).fetchone():
                 raise KeyError(key)
             head = revisions.version_number(db, key)
             if head != data["head"]:
                 raise revisions.Conflict("Reload the current note")
-            context = [viewer.owner, space, key, head]
+            source = note["source"]
+            purpose = source.split("-")[1] if source.startswith("dm-") else source or "owner"
+            context = [viewer.owner, space, key, head, source]
 
             def seal(*values):
                 return hmac.digest(catalog.preview_key, json.dumps([context, *values]).encode(), "sha256").hex()
@@ -94,18 +103,18 @@ def review(viewer, space, key, data):
                 number = data.get("version")
                 if set(data) != fields or type(number) is not int or not 1 <= number < head:
                     raise ValueError("Choose an earlier version")
-                old = snapshot(store, db, key, number)
-                current = snapshot(store, db, key, head)
+                old = snapshot(store, db, key, number, source)
+                current = snapshot(store, db, key, head, source)
                 token = seal("restore", old, current)
                 if action == "compare":
-                    return dict(previous=old, current=current, confirmation=token)
+                    return dict(purpose=purpose, previous=old, current=current, confirmation=token)
                 confirm(token)
                 return revisions.revise(store, "default", key, dict(
                     action="correct", title=old["title"], body=old["body"], expected_version=head,
                     expected_body_length=len(current["body"]), reason=f"Owner restored title and body from v{number}"),
                     client="personal-web", scoped=True, connection=db)
 
-            facts = PersonalFacts(store)
+            facts = PersonalFacts(store, source)
             if action == "timeline" and data.keys() == {"head", "action", "axis", "until", "offset"}:
                 axis, offset = data["axis"], data["offset"]
                 if type(offset) is not int or not 0 <= offset <= 100000:
@@ -116,11 +125,11 @@ def review(viewer, space, key, data):
                 if axis == "recorded" and cutoff:
                     row = db.execute("""SELECT revision FROM versions WHERE entry=? AND change_time>?
                         ORDER BY revision LIMIT 1""", (key, cutoff)).fetchone()
-                    selected = snapshot(store, db, key, row[0] if row else head)
+                    selected = snapshot(store, db, key, row[0] if row else head, source)
                     if selected["recorded_from"] > cutoff:
-                        return dict(items=[], total=0, selected=None)
+                        return dict(items=[], total=0, selected=None, purpose=purpose)
                 page = facts.timeline("default", entry=key, axis=axis, until=cutoff, offset=offset, connection=db)
-                return dict(page, selected=selected)
+                return dict(page, selected=selected, purpose=purpose)
 
             if action in ("preview", "resolve"):
                 fields = {"action", "head", "conflict", "resolution", "revision"}

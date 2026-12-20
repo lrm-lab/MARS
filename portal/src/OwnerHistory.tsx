@@ -5,13 +5,14 @@ type Props = Pick<PanelProps,'request'|'t'> & {
   path:string; head:number; saved:()=>void; denied:(error:unknown)=>void
 }
 type Version = {title:string;body:string;version:number;recorded_from:string}
-type Comparison = {previous:Version; current:Version; confirmation:string}
+type Purpose = 'owner'|'coforge-dm'|'product'|'development'
+type Comparison = {purpose:Purpose;previous:Version; current:Version; confirmation:string}
 type Decision = 'newer_current'|'older_current'|'separate_contexts'|'open'
 type Side = {value:string;title:string;id:string}
 type Conflict = {id:string;revision:string;resolution:Decision;older:Side;newer:Side}
 type Event = Side & {recorded_at:string;event_time:string;status:'current'|'historical'|'disputed';quote:string}
 type Fact = {id:string;entity:string;property:string;scope:string;events:Event[];conflicts:Conflict[];disputed:boolean}
-type Timeline = {selected?:Version;items:Fact[];total:number}
+type Timeline = {purpose:Purpose;selected?:Version;items:Fact[];total:number}
 type Choice = {conflict:string;resolution:Decision;revision:string}
 type Preview = {values:string[];disputed:boolean;confirmation:string}
 
@@ -45,6 +46,11 @@ function Review({path,head,t,request,denied,saved,close}:Props & {close:()=>void
   const [error,setError]=useState('')
   const send=<T,>(data:object,signal?:AbortSignal)=>request<T>(path+'?review',{
     method:'POST',signal,body:JSON.stringify({...data,head})})
+  const purpose = view==='versions'?comparison?.purpose:page?.purpose
+  const purposes = {
+    owner:t('本人记录','Owner notes'), 'coforge-dm':t('个人私信','Personal DM'),
+    product:t('产品 Agent','Product Agent'), development:t('开发 Agent','Development Agent'),
+  }
   const labels = {
     newer_current:t('采用较新判断','Use newer'), older_current:t('采用较早判断','Use earlier'),
     separate_contexts:t('分别适用','Separate contexts'), open:t('撤销裁决','Undo decision')
@@ -116,6 +122,8 @@ function Review({path,head,t,request,denied,saved,close}:Props & {close:()=>void
       {head>1 && <button disabled={busy} aria-pressed={view==='versions'} onClick={()=>setView('versions')}>{t('逐版比较','Compare versions')}</button>}
       <button disabled={busy} aria-pressed={view==='facts'} onClick={()=>setView('facts')}>{t('事实演进','Fact timeline')}</button>
     </div>
+    {purpose && <p className="history-purpose">{t('适用范围','Scope')} · <b>{purposes[purpose]}</b>
+      {t('，仅比较同一来源的事实。',' · Only facts from this source are compared.')}</p>}
     {error && <p role="alert">{error}</p>}
     {busy && <p role="status">{t('正在核对…','Checking…')}</p>}
     {view==='versions' ? <>

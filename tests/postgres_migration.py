@@ -73,7 +73,7 @@ class Migration(unittest.TestCase):
             self.assertTrue(entered.wait(10))
             with closing(cat.connect()) as other, other:
                 other.execute("BEGIN IMMEDIATE")
-                good = cat.insert_space(other,"w","user","other")
+                good = cat.insert_space(other,"w","user","concurrent")
                 records[good] = write(good)
                 proceed.set()
                 sleep(5.2)  # Longer than SQLite's original writer timeout.

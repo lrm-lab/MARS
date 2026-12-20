@@ -17,6 +17,10 @@ GUIDANCE = ("Memory Ledger is available through its MCP tools. Search when a tas
 
 def main():
     event = json.load(sys.stdin)
+    # A dedicated hook must stay private even when a host drops its selector.
+    if "--private" in sys.argv[1:] and not os.environ.get("MARS_PRIVATE_STARTUP"):
+        print("{}")
+        return
     if os.environ.get("MARS_CLOUD_PERSONAL") == "1" and "MARS_PRIVATE_STARTUP" not in os.environ:
         print("{}")
         return

@@ -99,6 +99,8 @@ def main():
         elif args.command == "import-history":
             return import_history(args)
         elif args.command == "codex-hooks":
+            if "MARS_PRIVATE_STARTUP" in os.environ:
+                raise ValueError("Use dedicated private Codex hooks for this Agent")
             print(configure_codex(args.home))
             print(shlex.join(["codex", "mcp", "add", "memory-ledger", "--", sys.executable,
                               str(ROOT / "connectors/codex_mcp.py")]))

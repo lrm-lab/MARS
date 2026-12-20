@@ -63,7 +63,7 @@ def choose_connection(cmd, args):
                   json.dumps(selected.endpoint), selected.spaces["personal"][0])
         return
     flags = ("--connection", "--personal-write-profile", "--cloud-profile", "--published-profile")
-    if (args[:1] != ["--connection"] or len(args) < 2 or "MARS_PRIVATE_STARTUP" in os.environ
+    if (args[:1] != ["--connection"] or len(args) < 2
             or any(arg.split("=", 1)[0] in flags for arg in args[1:])):
         sys.exit("Choose exactly one --connection ID outside managed sessions")
     try:
@@ -82,6 +82,11 @@ def choose_connection(cmd, args):
 
 def main():
     cmd, *args = sys.argv[1:] or ["--help"]
+    if "MARS_PRIVATE_STARTUP" in os.environ and cmd in ("pi", "codex", "codex-hooks"):
+        sys.exit("Personal client settings are unavailable in private mode. Use the dedicated Agent launcher.")
+    if cmd == "codex":
+        print("One run only. Existing user MCP servers and trusted hooks may also run. "
+              "Check for duplicate memory_ledger and automatic capture.", file=sys.stderr)
     if cmd == "connections":
         return choose_connection(cmd, args)
     if cmd in ("pi", "codex") and any(arg.split("=", 1)[0] == "--connection" for arg in args):
@@ -97,8 +102,6 @@ def main():
         os.execv(sys.executable, [sys.executable, "-B", str(ROOT / "connectors/scoped_mcp.py"),
                                   "--pair-write", *args])
     elif cmd in ("pi", "codex") and args[:1] == ["--personal-write-profile"]:
-        if "MARS_PRIVATE_STARTUP" in os.environ:
-            sys.exit("Use one personal write profile outside a managed Agent session")
         path = Path(args[1]).expanduser().absolute()
         try:
             from ledger.protocol import space_credential
@@ -169,6 +172,12 @@ def main():
         home = Path(os.environ.get("CODEX_HOME", Path.home() / ".codex"))
         base = shlex.join([str(Path.home() / ".local/bin/mars"), "_hook"])
         print(configure_codex(home, base=base, remove=args == ["remove"]))
+        if args == ["install"]:
+            print("Persistent in this CODEX_HOME. Trusted hooks can inject and capture even without MCP. "
+                  "Do not share this directory with Agents.", file=sys.stderr)
+        else:
+            print("Only unchanged installer hooks are removed. Existing MCP servers and other hooks remain.",
+                  file=sys.stderr)
     elif cmd == "_hook":
         from connectors.codex_hook import main as hook
         sys.argv = ["mars _hook", *args]

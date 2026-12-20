@@ -163,6 +163,16 @@ class TurnGuard:
             self.verdict = schedule.check_snapshot(
                 self.intent, title=args.get("title"), body=args.get("body"), prior=prior
             )
+            # Like Pi, distinguish an unverified time edit from a new one-off event.
+            if (
+                edit
+                and self.verdict == "ok"
+                and prior is None
+                and self.intent["can_keep"]
+                and self.intent["time_only"]
+            ):
+                self.verdict = "unsupported"
+                raise ValueError("Read the current record before changing its time to preserve recurrence.")
             if self.verdict in schedule.ERRORS:
                 raise ValueError(schedule.ERRORS[self.verdict])
         result = call(name, args)
@@ -175,12 +185,14 @@ class TurnGuard:
             and isinstance(alias, (str, type(None)))
             and set(args) <= {"space", "id", "body_offset"}
             and not args.get("body_offset")
+            and not result.get("body_offset")
             and not result.get("truncated")
             and not result.get("next_body_offset")
             and result.get("collection", "memories") == "memories"
             and type(result.get("version")) in (str, int)
             and isinstance(result.get("title"), str)
             and isinstance(result.get("body"), str)
+            and ("body_length" not in result or result["body_length"] == len(result["body"]))
         ):
             if len(self.reads) >= 64:
                 self.reads.pop(next(iter(self.reads)))

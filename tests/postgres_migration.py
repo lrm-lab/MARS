@@ -49,6 +49,32 @@ class Migration(unittest.TestCase):
         self.root = Path(self.enterContext(TemporaryDirectory()))
         self.dsn = self.enterContext(database())
 
+    def test_import_after_failed_sqlite_creation(self):
+        import sqlite3
+        from space_creation_smoke import fail_at, inventory
+        for mode in ("new", "manual", "existing"):
+            root = self.root/mode
+            catalog = SpaceCatalog(root)
+            viewer = owner(catalog)
+            old = viewer.create(dict(name="Existing"))["space"] if mode == "existing" else None
+            fail_at(catalog, "browser_personal_spaces" if mode == "manual" else "browser_personal_defaults")
+            def create():
+                if mode == "manual":
+                    return viewer.create(dict(name="Group", kind="shared"))["space"]
+                return viewer.personal_home()["default_space"]
+            with self.assertRaises(sqlite3.IntegrityError):
+                create()
+            self.assertEqual(inventory(catalog), ({old} if old else set(),)*2)
+            with database() as fresh:
+                self.assertEqual(migrate(fresh,"import",root), migrate(fresh,"verify",root))
+            with closing(catalog.connect()) as db:
+                db.execute("DROP TRIGGER fail")
+            key = create()
+            self.assertEqual(create(), key)
+            self.assertEqual(inventory(catalog), ({key},)*2)
+            with database() as fresh:
+                self.assertEqual(migrate(fresh,"import",root), migrate(fresh,"verify",root))
+
     def test_personal_upgrade_preserves_legacy_and_default(self):
         migrate(self.dsn, "init", self.root)
         with psycopg.connect(self.dsn) as db:

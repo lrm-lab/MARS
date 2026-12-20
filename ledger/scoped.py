@@ -106,6 +106,45 @@ def digest(value):
     return sha256(value.encode()).hexdigest()
 
 
+class CatalogConnection(sqlite3.Connection):
+    """Track only stores created by this catalog transaction, never scan other directories."""
+    created = None
+
+    def reserve(self, space, path):
+        # Refuse to adopt or clean an old directory, even if it is empty.
+        path.parent.mkdir(mode=0o700)
+        if self.created is None:
+            self.created = {}
+        self.created[space] = path
+
+    def __exit__(self, kind, value, traceback):
+        created, self.created = self.created, None
+        try:
+            result = super().__exit__(kind, value, traceback)
+        except BaseException:
+            # A deferred constraint or I/O error can surface at commit.
+            if created and not self.in_transaction:
+                self.cleanup(created)
+            raise
+        if kind is not None and created:
+            self.cleanup(created)
+        return result
+
+    def cleanup(self, created):
+        # The writer lock was released by rollback. Recheck under a fresh lock,
+        # including for a concurrent retry that may already have committed.
+        self.execute("BEGIN IMMEDIATE")
+        try:
+            for space, path in created.items():
+                if self.execute("SELECT 1 FROM spaces WHERE id=?", (space,)).fetchone():
+                    continue
+                for suffix in ("-shm", "-wal", "-journal", ""):
+                    path.with_name(path.name + suffix).unlink(missing_ok=True)
+                path.parent.rmdir()
+        finally:
+            self.rollback()
+
+
 class SpaceCatalog:
     personal_accounts = frozenset()
     invite_groups = frozenset()
@@ -131,7 +170,7 @@ class SpaceCatalog:
             db.executescript(BROWSER_SPACE_SCHEMA)
 
     def connect(self):
-        db = sqlite3.connect(self.path, timeout=5)
+        db = sqlite3.connect(self.path, timeout=5, factory=CatalogConnection)
         db.row_factory = sqlite3.Row
         db.execute("PRAGMA foreign_keys=ON")
         return db
@@ -197,7 +236,10 @@ class SpaceCatalog:
         return space
 
     def initialize_space(self, db, space):
-        store = Store(self.memory_path(space))
+        path = self.memory_path(space)
+        if db is not None:  # Offline restore builds its own disposable staging directory.
+            db.reserve(space, path)
+        store = Store(path)
         with store.connect(write=True) as records:
             records.execute(REQUEST_SCHEMA)
 

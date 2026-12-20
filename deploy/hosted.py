@@ -16,7 +16,7 @@ from ledger.coforge_app import APP_PREFIX, MANIFEST_PATH, manifest
 from ledger.coforge_identity import CoForgeVerifier
 from ledger.coforge_login import BrowserLogin, CALLBACK, LOGIN, LOGOUT, SESSION
 from ledger.scoped import (BROWSER_SPACES_ROUTE, HOSTED_STATIC, PUBLISHED_ROUTE, TASK_RECALL_ROUTE,
-                           SpaceCatalog, ScopedHandler)
+                           RequestError, SpaceCatalog, ScopedHandler)
 
 PORTAL = ROOT / "portal" / "dist"
 ASSET = re.compile(r"/app/assets/([a-zA-Z0-9_-]+\.(js|css))")
@@ -68,6 +68,11 @@ class HostedHandler(ScopedHandler):
                 return
             self.result(200, filename.read_bytes(), mime)
             return
+        # The older inventory and private trial do not implement managed Agent consent.
+        catalog = self.server.catalog
+        if catalog.agent_status is not catalog.LEGACY and (
+                path == "/v1/agent-shared-spaces" or path.startswith(staging_private.PREFIX)):
+            raise RequestError(403, "Unavailable for managed Agents")
         if path.startswith(delegated_dm.PREFIX):
             receiver = getattr(self.server, "hosted_dm_receiver", None)
             if receiver is None and self.server.server_address[0] == "127.0.0.1":
@@ -112,7 +117,7 @@ def open_catalog(directory, verifier):
         raise SystemExit("Hosted PostgreSQL unavailable or not initialized") from None
 
 
-def main():
+def main(*, agent_status=SpaceCatalog.LEGACY):
     app = manifest(os.environ["APP_ORIGIN"])
     trial = staging_private.configure(os.environ, app)
     personal_accounts = personal_devices.configure(os.environ, app)
@@ -156,6 +161,7 @@ def main():
         raise SystemExit("Expected hosted or registration mode")
     os.umask(0o077)
     catalog = open_catalog("/data", verifier)
+    catalog.agent_status = agent_status
     if "MARS_DEFAULT_PERSONAL" in os.environ:
         if not login or os.environ["MARS_DEFAULT_PERSONAL"] != "enabled" or not catalog.has_default_table:
             raise SystemExit("Personal defaults require hosted mode and offline add-personal")

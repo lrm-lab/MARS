@@ -85,6 +85,7 @@ def redeem(catalog, identity, data, key):
         raise ValueError("Expected an invitation and idempotency key")
     issuer, workspace, agent = identity
     space, invite = data["space"], data["invite"]
+    catalog.agent_limits(identity, space)
     if space not in catalog.invite_groups:
         raise KeyError(space)
     # The invitation is the natural operation ID, including retries with a fresh CLI key.
@@ -102,4 +103,5 @@ def redeem(catalog, identity, data, key):
         if not row["claimed"]:
             db.execute("UPDATE browser_agent_invites SET claimed=1 WHERE invite=?", (invite,))
             db.execute("INSERT INTO browser_app_readers(space,member) VALUES (?,?)", (space, agent))
+        catalog.agent_limits(identity, space)
         return {"space": space, "member": agent, "kind": "app_agent", "role": "read", "published_only": True}

@@ -58,6 +58,78 @@ class Invitations(unittest.TestCase):
         for p in (self.search, self.read):
             self.assertEqual(exchange(self.host, p, token)[0], 403)
 
+    def test_managed_app_requires_install_enable_selection_and_grant(self):
+        catalog = self.ctx.catalog
+        catalog.graph_groups = {self.group}
+        graph = self.listing + "/" + self.group + "/graph"
+        state = dict(issuer=login.ISSUER, client_id=login.APP, workspace_id="workspace-a",
+                     agent_id=self.agent, installed=True, enabled=False, spaces={self.group: "read"})
+        catalog.agent_status = lambda **subject: state
+        invite = self.create()
+        self.assertEqual(self.join(invite)[0], 403)
+        self.owner(self.members, dict(self.grant, member=self.peer))
+        headers = {"X-MARS-Member": self.agent, "X-MARS-Workspace": "workspace-a"}
+        def denied(token):
+            for path in (self.listing, self.search, self.read, graph):
+                code, result = exchange(self.host, path, token, headers=headers)
+                self.assertIn(code, (403, 503))
+                self.assertEqual(set(result), {"error"})
+        denied(self.a)
+        state.update(installed=False, enabled=True)
+        denied(self.a)
+        state.update(installed=True)
+        self.denied(self.a)  # Even an enabled Agent needs an explicit grant.
+        self.assertEqual(self.join(invite)[0], 200)
+        self.owner(f"/{self.other}/members", self.grant)
+        self.assertEqual([x["id"] for x in exchange(self.host, self.listing, self.a)[1]["items"]], [self.group])
+        self.assertEqual(exchange(self.host, self.listing+"/"+self.other+"/entries", self.a)[0], 403)
+        self.assertEqual(exchange(self.host, self.read, self.a)[1]["body"], self.draft["body"])
+        self.assertEqual(exchange(self.host, graph, self.a)[0], 200)
+        denied(self.b)  # A response for a different principal must not apply.
+        denied(self.ctx.app_token(self.agent, "elsewhere"))
+        state.update(agent_id=self.peer, enabled=False)
+        denied(self.b)
+        state.update(agent_id=self.agent, enabled=True, spaces={self.group: "write"})
+        self.assertEqual(exchange(self.host, self.search, self.a, self.draft)[0], 404)
+        state.update(enabled=False)
+        denied(self.a)
+        state.update(enabled=True)
+        self.owner(self.members, dict(self.grant, role=None, expected_role="read"))
+        self.denied(self.a)
+        self.assertEqual(self.join(invite)[0], 404)
+
+    def test_managed_status_fails_closed_and_rechecks_reads(self):
+        catalog = self.ctx.catalog
+        self.owner(self.members, self.grant)
+        def read(code):
+            actual, reply = exchange(self.host, self.read, self.a)
+            self.assertEqual(actual, code)
+            if code != 200:
+                self.assertEqual(set(reply), {"error"})
+        for update in ({"issuer": "other"}, {"client_id": "other"}, {"agent_id": self.peer},
+                       {"enabled": 1}, {"installed": "true"}, {"spaces": {self.group: "admin"}}):
+            catalog.agent_status = lambda **subject: dict(
+                {**subject, "enabled": True, "installed": True, "spaces": {self.group: "read"}}, **update)
+            read(503)
+        catalog.agent_status = None
+        read(503)
+        def unavailable(**subject):
+            raise TimeoutError
+        catalog.agent_status = unavailable
+        read(503)
+        catalog.graph_groups = {self.group}
+        for path in (self.listing, self.search, self.listing+"/"+self.group+"/graph"):
+            self.assertEqual(exchange(self.host, path, self.a)[0], 503)
+        for path in ("/v1/agent-shared-spaces", APP_PREFIX+"/private/recall"):
+            self.assertEqual(exchange(self.host, path, self.a)[0], 403)
+        decisions = iter((True, False))
+        def during_read(**subject):
+            return dict(subject, installed=True, enabled=next(decisions), spaces={self.group: "read"})
+        catalog.agent_status = during_read
+        read(403)
+        catalog.agent_status = catalog.LEGACY
+        read(200)
+
     def test_selected_agent_only_and_independent_revoke(self):
         invite = self.create()
         self.assertEqual(self.create(), invite)

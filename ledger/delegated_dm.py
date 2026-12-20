@@ -82,6 +82,9 @@ class LocalReceiver:
             raise RequestError(403, "Personal access denied")
         if not isinstance(status, dict) or status.keys() != {"active"} or status["active"] is not True:
             raise RequestError(503, "Delegation status unavailable")
+        if records is not None:
+            # Re-read after delegation status I/O, before the final local grant locks.
+            catalog.agent_limits(scope[:3], space, write=True)
         final = self.pair and records is not None
         with (catalog.dm_commit_view(space, records, locks) if final else catalog.catalog_view(space, records)) as db:
             if final:
@@ -126,6 +129,7 @@ class LocalReceiver:
         def check(*, records=None, locks=None):
             self.check(catalog, scope, space, jti, context, expires, records=records, locks=locks)
 
+        catalog.agent_limits(scope[:3], space, write=handler.command == "POST")
         if handler.command == "GET":
             check()
             store = catalog.store(space)
@@ -140,6 +144,7 @@ class LocalReceiver:
             finally:
                 # An expired turn must not disclose even the existence of a missing row.
                 check()
+            catalog.agent_limits(scope[:3], space)
             current = personal_devices.snapshot(store, space, key, query, source, shared)
             if self.pair:
                 with closing(catalog.connect()) as db:

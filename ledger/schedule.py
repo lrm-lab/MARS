@@ -28,7 +28,7 @@ ERRORS = {
 }
 
 
-# Ignore only a complete, unambiguous statement of a finished cancellation.
+# Match whole explanatory clauses, not arbitrary text around a frequency.
 # Never erase a second arrangement, a question or a conditional cancellation.
 _RATE = r"每(?:天|日|个?月|个?周[一二三四五六日天]?|星期[一二三四五六日天]?)"
 _OLD = rf"(?:原(?:来|有)?的?\s*)?{_RATE}\s*(?:的)?(?:重复(?:的?提醒)?|提醒|安排|训练|计划)?"
@@ -38,15 +38,27 @@ _OLD_SLOT = (
     r"原(?P<rate>每天|每日|每个?月|每个?周|每星期)(?:[一二三四五六日天])?"
     rf"\s*{_TIME.pattern}\s*(?:(?:至|到|[-–—~～])\s*{_TIME.pattern})?\s*的\s*(?P=rate)提醒"
 )
-_CANCELLED_NOTE = re.compile(
-    rf"(?:^|(?<=[，,。；;、（(\n]))[ \t]*(?:(?:{_OLD}|{_OLD_SLOT})\s*已(?:经)?取消"
-    rf"|(?:已(?:经)?)?取消\s*{_OLD}|不(?:再)?{_RATE}重复)"
-    r"[ \t]*(?=$|[，,。；;、）)\n])"
+
+def _note(pattern):
+    return re.compile(r"(?:^|(?<=[，,。；;、（(\n]))[ \t]*(?:" + pattern +
+                      r")[ \t]*(?=$|[，,。；;、）)\n])")
+
+
+_CANCELLED_NOTE = _note(
+    rf"(?:{_OLD}|{_OLD_SLOT})\s*已(?:经)?取消|(?:已(?:经)?)?取消\s*{_OLD}"
+    rf"|不(?:再)?(?:使用|采用|沿用|按|设置|安排)?\s*{_RATE}\s*(?:的)?(?:重复(?:的?提醒)?|提醒|安排|计划)"
+)
+# Lack of evidence is not a cancellation. Keep any verified current frequency
+# on a time-only edit even if a different frequency is explicitly unknown.
+_UNKNOWN_NOTE = _note(
+    rf"(?:未(?:曾)?|没有)(?:明确)?(?:说明|注明|提及|指定|确认|给出|提到)\s*"
+    rf"(?:是否(?:为|按|是|需要)?|有无)?\s*{_OLD}"
+    rf"|(?:是否(?:为|按|是)?\s*)?{_OLD}\s*(?:尚)?(?:未知|不明|未定|未明确|未说明|未注明|未确认)"
 )
 
 
 def _current(text):
-    return _CANCELLED_NOTE.sub("", text or "")
+    return _CANCELLED_NOTE.sub("", _UNKNOWN_NOTE.sub("", text or ""))
 
 
 def frequencies(text):
@@ -101,9 +113,8 @@ def _single_intent(prompt):
     if not isinstance(prompt, str) or not prompt.strip():
         return None
     text = _facts(prompt)
-    current = _current(text)
-    cancel = current != text or bool(_CANCEL.search(text))
-    text = current
+    cancel = bool(_CANCELLED_NOTE.search(text) or _CANCEL.search(text))
+    text = _current(text).strip("，,。；;、\n ")
     segments = _REPLACE.split(text)
     target = segments[-1]
     # Only positive mentions count. A trailing cancellation is about the

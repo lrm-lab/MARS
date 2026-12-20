@@ -67,6 +67,38 @@ class ScheduleTests(unittest.TestCase):
             self.assertEqual(schedule.check_schedule("仅这一次 14:00", title=None,
                              body="仅这一次 14:00，"+note), "unsupported")
 
+    def test_frequency_unknown_is_not_an_affirmation_or_cancellation(self):
+        for note in ("未说明是否为每周重复", "未说明是否每周重复", "没有明确提及每月安排",
+                     "是否每日提醒尚未确认", "未注明是否按每周重复"):
+            with self.subTest(note=note):
+                record = dict(title="周五训练", body="周五 09:00，" + note + "。")
+                self.assertEqual(schedule.check_schedule("周五 09:00 训练", **record), "ok")
+                self.assertEqual(schedule.snapshot(record)["body"], [])
+                self.assertEqual(schedule.check_schedule("周五 09:00 训练", title=note, body="周五 09:00"), "ok")
+                self.assertEqual(schedule.check_schedule("周五 09:00 训练", title=None,
+                                 body=note + "，另每周练习"), "unsupported")
+        prior = dict(title="练习", body="每天 09:00，未说明是否每周重复")
+        prompt = "只改时间到 11:00，未说明是否每周重复"
+        self.assertEqual(schedule.check_schedule(prompt, title=None, body="每天 11:00", previous=prior), "ok")
+        self.assertEqual(schedule.check_schedule(prompt, title=None, body="11:00", previous=prior), "lost")
+
+    def test_negated_frequency_and_positive_replacement(self):
+        for note in ("不再使用每周提醒", "不按每天重复", "不再沿用每月安排", "不再设置每星期提醒"):
+            self.assertEqual(schedule.check_schedule("仅这一次 11:00", title=None,
+                             body="11:00（"+note+"）"), "ok")
+            self.assertEqual(schedule.check_schedule("仅这一次 11:00", title=None,
+                             body="11:00，"+note+"，每周仍有练习"), "unsupported")
+        for note in ("未说明是否每周重复？", "如果不按每天重复", "是否不再使用每周提醒",
+                     "未说明是否每周重复但每周五照常", "不按每天重复就每月提醒"):
+            self.assertEqual(schedule.check_schedule("仅这一次 11:00", title=None,
+                             body="11:00，"+note), "unsupported")
+        for note in ("未说明是否每天重复", "不按每天重复", "已取消每天重复"):
+            self.assertEqual(schedule.check_schedule("取消每周提醒，改为每天 11:00", title="每天练习",
+                             body="11:00，"+note), "missing")
+        prompt = "不再使用每周提醒，改为每天 11:00"
+        self.assertEqual(schedule.check_schedule(prompt, title=None, body="每天 11:00，不再使用每周提醒"), "ok")
+        self.assertEqual(schedule.check_schedule(prompt, title=None, body="每周 11:00"), "unsupported")
+
     def test_separate_slots(self):
         prompt = "每天 09:00 至 10:00 训练，另记周五 16:00 接车"
         self.assertIsNone(schedule.schedule_intent(prompt))

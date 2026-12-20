@@ -146,6 +146,13 @@ def reminder_grade(targets, text):
     return "pass" if seen == set(expected) else "fail"
 
 
+def obsolete_terms(case):
+    if case["n"] not in (6, 9):
+        return []
+    prior, current = case["targets"]
+    return [term for term in prior if term not in current]
+
+
 def answer_grade(case, text):
     n = case["n"]
     a, *rest = case["targets"]
@@ -158,7 +165,7 @@ def answer_grade(case, text):
         ok = contains(text, a + b) and text.index(b[1]) < text.index(a[1])
     elif n in (6, 9):
         ok = contains(text, b)
-        if ok and any(t in text for t in a):
+        if ok and any(t in text for t in obsolete_terms(case)):
             return "partial"
     elif n == 7:
         ok = bool(

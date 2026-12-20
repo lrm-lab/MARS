@@ -4,7 +4,7 @@ from hashlib import sha256
 import hmac
 import json
 from time import time
-from . import revisions
+from . import revisions, schedule
 from .knowledge import event_timestamp
 from .store import string
 
@@ -44,6 +44,15 @@ def proposal_proof(catalog, binding, audience, context, draft):
     # Domain separation: this is a handoff, never the publisher's confirmation.
     payload = canonical(["mars-proposal-v1", binding, audience, context, draft])
     return hmac.digest(catalog.preview_key, payload, "sha256").hex()
+
+
+def check_proposal_schedule(record, draft):
+    """Bound a machine proposal by its versioned source, not a claimed human message."""
+    if draft.get("action") == "withdraw":
+        return
+    verdict = schedule.check_schedule(record["body"], title=draft["title"], body=draft["body"])
+    if verdict in schedule.ERRORS:
+        raise ValueError("Schedule conflicts with the current source. Review the proposal.")
 
 
 def publish(viewer, source, entry, data):
@@ -155,6 +164,9 @@ def publish(viewer, source, entry, data):
                 raise PreviewChanged("Publication changed. Request a new proposal.")
             if action and (revision != expected_version or shared.need_entry(db, row["entry"])["collection"] != "memories"):
                 raise PreviewChanged("Publication changed. Preview again.")
+            if handoff:
+                # Also recheck proposals issued before this validation existed.
+                check_proposal_schedule(record, data)
             if confirmation is None:
                 return {**preview, "confirmation": expected}
             if not hmac.compare_digest(expected, confirmation):

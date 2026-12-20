@@ -176,6 +176,37 @@ print(json.dumps({result!r}))
             invoke.call_args.args[0]["data"], {"q": "x", "space": self.batch}
         )
 
+    def test_schedule_rejection_does_not_consume_the_write(self):
+        for step, prompt, invalid, valid in (
+            ("A1", "周五 10:00 训练", "每周五 10:00 训练", "周五 10:00 训练"),
+            ("A2", "改为每天 14:00 至 15:00，取消每周重复", "14:00 至 15:00", "每天 14:00 至 15:00"),
+        ):
+            invoke = Mock(return_value={"status": 200})
+            fixed = dict(batch=self.batch, key="A1")
+            if step == "A2":
+                fixed.update(action="correct", expected_version=1)
+
+            def play(cfg, op, text, dispatch):
+                args = {"title": "Training"}
+                if op == "correct":
+                    args["reason"] = "rescheduled"
+                with self.assertRaises(EvidenceError):
+                    dispatch("qa.publish", dict(args, body=invalid, prompt=invalid))
+                rejected = dispatch("qa.publish", dict(args, body=invalid))
+                self.assertEqual(rejected["status"], 422)
+                self.assertIn("recurrence", rejected["result"]["error"])
+                invoke.assert_not_called()
+                self.assertEqual(dispatch("qa.publish", dict(args, body=valid))["status"], 200)
+                self.assertEqual(dispatch("qa.publish", dict(args, body=valid))["status"], 409)
+                return {}
+
+            with patch.object(qa, "run_pi", play):
+                qa.turn({"role": "writer", "app": "qa"},
+                        dict(prompt=prompt, fresh=True, request_id=self.batch + "-" + step,
+                             tools=["qa.publish"], fixed=fixed), invoke)
+            invoke.assert_called_once()
+            self.assertEqual(invoke.call_args.args[0]["data"]["body"], valid)
+
     def test_single_write(self):
         invoke = Mock(return_value={"status": 200})
 

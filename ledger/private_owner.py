@@ -8,6 +8,7 @@ from pathlib import Path
 import sqlite3
 import stat
 import sys
+import time
 from tempfile import NamedTemporaryFile
 from uuid import uuid4
 
@@ -16,6 +17,26 @@ from .coforge_identity import trusted_issuer
 from .coforge_transfer import _agent_dir, prepare, workspace_operation
 from .private_records import PrivateWriteFrozen, RevisionConflict, scope_uuid
 from .scoped import SpaceCatalog, uuid_argument
+
+
+def _lock_owner(fd, wait_for_read):
+    # Only a Pi read may briefly wait. Never replay a tool or an authorization check.
+    flags = fcntl.LOCK_EX | fcntl.LOCK_NB
+    if not wait_for_read:
+        return fcntl.flock(fd, flags)
+    deadline = time.monotonic() + 0.1
+    while time.monotonic() < deadline:
+        try:
+            fcntl.flock(fd, flags)
+        except BlockingIOError:
+            remaining = deadline - time.monotonic()
+            if remaining > 0:
+                time.sleep(min(0.005, remaining))
+        else:
+            if time.monotonic() < deadline:
+                return
+            break
+    raise TimeoutError("Private owner lock timed out")
 
 
 def owned(path):
@@ -70,7 +91,7 @@ class LocalOwner:
                 "catalog": owned(self.data / "scoped")}
 
     @contextmanager
-    def session(self, *, startup=False):
+    def session(self, *, startup=False, wait_for_read=False):
         for path in (self.data, self.root, self.agent.parent.parent, self.agent.parent, self.agent):
             owned(path)
         if workspace.directory(self.data / "scoped"):
@@ -79,7 +100,9 @@ class LocalOwner:
         identity = self.identity()
         fd = os.open(self.agent / ".mars-owner.lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
         try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            _lock_owner(fd, wait_for_read)
+            if wait_for_read and self.identity() != identity:
+                raise PermissionError("Private owner changed")
             try:
                 self.state = json.loads(workspace.read(self.state_path, 16384))
             except FileNotFoundError:

@@ -7,9 +7,10 @@ import sys
 import time
 
 
-def launch(origin, client, code):
+def launch(origin, client, code, *, connect=False, manual=False):
     path = "/" + secrets.token_urlsafe(32)
-    destination = json.dumps(f"{origin}/app/#device={client}&code={code}").replace("<", r"\u003c")
+    fragment = f"connect={code}" if connect else f"device={client}&code={code}"
+    destination = json.dumps(f"{origin}/app/#{fragment}").replace("<", r"\u003c")
 
     class Handoff(BaseHTTPRequestHandler):
         timeout = 3
@@ -34,6 +35,19 @@ def launch(origin, client, code):
         address = f"127.0.0.1:{server.server_port}"
         server.delivered = False
         server.timeout = 0.25
+        url = "http://" + address + path
+
+        def hand_open():
+            # One-use local page, never a service credential or a pairing code.
+            print("请在本机浏览器中打开 / Open on this computer:", url, file=sys.stderr, flush=True)
+            until = time.monotonic() + 120
+            while not server.delivered:
+                if time.monotonic() >= until:
+                    raise OSError("Local handoff expired")
+                server.handle_request()
+
+        if manual:
+            return hand_open()
         # Suppress launcher output too. Only the local, short-lived URL is passed to it.
         with subprocess.Popen([sys.executable, "-I", "-c",
                                "import sys,webbrowser; sys.exit(not webbrowser.open_new_tab(sys.argv[1]))",
@@ -43,6 +57,8 @@ def launch(origin, client, code):
                 until = time.monotonic() + 30
                 while not server.delivered:
                     if launcher.poll() not in (None, 0) or time.monotonic() >= until:
+                        if connect:
+                            return hand_open()
                         raise OSError("Unable to launch a local browser")
                     server.handle_request()
             finally:

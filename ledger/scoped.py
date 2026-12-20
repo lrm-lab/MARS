@@ -508,6 +508,16 @@ class ScopedHandler(JsonHandler):
                 raise RequestError(403, "Task recall denied") from None
             self.result(200, result)
             return
+        if (path == "/v1/device-connect" and login and self.command == "POST" and not url.query
+                and (catalog.published_clients or (catalog.personal_defaults and catalog.personal_accounts))):
+            bearer = TOKEN.fullmatch(authorization)
+            if not bearer or len(self.headers.get_all("Authorization", [])) != 1:
+                raise RequestError(403, "Expected device key")
+            payload = self.read_memory()
+            if not isinstance(payload, dict):
+                raise ValueError("Expected device request")
+            self.result(200, login.connections.terminal(catalog, bearer[1], payload))
+            return
         pairing = published_pairing.ROUTE.fullmatch(path)
         if pairing and login and catalog.published_clients and self.command == "GET":
             space = uuid_argument(pairing[1], "space")
@@ -942,6 +952,14 @@ class ScopedHandler(JsonHandler):
             self.result(200, data)
             return
         viewer = BrowserSpaces(catalog, login.verifier.issuer, profile)
+        if space is None and raw_query == "connect" and self.command == "POST":
+            if not expected or not member:
+                raise RequestError(412, "Confirm user and workspace")
+            payload = self.read_memory()
+            if not isinstance(payload, dict):
+                raise ValueError("Expected device confirmation")
+            self.result(200, login.connections.browser(viewer, payload))
+            return
         if resource == "graph" and self.command == "GET":
             if not expected or not member:
                 raise RequestError(412, "Expected the current user and workspace")

@@ -69,6 +69,8 @@ class BrowserLogin:
         basic = f"{quote_plus(verifier.audience)}:{quote_plus(client_secret)}".encode()
         self.client_auth = "Basic " + b64encode(basic).decode()
         self.opener = opener if opener is not None else build_opener(ProxyHandler({}), NoRedirect())
+        from .first_device import Connections
+        self.connections = Connections()
         self.flows = {}
         self.sessions = {}
         self.lock = Lock()

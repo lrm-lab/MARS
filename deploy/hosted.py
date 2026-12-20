@@ -87,6 +87,7 @@ class HostedHandler(ScopedHandler):
             self.result(404, {"error": "Automatic task recall unavailable"})
             return
         if (path in (LOGIN, LOGOUT, SESSION, CALLBACK)
+                or path == "/v1/device-connect"
                 or BROWSER_SPACES_ROUTE.fullmatch(path)
                 or (self.command == "GET" and personal_devices.ROUTE.fullmatch(path))
                 or (self.command == "GET" and PUBLISHED_ROUTE.fullmatch(path))

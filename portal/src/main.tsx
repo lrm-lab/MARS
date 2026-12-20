@@ -13,6 +13,7 @@ import HostedGraph from './HostedGraph'
 import Management, {Join, DeviceReview} from './Management'
 import CreateSpace from './CreateSpace'
 import {prepareDevice,localDevice,prepareLaunch,rememberRoute,groupLogin,uuid,type Invitation} from './launch'
+import {connection,FirstConnection,prepareConnection} from './FirstConnection'
 import './style.css'
 
 const pages = {
@@ -162,7 +163,7 @@ function Workspace({t, refresh, join, privateSource, pair}: {pair?:boolean; t: T
       invalidate={setFailure} invite={{member,kind,role}}/>
   }
   const space = items.find(item => item.space === params.space)
-  if (login && !space)
+  if (login && !space && !connection)
     return <main className="notice" role="alert">
       <h1>{t('页面不存在或无权访问','Page missing or access denied')}</h1>
       <p>{t('请确认账号有权访问此小组。换账号时，请在 CoForge 授权页退出后重新登录。','Check your group access. To switch accounts, sign out on the CoForge authorization page and sign in again.')}</p>
@@ -171,6 +172,7 @@ function Workspace({t, refresh, join, privateSource, pair}: {pair?:boolean; t: T
   if (!params.space && session.data.needs_default===true)
     return <DefaultSpace items={items} user={user} t={t} revision={session.data.default_revision || ''}
       done={refresh} fail={setFailure}/>
+  if (connection) return <FirstConnection request={connection} user={user} items={items} t={t}/>
   if (!items.length) return <main className="notice"><h1>{t('还没有可用空间','No spaces yet')}</h1>
     <p className="meta">{user.sub} · {user.workspace_id}</p>
     {create}{privateLink}<Button onPress={signOut}>{t('退出登录','Sign out')}</Button></main>
@@ -275,6 +277,8 @@ function Session(props:{t:Translate;refresh:()=>void}) {
     <Route path="*" element={<Navigate replace to="/"/>}/>
   </Routes></QueryClientProvider>
 }
-prepareDevice()
-prepareLaunch()
-createRoot(document.getElementById('root')!).render(<HashRouter><App/></HashRouter>)
+if (!prepareConnection()) {
+  prepareDevice()
+  prepareLaunch()
+  createRoot(document.getElementById('root')!).render(<HashRouter><App/></HashRouter>)
+}

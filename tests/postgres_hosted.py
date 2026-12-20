@@ -13,6 +13,7 @@ from psycopg import sql
 import agent_invites_smoke
 import delegated_dm_smoke
 import group_pairing_smoke
+import first_device_smoke
 import coforge_access_sync_smoke as access
 import coforge_identity_smoke as identity
 import coforge_login_smoke as login
@@ -151,7 +152,7 @@ class Contracts(unittest.TestCase):
 
 
 def add_contracts():
-    for suite in (delegated_dm_smoke.DelegatedDM, hosted_dm_smoke.HostedDM, group_pairing_smoke.GroupPairing,
+    for suite in (first_device_smoke.FirstDevice, delegated_dm_smoke.DelegatedDM, hosted_dm_smoke.HostedDM, group_pairing_smoke.GroupPairing,
                   agent_invites_smoke.Invitations, personal_devices_smoke.PersonalDevices,
                   staging_private_smoke.Trial, login.BrowserLoginSmoke, hosted_search_smoke.HostedSearch,
                   published_clients_smoke.PublishedClients, team_source_smoke.Choice, access.AccessSyncSmoke):

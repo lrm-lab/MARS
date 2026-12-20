@@ -41,6 +41,16 @@ function frequency(value: string) {
   return result;
 }
 
+// Only a range delimiter may join two endpoints. Keep separate events
+// (including two ranges in one turn) out of the single-fact requirement.
+function singleTimeSlot(text: string) {
+  const times = [...text.matchAll(/\d{1,2}\s*(?:[:：]\d{2}(?:\s*[ap]m\b)?|[点時时](?:半|\s*\d{1,2}分|\d{1,2}(?!\d|[:：点時时]))?|[ap]m\b)/gi)];
+  if (times.length !== 2) return times.length === 1;
+  const [start, end] = times;
+  const gap = text.slice(start.index + start[0].length, end.index);
+  return /^\s*(?:至|到|[-–—~～]|to)\s*(?:上午|下午|中午|晚上|凌晨|次日)?\s*$/i.test(gap);
+}
+
 function scheduleIntent(prompt: string) {
   const cancel = /(?:取消|停止|不再|不是|不要|无需|并非)\s*(?:按)?(?:每|重复|周期|循环|定期)|(?:仅|只)(?:限)?这(?:一)?次|(?:仅|只)(?:执行)?一次/.test(prompt)
     || /\b(?:cancel|stop|no longer|not) (?:the )?(?:recurr|repeat|weekly|daily|monthly|every )|\b(?:one[- ]off|just once)\b/i.test(prompt);
@@ -57,11 +67,10 @@ function scheduleIntent(prompt: string) {
   // in the turn (and words in a book title) need not carry the same schedule.
   const multiple = /另(?:外|记|一|存)|同时|分别|以及|还有|并且|[、；;\n]|和(?:记住|记录|提醒)|再记|\b(?:also|separately|another)\b/i.test(prompt);
   const quoted = /《|书名|标题|名为|叫做|片名|\b(?:title|book|called)\b/i.test(prompt);
-  const times = target.match(/\d{1,2}\s*(?:[:：]\d{2}|[点時时]|[ap]m\b)/gi) || [];
   const clauses = target.split(/[，,。！？!?]/).map(s => s.trim()).filter(Boolean);
   const otherFact = clauses.some(s => !clock.test(s) && !frequency(s).size &&
     !/(?:^|\s)(?:我是|请|麻烦|别|不要|记住|记下|记录|提醒|返回|回复|回报|简短|谢谢)/.test(s));
-  const required = explicit.size === 1 && next.size === 1 && times.length === 1 && !multiple && !quoted && !otherFact;
+  const required = explicit.size === 1 && next.size === 1 && singleTimeSlot(target) && !multiple && !quoted && !otherFact;
   const unchanged = /(?:周期|频率)不变|keep (?:the )?frequency/i.test(prompt);
   const canKeep = !cancel && !explicit.size && (unchanged || !day.test(prompt));
   return { explicit, required, canKeep, timeOnly: unchanged || clock.test(prompt) };

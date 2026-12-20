@@ -484,6 +484,33 @@ LEDGER_DATA = {json.dumps(env["LEDGER_DATA"])}
                     for prompt in ("记住每天 9 点开会，另记地址为西楼", "记住书名《每天 9 点》，作者住西楼"):
                         unrelated, = revision_run(pi_args, schedule_write("西楼", "地址"), prompt=prompt)
                         assert "recurrence" not in json.dumps(unrelated)
+                    # A single range has two endpoints. A rejected write and
+                    # its retry in the same turn must commit just one version.
+                    dropped, saved = revision_run(pi_args,
+                        schedule_write("09:00 至 10:00 训练", "RangeClass"),
+                        schedule_write("每天 09:00 至 10:00 训练", "RangeClass"),
+                        prompt="请记住每天 09:00 至 10:00 训练")
+                    assert "Missing recurrence" in json.dumps(dropped) and "recurrence" not in json.dumps(saved)
+                    classes = endpoint(app_url, token, "search?q=RangeClass&collection=memories")["items"]
+                    assert len(classes) == 1
+                    slot = classes[0]["id"]
+                    current = "每天 09:00 至 10:00 训练"
+                    assert endpoint(app_url, token, "entries/" + slot)["version"] == 1
+                    for sep in ("至", "到", "–", "-"):
+                        span = f"14:00{sep}15:00"
+                        reschedule("训练改为每天 " + span, current, span, False, "RangeClass")
+                    reschedule("训练改为每天 14:00 至 15:00", current, "每天 14:00 至 15:00", True, "RangeClass")
+                    current = "每天 14:00 至 15:00"
+                    reschedule("改为每周训练 9点到10点", current, "每周训练 9点到10点", True, "RangeClass")
+                    current = "每周训练 9点到10点"
+                    prompt = "取消每周训练，改为每天 09:00 至 10:00"
+                    reschedule(prompt, current, "09:00 至 10:00", False, "RangeClass")
+                    reschedule(prompt, current, "每天 09:00 至 10:00", True, "RangeClass")
+                    reschedule("取消每天训练，仅这一次", "每天 09:00 至 10:00", "09:00 至 10:00", True, "RangeClass")
+                    for prompt in ("记住周五 9点到10点接车", "每天 8点训练，周五 9点接车",
+                                   "每天 07:00-08:00 训练，周五 09:00-10:00 接车"):
+                        unrelated, = revision_run(pi_args, schedule_write("周五 9点到10点接车", "Ride"), prompt=prompt)
+                        assert "recurrence" not in json.dumps(unrelated)
                     print("Pi schedule checks, retries, time-only edits and cancellation passed", flush=True)
                     draft = endpoint(app_url, token, "entries", dict(title="Draft", body="Tentative"))["id"]
                     withdraw = ("ledger_revise", dict(id=draft, action="withdraw", expected_version=1, reason="cancelled"))

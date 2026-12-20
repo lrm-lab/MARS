@@ -46,7 +46,11 @@ def direct_profile(item, *, limit=30):
     relations = []
     patterns = (
         r"(?m)^([^\n|]{1,85})\|[ \t]*([^=\n]{1,85})=[ \t]*([^\n]{1,160})$",
-        r"(?m)(?:^|(?<=[。；！]))([^。；！\n|]{1,38})的([^。；！\n|]{1,30}?)[ \t]*(?:设为|改为|为|是)[ \t]*([^。；！\n]{1,110})(?:[。；！]|$)",
+        # Keep the last possessive for nested subjects, but skip the internal 的
+        # in 的目的地. Checking both sides preserves 项目的地点.
+        r"(?m)(?:^|(?<=[。；！]))([^。；！\n|]{1,38})"
+        r"(?:(?<!的目)的|的(?!地))"
+        r"([^。；！\n|]{1,30}?)[ \t]*(?:设为|改为|为|是)[ \t]*([^。；！\n]{1,110})(?:[。；！]|$)",
         r"(?im)^([\w.-]{1,35})[ \t]+([a-z][a-z _-]{0,35}?)[ \t]+(?:is now|is|was set to|is set to)[ \t]+([^\n.!?]{1,110})[.!]?$",
     )
     for pattern in patterns:

@@ -43,7 +43,7 @@ python3 experiments/mars_ten.py staging --run /tmp/qa-new --config /approved/rol
 
 **外部依赖** 需要部署侧按正式身份提供四个角色入口。MARS 命令不能代登录、生成平台授权或把本机 Pi 充当 CoForge Agent。启动器为绝对路径可执行文件，每次接收一条 stdin JSON，stdout 仅返回一条 JSON。它必须由部署方绑定真实运行时和固定 App，并从真实执行环境取得身份、版本和回执。入口只能收到其操作需要的题面，不能访问 QA 目录。报告信任这些进程，无法鉴别伪造的执行器。
 
-请求均含 op、origin、app。响应均含 identity、environment、origin、commit、status，执行器退出 0 表示回执已取得。禁止返回签名、令牌、Cookie、个人数据。进程异常、权限拒绝与缺证分开处理。
+部署步骤见 [QA_ROLES.md](QA_ROLES.md)。请求均含 op、origin、app、identity、commit。响应均含 identity、environment、origin、commit、status，执行器退出 0 表示回执已取得。禁止返回签名、令牌、Cookie、个人数据。进程异常、权限拒绝与缺证分开处理。
 
 - preflight 要求 isolated 为真，A/B 验证 model_ready、model、actions，观察者核 qa.page，复查用户核 normal_login。模型须在启用前验证可用。
 - action 携带 name、data、idempotency_key。专用角色内可调用 ten_stage.app_invoke，执行 coforge app invoke 的 --data-file - --json 路径。在校验角色、App 和部署后为其返回值附真实环境信息。结果使用 status 和 result；令牌不可用或审批未完成不能算已撤权。

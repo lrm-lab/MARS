@@ -14,7 +14,11 @@ ACTION = {
     "endpoint": {"method": "GET", "path": "/spaces/{space}/graph"},
     "input_schema": {"type": "object", "properties": {
         "space": ID, "q": {"type": "string", "maxLength": 160},
-        "offset": {"type": "integer", "minimum": 0}},
+        "offset": {"type": "integer", "minimum": 0},
+        "axis": {"type": "string", "enum": ["event", "recorded"],
+                 "description": "Order current publications by confirmed event time or first publication time."},
+        "until": {"type": "string", "maxLength": 48,
+                  "description": "Inclusive ISO timestamp with timezone. Requires axis. Event excludes undated records, recorded excludes later edits."}},
         "required": ["space"], "additionalProperties": False},
 }
 
@@ -32,8 +36,8 @@ def configure(env, app):
     return frozenset(groups)
 
 
-def page(store, space, raw_query, entry=None, *, portal=False):
-    params = parse_qs(raw_query, keep_blank_values=True, strict_parsing=True, max_num_fields=4 if portal else 2)
+def page(store, space, raw_query, entry=None):
+    params = parse_qs(raw_query, keep_blank_values=True, strict_parsing=True, max_num_fields=4)
     if any(len(values) != 1 for values in params.values()):
         raise ValueError("Repeated field")
     with store.connect() as db:
@@ -52,7 +56,7 @@ def page(store, space, raw_query, entry=None, *, portal=False):
                 raise Conflict("Published source changed")
             return dict(row, space=space)
         order, args = "e.updated_at DESC,e.id", ()
-        if portal and "axis" in params:
+        if "axis" in params:
             if axis not in ("event", "recorded"):
                 raise ValueError("Unknown time axis")
             order = "e.event_time DESC,e.id" if axis == "event" else "e.created_at DESC,e.id"

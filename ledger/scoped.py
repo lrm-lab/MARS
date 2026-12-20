@@ -934,7 +934,7 @@ class ScopedHandler(JsonHandler):
         else:
             raise RequestError(404, "Endpoint not found")
 
-    def group_graph(self, space, query, check, entry=None, *, portal=False):
+    def group_graph(self, space, query, check, entry=None):
         catalog = self.server.catalog
         groups = getattr(catalog, "graph_groups", ())
         if not groups:
@@ -943,8 +943,8 @@ class ScopedHandler(JsonHandler):
         if space not in groups:
             raise RequestError(403, "Graph unavailable")
         store = catalog.store(space)
-        result = hosted_graph.page(store, space, query, entry, portal=portal)
-        if result != hosted_graph.page(store, space, query, entry, portal=portal):
+        result = hosted_graph.page(store, space, query, entry)
+        if result != hosted_graph.page(store, space, query, entry):
             raise revisions.Conflict("Graph changed during read")
         check()
         return result
@@ -999,7 +999,7 @@ class ScopedHandler(JsonHandler):
                 with closing(catalog.connect()) as db:
                     if viewer.require_space(db, space)["kind"] != "shared":
                         raise KeyError(space)
-            data = self.group_graph(space, raw_query, check, child, portal=True)
+            data = self.group_graph(space, raw_query, check, child)
         elif resource == "entries" and child and raw_query == "review" and self.command == "POST":
             if not expected or not member:
                 raise RequestError(412, "Confirm the current account and workspace")

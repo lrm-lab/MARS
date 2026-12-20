@@ -88,7 +88,7 @@ class HostedDM(unittest.TestCase):
                 patch.object(hosted, "ThreadingHTTPServer", LocalServer), patch.object(os, "umask"), \
                 patch.object(hosted, "CoForgeVerifier", return_value=self.verifier), \
                 patch.object(hosted, "open_catalog", return_value=self.catalog):
-            hosted.main()
+            hosted.main(**getattr(self, "hosted_options", {}))
 
     def actions(self):
         code, app = exchange(self.host, MANIFEST_PATH)
@@ -149,6 +149,74 @@ class HostedDM(unittest.TestCase):
 
     def developer(self):
         return self.token(sub=self.dev, conversation=dict(kind="dm", id=self.dev_dm))
+
+    def test_managed_pair_limits_reused_tokens_and_preserves_device(self):
+        self.env.update(MARS_NOTE_ACCESS="enabled", MARS_PERSONAL_WRITES="enabled")
+        roles = {}
+        def status(**subject):
+            return dict(subject, installed=True, enabled=subject["agent_id"] in roles,
+                        spaces=roles.get(subject["agent_id"], {}))
+        self.hosted_options = dict(agent_status=status)
+
+        def run():
+            grants = self.confirm()
+            (device, _), _ = self.note_devices()
+            a, b = self.token(), self.developer()
+            self.call(403, token=a)
+            self.call(403, token=a, data=self.note)
+            roles[self.agent] = {str(uuid4()): "write"}
+            self.call(403, token=a, data=self.note)
+            roles[self.agent] = {self.space: "read"}
+            self.call(403, token=a, data=self.note)
+            self.assertEqual(self.call(token=a)["items"], [])
+            self.call(403, token=b)
+            route = self.route
+            code, owned = exchange(self.host, route, device,
+                                   dict(title="Personal", body="Synthetic", request_id=str(uuid4())))
+            self.assertEqual(code, 200)
+            key = owned["id"]
+            self.call(404, token=a, suffix="/"+key)
+            self.consent(key, self.agent)
+            self.assertTrue(self.call(token=a, suffix="/"+key)["read_only"])
+            roles[self.agent][self.space] = "write"
+            edit = dict(action="correct", expected_version=1, reason="Correction", body="Changed")
+            self.call(404, token=a, suffix="/"+key, data=edit)
+            self.consent(key, self.agent, "revoke")
+            self.call(404, token=a, suffix="/"+key)
+            mine = self.call(token=a, data=self.note)["id"]
+            self.call(403, token=self.token(workspace_id=str(uuid4())), data=self.note)
+            with patch.object(self.catalog, "agent_status", side_effect=TimeoutError):
+                self.call(503, token=a, suffix="/"+mine)
+                self.call(503, token=a, suffix="/"+mine, data=edit)
+            roles[self.agent][self.space] = "read"
+            self.call(403, token=a, suffix="/"+mine, data=edit)
+            self.assertEqual(self.call(token=a, suffix="/"+mine)["version"], 1)
+            roles[self.dev] = {self.space: "read"}
+            del roles[self.agent]
+            self.call(403, token=a, suffix="/"+mine)
+            self.call(403, token=a, data=self.note)
+            self.assertEqual(self.call(token=b)["items"], [])
+            self.web(self.grants, dict(action="revoke", agent=self.agent, revision=grants["revision"]))
+            roles[self.agent] = {self.space: "write"}
+            self.call(403, token=a)
+            self.assertEqual(self.call(token=b)["items"], [])
+            self.assertEqual(exchange(self.host, route+"/"+key, device)[1]["body"], "Synthetic")
+        self.pair(run)
+
+    def test_managed_pair_withdrawal_rolls_back_receipt(self):
+        decisions = iter((True, False))
+        def status(**subject):
+            return dict(subject, installed=True, enabled=next(decisions, True), spaces={self.space: "write"})
+        self.hosted_options = dict(agent_status=status)
+
+        def run():
+            self.confirm()
+            a = self.token()
+            self.call(403, token=a, data=self.note)
+            self.assertEqual(self.call(token=a)["items"], [])
+            item = self.call(token=a, data=dict(self.note, body="Retry"))
+            self.assertEqual(item["version"], 1)
+        self.pair(run)
 
     def test_owner_facts_respect_dm_source(self):
         def run():

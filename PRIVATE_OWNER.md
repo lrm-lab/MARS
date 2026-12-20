@@ -45,7 +45,7 @@ command 支持 list、search、get、history、save 和 archive。分页用返�
 1. 旧宿主仍负责正在进行的切换。核对该 Agent 在旧 Web 的 `system.mars-memory-provider` 设置和版本。若为 switching 或 rollback，先在旧宿主按原流程完成或取消。若为 mars，先使用旧系统核对后恢复到 native。已开始目录交换时需由旧版完成。未知、缺失或未核实的状态请停在这里。Computer 的导出文件不包含 Web 设置。
 2. 在宿主手动停止写入者，确认旧进程退出、队列排空且没有自动重启，保留备份，按前文完成 stop、switch、confirm。恢复宿主服务后用 started 确认，再启动客户端。迁移不会自动停启宿主。旧系统的暂停锁在旧进程内生效，独立本机命令不能持有它。
 3. 在工作区外建一个只有所有者可访问的目录，使用 0600 权限保存下面的配置。示例值全部替换为实际值。revision、installation 和 space 取自 started 之后的 status。legacy 填入已核实、停写后保留的旧设置快照（revision 和 config）。仅从未使用旧版的新建环境可填字符串 "fresh"。快照是操作者提供的过渡凭据，连接器不会在线查询旧 Web。
-4. 仅对指定客户端进程设置环境变量 `MARS_PRIVATE_STARTUP` 为该文件的绝对路径。使用已有 Codex SessionStart 钩子或通过 `pi --no-extensions -e /absolute/path/to/MARS/connectors/pi.ts` 加载。Pi 默认使用 python3，可用 MARS_PYTHON 指向安装好依赖的绝对解释器路径。启动目录必须等于 project 的真实绝对路径。
+4. 仅对指定客户端进程设置环境变量 `MARS_PRIVATE_STARTUP` 为该文件的绝对路径。Codex 使用下方专用启动参数。Pi 通过 `pi --no-extensions -e /absolute/path/to/MARS/connectors/pi.ts` 加载。Pi 默认使用 python3，可用 MARS_PYTHON 指向安装好依赖的绝对解释器路径。启动目录必须等于 project 的真实绝对路径。
 
 ```json
 {
@@ -133,7 +133,18 @@ sessions 按客户端、客户端原生会话 ID 映射到经所有者核实的 
 }
 ```
 
-- 只在对应进程指定 CODEX_HOME 或 PI_CODING_AGENT_DIR。Codex 的专用 hooks.json 可用 ledger.__main__.configure_codex 在该专用目录生成，包含 SessionStart 和 Stop。专用 MCP 进程用 Python 运行 connectors/codex_mcp.py --private，工作目录与 project 一致，单独显式传入同一个 MARS_PRIVATE_STARTUP。缺少配置时退出。请勿同时加载普通本机库的 MCP。Pi 使用上文扩展。完整实例见 tests/private_isolation.py 和 tests/private_clients.py。
+### Codex 专用启动参数
+
+本节适用于本仓库的本地私库接入。平台在选定 Agent 并核准启用后才生成启动参数。不要把个人账户的 `config.toml`、`hooks.json`、数据目录、环境变量或现存进程直接交给 Agent。即使不启用 MARS，也要在加载用户配置前指定独立的客户端目录，防止原有工具和钩子自动出现。
+
+1. 宿主准备该 Agent 专用、由所有者控制的目录和前文的私库配置。配置中的 `data` 使用独立的私库目录。若启用采集，`runtime.sessionsRoot.codex` 须指向该目录下的 `sessions`（即 `CODEX_HOME/sessions`）。不要把用户的其他自定义目录当作空目录。
+2. 在装有私库依赖的 Python 环境中调用 `ledger.private_codex.private_codex(profile, client_home)`，传入配置文件和专用 Codex 目录的绝对路径。函数返回 `env`、`mcp_servers`、`hooks` 三项，不写文件。它拒绝默认个人目录和已有配置或钩子的目录。宿主把返回的环境加入干净的启动环境，将服务表用于本进程，把钩子放在专用 hooks.json 的 `hooks` 键下。不要与个人设置合并。模型、工作目录、客户端信任、原生记忆及会话续接由宿主另行控制。见 `tests/private_isolation.py`。
+3. SessionStart 使用专用钩子，只有 `runtime.capture` 为真才添加 Stop。只有 `runtime.tools` 为真才提供 `mars_private`，其中包含显式写工具，不能用作只读授权。缺少私库选择时专用钩子静默跳过，专用 MCP 退出。环境变量只用于选择配置，读取和写入仍通过现有私库校验。工具声明本身不证明可访问数据。
+4. 仅在同一授权范围内复用专用配置和历史。停用或撤权时宿主停止原进程和注入，重新核权后再恢复。重建时在新目录生成，旧文件由宿主管理。不得因失败改用个人默认配置。已有会话正文可能保留。同一系统用户仍可能访问其他文件，跨信任域需宿主另行隔离文件系统、凭据、项目配置和网络。
+5. 本分支在指定 `MARS_PRIVATE_STARTUP` 的进程中拒绝个人 `mars pi`、`mars codex` 和 `mars codex-hooks`。Pi 请用上文的显式扩展路径和独立 `PI_CODING_AGENT_DIR`。专用配置仅限可信本地所有者，不能代替托管 App 对平台身份与空间授权的检查。
+
+### 自动采集和历史
+
 - 只有显式配置 `runtime.capture: true` 才提炼，`LEDGER_CAPTURE=0` 可停用。首次更新到这个研究分支前，请确认原有配置是否已启用。每轮结束时，本机读取当前分支的用户与助手文本，只对最近一条用户输入运行中英文短句规则。可识别部分偏好、明确决定、强调和纠正。用户只说「不对」时记录待澄清。单独追加「这很重要」只关联同一范围内上一轮已见、内容未变的单一陈述。每轮最多六条，每条最多 240 字符。同一句内和下一轮的强调使用同一套筛选，不再回退到整条未过滤的输入。
 - 只有能按支持的句式完整解析的陈述才自动入库。当前覆盖部分文档语言、格式、单位、受众、行程和发布决定等中英文表达。优先识别并列对象和取值，例如“中文和英文”。剩余文本只在可辨认为另一条独立要求、适用限定或独立描述时处理。遇到未知尾句默认跳过，不把整句当成重点。相邻的适用条件和例外可附在同一条要求上。例如「以后周报用中文，但海外客户仍用英文，今天午饭吃橙子」只保留前两部分。已识别的临时信息在入库前排除。可以跨过已判明的临时从句连接适用条件。只在限定对象和要求都可辨认时附加例外。具备独立对象的新要求分条写入。判断不清时跳过，原文仍以获准回看的消息为准。规则可能漏掉隐含决定、项目编号和未识别的表达，也可能误留未识别的杂项。提炼过程不调用模型，不做语义去重或冲突裁决。
 - 文档语言偏好可以隔轮更正或撤回。例如依次说「以后周报用中文」「以后邮件用日语」「更正：以后周报改为法文」，新会话的简报和查询会保留邮件要求，周报只剩法文。再说「撤回上一条周报语言偏好」或「撤回周报用法文的要求」会归档法文规则。撤回后可以另起一句说明独立的新要求。

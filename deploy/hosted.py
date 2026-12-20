@@ -9,14 +9,14 @@ from http.server import ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from ledger import (agent_invites, delegated_dm, hosted_dm, hosted_graph, hosted_search, personal_devices,
-                    published_pairing, staging_private)
+from ledger import (agent_invites, agent_status as managed, delegated_dm, hosted_dm, hosted_graph, hosted_search,
+                    personal_devices, published_pairing, staging_private)
 from ledger.protocol import ROOT
 from ledger.coforge_app import APP_PREFIX, MANIFEST_PATH, manifest
 from ledger.coforge_identity import CoForgeVerifier
 from ledger.coforge_login import BrowserLogin, CALLBACK, LOGIN, LOGOUT, SESSION
 from ledger.scoped import (BROWSER_SPACES_ROUTE, HOSTED_STATIC, PUBLISHED_ROUTE, TASK_RECALL_ROUTE,
-                           SpaceCatalog, ScopedHandler)
+                           RequestError, SpaceCatalog, ScopedHandler)
 
 PORTAL = ROOT / "portal" / "dist"
 ASSET = re.compile(r"/app/assets/([a-zA-Z0-9_-]+\.(js|css))")
@@ -32,9 +32,13 @@ class HostedHandler(ScopedHandler):
         path = urlsplit(self.path).path
         if path == MANIFEST_PATH:
             window = getattr(self.server, "dm_window", None)
-            if window is None or self.command != "GET":
+            if self.command != "GET":
                 return super().respond()
-            self.result(200, hosted_dm.discovery(self.server.app_manifest, window))
+            headers = {}
+            if self.client_address[0] == "127.0.0.1":
+                catalog = self.server.catalog
+                headers["X-MARS-Agent-Access"] = "legacy" if catalog.agent_status is catalog.LEGACY else "managed"
+            self.result(200, hosted_dm.discovery(self.server.app_manifest, window), headers=headers)
             return
         if not self.server.browser_login:
             if self.command == "GET" and self.path in ("/", "/coforge/portal.css"):
@@ -68,6 +72,11 @@ class HostedHandler(ScopedHandler):
                 return
             self.result(200, filename.read_bytes(), mime)
             return
+        # The older inventory and private trial do not implement managed Agent consent.
+        catalog = self.server.catalog
+        if catalog.agent_status is not catalog.LEGACY and (
+                path == "/v1/agent-shared-spaces" or path.startswith(staging_private.PREFIX)):
+            raise RequestError(403, "Unavailable for managed Agents")
         if path.startswith(delegated_dm.PREFIX):
             receiver = getattr(self.server, "hosted_dm_receiver", None)
             if receiver is None and self.server.server_address[0] == "127.0.0.1":
@@ -112,14 +121,18 @@ def open_catalog(directory, verifier):
         raise SystemExit("Hosted PostgreSQL unavailable or not initialized") from None
 
 
-def main():
+def main(*, agent_status=SpaceCatalog.LEGACY):
+    checking = sys.argv[1:] == ["check"]
+    if agent_status is SpaceCatalog.LEGACY and managed.selected(os.environ, check=checking):
+        agent_status = managed.query
+    access = "legacy" if agent_status is SpaceCatalog.LEGACY else "managed"
     app = manifest(os.environ["APP_ORIGIN"])
     trial = staging_private.configure(os.environ, app)
     personal_accounts = personal_devices.configure(os.environ, app)
     window = hosted_dm.configure(os.environ, app, personal_accounts)
     graph_groups = hosted_graph.configure(os.environ, app)
     invite_groups = agent_invites.configure(os.environ, app)
-    if sys.argv[1:] == ["check"]:
+    if checking:
         connection = HTTPConnection("127.0.0.1", PORT, timeout=3)
         try:
             # This single GET can straddle expiry. Accept only a complete manifest
@@ -127,6 +140,8 @@ def main():
             before = hosted_dm.discovery(app, window)
             connection.request("GET", MANIFEST_PATH)
             with connection.getresponse() as response:
+                if response.getheader("X-MARS-Agent-Access") != access:
+                    raise SystemExit("Unexpected MARS Agent access mode")
                 observed = json.load(response) if response.status == 200 else None
             if observed != before and observed != hosted_dm.discovery(app, window):
                 raise SystemExit("Unexpected MARS application manifest")
@@ -145,6 +160,7 @@ def main():
                     health_check()
         finally:
             connection.close()
+        print("MARS_AGENT_ACCESS=" + access)
         return
     mode = os.environ["MARS_MODE"]
     verifier = CoForgeVerifier(os.environ["COFORGE_ISSUER"], os.environ["COFORGE_CLIENT_ID"])
@@ -156,6 +172,7 @@ def main():
         raise SystemExit("Expected hosted or registration mode")
     os.umask(0o077)
     catalog = open_catalog("/data", verifier)
+    catalog.agent_status = agent_status
     if "MARS_DEFAULT_PERSONAL" in os.environ:
         if not login or os.environ["MARS_DEFAULT_PERSONAL"] != "enabled" or not catalog.has_default_table:
             raise SystemExit("Personal defaults require hosted mode and offline add-personal")

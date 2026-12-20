@@ -146,6 +146,9 @@ class CatalogConnection(sqlite3.Connection):
 
 
 class SpaceCatalog:
+    # Existing deployments omit the adapter. An unavailable managed adapter must deny.
+    LEGACY = object()
+    agent_status = LEGACY
     personal_accounts = frozenset()
     personal_writes = False
     invite_groups = frozenset()
@@ -278,6 +281,29 @@ class SpaceCatalog:
             removed = db.execute("DELETE FROM credentials WHERE id=?", (credential,)).rowcount
         return {"revoked": bool(removed)}
 
+    def agent_limits(self, identity, space=None, *, write=False):
+        """A live upper bound on existing grants. The adapter never receives a bearer."""
+        if self.agent_status is self.LEGACY:
+            return None
+        issuer, workspace, agent = identity
+        subject = dict(issuer=issuer, client_id=self.coforge.audience, workspace_id=workspace, agent_id=agent)
+        try:
+            state = self.agent_status(**subject)
+        except Exception:
+            # Adapter failures must not fall back to an older grant or disclose transport errors.
+            raise RequestError(503, "Agent status unavailable") from None
+        if (not isinstance(state, dict) or state.keys() != subject.keys() | {"installed", "enabled", "spaces"}
+                or any(state[k] != v for k, v in subject.items())
+                or type(state["installed"]) is not bool or type(state["enabled"]) is not bool
+                or not isinstance(state["spaces"], dict)
+                or any(not isinstance(k, str) or v not in ("read", "write") for k, v in state["spaces"].items())):
+            raise RequestError(503, "Agent status unavailable")
+        limits = state["spaces"]
+        if (not state["installed"] or not state["enabled"]
+                or (space is not None and (space not in limits or (write and limits[space] != "write")))):
+            raise RequestError(403, "Agent access denied")
+        return limits.copy()
+
     def coforge_spaces(self, authorization, space=None, *, app_only=False):
         if self.coforge is None:
             raise RequestError(401, "A Space credential is required")
@@ -285,8 +311,11 @@ class SpaceCatalog:
             identity = self.coforge.verify(authorization)
         except InvalidAgentToken:
             raise RequestError(401, "Invalid CoForge Agent credential") from None
+        limits = self.agent_limits(identity, space) if app_only else None
         with closing(self.connect()) as db:
             candidates = accessible_spaces(db, identity, space, app_only=app_only)
+            if limits is not None:
+                candidates = [item for item in candidates if item["id"] in limits]
             if not candidates:
                 return []
             bindings = {row["space"]: row for row in db.execute("""SELECT c.space, c.channel, l.target
@@ -306,6 +335,10 @@ class SpaceCatalog:
             if bound is None or (monotonic() < deadline and live_member(
                     bound["target"], workspace, bound["channel"], agent)):
                 visible.append(item)
+        if limits is not None:
+            # A roster lookup may have waited on a different service.
+            current = self.agent_limits(identity, space)
+            visible = [item for item in visible if item["id"] in current]
         return visible
 
     def published_client(self, authorization, space, event=None):
@@ -594,6 +627,8 @@ class ScopedHandler(JsonHandler):
             return
         app_only = app is not None and path.startswith(APP_PREFIX + "/")
         if app_only:
+            if len(self.headers.get_all("Authorization", [])) != 1:
+                raise RequestError(401, "Expected one Agent credential")
             if (self.command == "POST" and path == APP_PREFIX + "/spaces/join" and not url.query
                     and catalog.invite_groups and agent_invites.ACTION in app["actions"]):
                 try:

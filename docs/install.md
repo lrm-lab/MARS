@@ -24,7 +24,11 @@
 
 **连接托管协作小组**　先运行 `~/.local/bin/mars --help`。正式版 0.1.0 没有 `pair-published`。Agent 自行配对还需帮助中列出 `--browser`。有兼容版本且小组「客户端」显示配对入口时，可按[小组设备配对](spaces.md#小组设备配对)自动保存只读配置。旧版连接器仍可选「旧版连接器 · 手动配置」。请勿将设备目录或配对码发给 Agent。
 
-可选的 `~/.local/bin/mars codex-hooks install` 会向当前 `CODEX_HOME`（默认 `~/.codex`）合并四个 hooks，影响该配置下今后启动的 Codex。重启后用 `/hooks` 检查命令再信任。启用后会注入简报、提示查找历史并自动采集会话。撤销用 `~/.local/bin/mars codex-hooks remove`，仅移除本安装器生成且未改动的条目。已通过源码接入的客户端请避免重复加载。
+可选的 `~/.local/bin/mars codex-hooks install` 会向当前 `CODEX_HOME`（默认 `~/.codex`）合并四个 hooks，影响该配置下今后启动的 Codex。重启后用 `/hooks` 检查命令再信任。启用后会注入简报、提示查找历史并自动采集会话。撤销用 `~/.local/bin/mars codex-hooks remove`，仅移除本安装器生成且未改动的条目。即使没有 MCP 工具，已信任的钩子也可能注入简报并上传会话。
+
+**同机已有 Codex 配置时**　默认安装不注册常驻 MCP。启动前可在 Codex 的 `/mcp` 和 `/hooks` 分别检查服务和钩子。若已有 `memory-ledger` 或 `memory_ledger`，再用 `mars codex` 可能同时加载两套工具。关掉本次进程会结束 `mars_local`，不会移除旧服务。`codex-hooks remove` 也不会删除它或清除旧会话。
+
+**同机运行托管 Agent 时**　不要共用个人的客户端目录。每个 Agent 启动前，宿主要分别指定独立配置、会话目录和获准访问的私库。仅改变工作目录无法隔离用户级工具和钩子。参见[私库启动约定](../PRIVATE_OWNER.md#codex-专用启动参数)。
 
 **升级与卸载**　先停服务和客户端，备份整个数据目录。用新版发布页给出的固定版本命令安装，再重启客户端。重复安装同一版本会核对已有文件。运行 `~/.local/bin/mars --version` 查看版本，搜索一条旧记忆确认升级成功。卸载前若启用过 hooks，先在对应配置下撤销。用 `readlink ~/.local/bin/mars` 确认指向 `~/.local/opt/mars/<版本>/mars` 后，删除该软链接和程序版本目录即可。保留记忆目录和客户端配置。
 

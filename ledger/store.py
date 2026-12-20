@@ -16,6 +16,16 @@ SOURCE_ID = SPACE_ID
 QUERY_STOP_WORDS = frozenset("about after are before can could did does find for from had has have how into please that the their them then there these they this those was were what when where which who why will with would you your".split())
 
 
+def personal_filter(dm_source):
+    """Only a trusted receiver can select a DM scope. None is the owner's device."""
+    direct = "e.source IN ('','coforge-dm')"
+    if dm_source is None:
+        return f"({direct} OR substr(e.source,1,11)='dm-product-' OR substr(e.source,1,15)='dm-development-')", ()
+    if dm_source == "coforge-dm":
+        return direct, ()
+    return "e.source=?", (dm_source,)
+
+
 def now():
     return datetime.now(timezone.utc).isoformat(timespec="microseconds")
 
@@ -436,7 +446,7 @@ class Store:
 
     def search(self, space="default", collection="", query="", source="", limit=50, offset=0, relaxed=False,
                *, connection=None, team_visible_at=None, require_lease=False, fill=False, exclude_ids=(),
-               published_only=False, personal_only=False):
+               published_only=False, personal_only=False, dm_source=None):
         if collection and collection not in COLLECTIONS:
             raise ValueError("Unknown collection")
         query = string(query, "search", 400)
@@ -455,7 +465,9 @@ class Store:
             where.append("e.id NOT IN (SELECT value FROM json_each(?))")
             args.append(json.dumps(list(exclude_ids)))
         if personal_only:
-            where.append("e.source IN ('','coforge-dm') AND e.id IN (SELECT entry FROM scoped_creates)")
+            predicate, values = personal_filter(dm_source)
+            where.extend([predicate, "e.id IN (SELECT entry FROM scoped_creates)"])
+            args.extend(values)
         if published_only:
             where.append("EXISTS (SELECT 1 FROM publications p WHERE p.entry=e.id)")
         if team_visible_at is not None:

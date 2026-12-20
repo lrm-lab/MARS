@@ -1,0 +1,5 @@
+# Optional portal bootstrap. Existing PostgreSQL needs offline add-personal first.
+services:
+  mars:
+    environment:
+      MARS_DEFAULT_PERSONAL: enabled

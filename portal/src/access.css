@@ -1,0 +1,37 @@
+.agent-panel,.personal-agents,.access-choice form {border:1px solid var(--line);border-radius:16px;background:var(--canvas);min-width:0;overflow-wrap:anywhere}
+.agent-panel {border-top:3px solid var(--accent)}
+.management .agent-panel section,.connections,.personal-agents,.access-choice form {padding:clamp(14px,2vw,24px);border-top:0}
+.agent-flow h2,.access-tag,.agent-row,.access-choice label {display:flex;gap:8px;align-items:center}
+.agent-flow h2 svg {color:var(--accent)}
+.agent-flow h2,.connections h2 {margin-bottom:8px}
+.agent-flow small,.access-choice small {display:block;overflow-wrap:anywhere;color:var(--muted);font-size:.82rem}
+.agent-panel .connections {background:var(--panel);border-radius:0 0 16px 16px;border-top:1px solid var(--line)}
+.flow-label {font-weight:600;margin:18px 0 6px}
+.agent-panel .pending-invite {margin:8px 0 12px;background:var(--panel)}
+.agent-panel .pending-invite textarea {font-size:14px}
+.agent-panel .grant p,.agent-row small {font-family:ui-monospace,monospace;letter-spacing:-.02em}
+.personal-agents,.access-choice {max-width:48rem}
+.personal-agents>.meta,.access-choice p {margin:12px 0}
+.agent-row {flex-wrap:wrap;padding:16px 0;border-top:1px solid var(--line)}
+.agent-row>div:first-child {min-width:0;flex:1 1 18rem}
+.access-tag {font-size:.82rem;border-radius:8px;background:var(--surface);color:var(--muted);padding:5px 9px}
+.access-tag.connected {color:var(--success)}
+.access-tag.pending {color:var(--accent);background:var(--accent-quiet)}
+.remove-review {flex-basis:100%;padding:12px;background:var(--panel);border-radius:10px}
+.remove-review p,.access-retry p {margin-bottom:10px;color:var(--notice)}
+.access-choice label {cursor:pointer;color:var(--text);padding:14px 8px;gap:12px}
+.access-choice input {accent-color:var(--accent);height:20px;width:20px;flex:none}
+.access-choice label:has(input:checked) {border-radius:8px;background:var(--accent-quiet)}
+.access-choice button {margin-top:16px}
+@media(max-width:540px){
+  .agent-panel .review-actions {justify-content:start}
+  .agent-panel .grant>div {flex-basis:75%}
+  .personal-agents>.primary {width:100%}
+}
+.management .scope-row {padding-block:0;font-size:.84rem;color:var(--muted)}
+.management .scope-row>div {flex:1 1 0}
+.agent-panel .pending-invite>strong {display:block;font:500 .85rem/1.5 ui-monospace,monospace;letter-spacing:-.025em}
+.agent-panel .pending-invite label {margin-top:8px}
+.agent-panel .connections .grant {flex-wrap:nowrap}
+.agent-panel .connections .grant>div {flex:1}
+.agent-panel .connections .grant button {color:var(--accent)}

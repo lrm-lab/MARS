@@ -9,6 +9,8 @@ import sys
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT))
 HELP = """mars serve [--port PORT] [--data DIR]   Start local Web
+mars connect Pi|Codex ORIGIN_OR_GROUP_LINK [--manual]   连接 MARS 云端
+mars pi|codex --cloud-profile FILE     Start with one confirmed read-only profile
 mars pair-published ORIGIN GROUP [--browser Pi|Codex]  Pair and verify a group device
 mars pi --published-profile FILE        Start Pi with one paired group
 mars codex --published-profile FILE     Start Codex with one paired group
@@ -27,26 +29,28 @@ def main():
         sys.argv = ["mars serve", *args]
         serve(model_help="Keyword search is available. For optional model setup see "
                          "https://github.com/lrm-lab/MARS#readme")
-    elif cmd == "pair-published":
+    elif cmd in ("connect", "pair-published"):
         os.execv(sys.executable, [sys.executable, "-B", str(ROOT / "connectors/scoped_mcp.py"),
-                                  "--pair-published", *args])
-    elif cmd in ("pi", "codex") and args[:1] == ["--published-profile"]:
+                                  "--"+cmd, *args])
+    elif cmd in ("pi", "codex") and args[:1] in (["--published-profile"], ["--cloud-profile"]):
         if len(args) < 2:
-            sys.exit("Expected the profile.json saved by pair-published")
+            sys.exit("Expected the saved profile.json")
         path = Path(args[1]).expanduser().absolute()
         try:
             profile = json.loads(path.read_text())
-            binding = profile["spaces"]["project"]
-            if (set(profile["spaces"]) != {"project"} or binding["view"] != "published"
+            personal = args[0] == "--cloud-profile" and "personal" in profile["spaces"]
+            alias, view = ("personal","personal") if personal else ("project","published")
+            binding = profile["spaces"][alias]
+            if (set(profile["spaces"]) != {alias} or binding["view"] != view
                     or binding["write"] is not False or binding["token_file"] != "device.token"):
                 raise ValueError()
         except (KeyError, OSError, TypeError, ValueError):
-            sys.exit("Expected a paired, published-only group profile")
+            sys.exit("Expected a paired read-only profile")
         if cmd == "pi":
             os.environ.update(MARS_PROFILE=str(path), MARS_PYTHON=sys.executable)
             os.execvp("pi", ["pi", "--extension", str(ROOT / "connectors/pi-scoped.ts"), *args[2:]])
         argv = ["-B", str(ROOT / "connectors/scoped_mcp.py"), "--profile", str(path)]
-        config = ("mcp_servers.mars_group={command=" + json.dumps(sys.executable, ensure_ascii=False)
+        config = ("mcp_servers."+("mars_personal" if personal else "mars_group")+"={command=" + json.dumps(sys.executable, ensure_ascii=False)
                   + ",args=" + json.dumps(argv, ensure_ascii=False) + "}")
         os.execvp("codex", ["codex", "-c", config, *args[2:]])
     elif cmd == "pi":

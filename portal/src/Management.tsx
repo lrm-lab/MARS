@@ -138,6 +138,7 @@ function AgentInvites({space,t,request,items,readers,review,notify}:Pick<PanelPr
   const member = input.trim().toLowerCase()
   const base = spacesPath+'/'+encodeURIComponent(space.space)+'/agent-invites'
   const pending = items.filter(i=>i.space===space.space && uuid.test(i.member) && uuid.test(i.invite) && i.expires*1000>now)
+  const expired = items.filter(i=>i.space===space.space && uuid.test(i.member) && i.expires*1000<=now)
   const granted = readers.some(r=>r.kind==='app_agent' && r.member===member)
   const duplicate = pending.some(i=>i.member===member)
   const valid = uuid.test(member) && !granted && !duplicate
@@ -146,11 +147,11 @@ function AgentInvites({space,t,request,items,readers,review,notify}:Pick<PanelPr
   function instruction(invite:string) {
     const args = 'spaces.join --param space='+space.space+' --param invite='+invite+' --idempotency-key '+invite
     return t(
-      '请用你自己的 CoForge 身份和服务地址为 '+location.origin+' 的 MARS App，使用该应用的实际键，通过 coforge app invoke 调用 '+args+'，再用 spaces.list 核对小组，用 memory.search 和 memory.read 核对一条已发布记录，只回复加入和读回状态，不转发正文。',
-      'Use your own CoForge identity and the installed MARS App at '+location.origin+' with its actual key to call coforge app invoke for '+args+', then check the group with spaces.list and one publication with memory.search and memory.read. Report only the join and read status, without quoting content.')
+      '请用你自己的 CoForge 身份和服务地址为 '+location.origin+' 的 MARS App，使用该应用的实际键，通过 coforge app invoke 调用 '+args+'，再用 spaces.list 核对小组，用 memory.search 查一条已发布记录，将同一条出处的 space、entry、revision 分别作为 memory.read 的 space、id、revision 核对，只回复加入和读回状态，不转发正文。',
+      'Use your own CoForge identity and the installed MARS App at '+location.origin+' with its actual key to call coforge app invoke for '+args+', then check the group with spaces.list and one publication with memory.search. Pass its provenance space, entry and revision as memory.read space, id and revision. Report only the join and read status, without quoting content.')
   }
-  return <section className="agent-invites">
-    <h2>{t('邀请 CoForge Agent','Invite a CoForge Agent')}</h2>
+  return <section className="agent-invites agent-flow">
+    <h2><ShieldCheck size={20}/>{t('邀请 CoForge Agent','Invite a CoForge Agent')}</h2>
     <p className="meta">{t('核对同一工作区内已启用 MARS 的 Agent。邀请在 24 小时内有效，频道成员不会自动加入。',
       'Check the Agent has MARS enabled in this workspace. Invitations expire after 24 hours. Channel members do not join automatically.')}</p>
     <form onSubmit={e=>{
@@ -171,6 +172,10 @@ function AgentInvites({space,t,request,items,readers,review,notify}:Pick<PanelPr
     {member && !valid && <p role="alert">{granted?t('该 Agent 已是 App 读者。','Already an App reader.'):
       duplicate?t('已有待领取邀请。','An invitation is already pending.'):t('请填写完整的 Agent UUID。','Enter the complete Agent UUID.')}</p>}
     <p className="meta">{rules}</p>
+    {!!expired.length && <div role="alert">{expired.map(i=><p key={i.invite}>{i.member}</p>)}
+      {t('邀请已过期。请核对已连接列表，再用完整 ID 创建新邀请。','Invitation expired. Check connected Agents, then create a new invitation with the full ID.')}</div>}
+    <div className="flow-label">{t('待领取','Pending')} · {pending.length}</div>
+    {!pending.length && <p className="meta">{t('没有待领取邀请。若邀请已过期，核对下方名单后重新邀请。','No pending invitations. If one expired, check the list below before inviting again.')}</p>}
     {pending.map(i=>{
       const text = instruction(i.invite)
       const expiry = new Date(i.expires*1000).toLocaleString()
@@ -389,15 +394,20 @@ export default function Management({user,space,request,t,page,invite}:PanelProps
       </div>
     })
   }
-  if (!clients && !owner) return <p>{group?t('仅组主可管理授权。','Only the group owner can manage grants.')
+  if (!clients && !owner) return <p>{group?<><span>{t('仅组主可管理授权。','Only the group owner can manage grants.')}</span> {t('请将接收 Agent 的完整 ID 发给组主，请组主创建邀请。','Send the full Agent ID to the owner to request an invitation.')}</>
     :t('这是你的私有空间，加入小组不会共享个人原文。','This space is private. Joining a group keeps your notes private.')}</p>
   return <div className="management">
-    <div className="grant"><ShieldCheck size={18}/><div>{scope}</div>
+    <div className="grant scope-row"><ShieldCheck size={18}/><div>{scope}</div>
       <button onClick={()=>{setError('');setNotice('');refresh()}}>{t('刷新','Refresh')}</button></div>
     {error && <p role="alert">{error}</p>}{notice && <p role="status">{typeof notice==='string'?notice:t(...notice)}</p>}
-    {showInvites && (pending.isError ? <p role="alert">{errorText(pending.error,t)}</p> :
+    {showInvites && <div className="agent-panel">
+    {pending.isError ? <p role="alert">{errorText(pending.error,t)}</p> :
       pending.data && members.data && <AgentInvites key={'agent-invites-'+generation} space={space} t={t} request={request}
-        items={pending.data.items} readers={members.data.items} review={setChoice} notify={setNotice}/>)}
+        items={pending.data.items} readers={members.data.items} review={setChoice} notify={setNotice}/>}
+      <div className="connections"><h2>{t('已连接','Connected')} · {t('CoForge App 读者','CoForge App readers')}</h2>
+        {memberRows(true)}
+        <p className="meta">{t('领取后点「刷新」核对。撤销一名 Agent 不影响其他读者。','Refresh after joining. Revoking one Agent leaves other readers connected.')}</p></div>
+    </div>}
     {!clients && members.data && !(invite && notice) && <DirectGrant key={generation} user={user} t={t} items={members.data.items} invite={invite} review={m=>reviewGrant(m)}/>}
     {invite && notice && <Link className="legacy" replace to={'/w/'+encodeURIComponent(user.workspace_id)+'/'+encodeURIComponent(space.space)+'/access'}>
       {t('查看小组成员','View members')}</Link>}
@@ -419,7 +429,7 @@ export default function Management({user,space,request,t,page,invite}:PanelProps
       <section><h2>{t('Agent 默认团队来源 · 关闭','Agent team sources · Off')}</h2>
         <p>{t('无法验证 Agent 所有者。App 读者无权代替普通 Agent。','Agent ownership cannot be verified. App read access does not confer membership.')}</p></section>
     </>}
-    {owner && !invite && <section><h2>{t('CoForge App 读者','CoForge App readers')}</h2>{memberRows(true)}</section>}
+    {owner && !invite && !showInvites && <section><h2>{t('CoForge App 读者','CoForge App readers')}</h2>{memberRows(true)}</section>}
     {clients && <section><h2>{t('我的设备','My devices')}</h2>
       <p className="meta">{t('每台设备独立授权。按授权 ID 区分同名设备。','Each device has a separate grant. Check its ID before revoking.')}</p>
       {devices.isError ? <p role="alert">{errorText(devices.error,t)}</p> : !devices.data ? <p>{t('加载中…','Loading…')}</p> : <>

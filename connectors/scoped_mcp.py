@@ -56,6 +56,24 @@ def pair(directory, origin, space):
     return pairing_code(space, token)
 
 
+def save_profile(directory, token, config):
+    directory.mkdir(mode=0o700, parents=True, exist_ok=False)
+    created = []
+    try:
+        for name, data in (("device.token", token), ("profile.json", json.dumps(config))):
+            path = directory / name
+            with os.fdopen(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "w") as f:
+                created.append(path)
+                f.write(data + "\n")
+    except BaseException:
+        for path in created:
+            path.unlink(missing_ok=True)
+        directory.rmdir()
+        raise
+    profile = directory / "profile.json"
+    return profile
+
+
 def pair_published(origin, space, directory, browser=None):
     """Wait for a signed-in member to approve this device. Never print its key."""
     origin = endpoint(origin)
@@ -105,20 +123,7 @@ def pair_published(origin, space, directory, browser=None):
             raise ValueError("Unexpected device authorization")
         config = {"endpoint": origin, "spaces": {"project": {
             "id": space, "token_file": "device.token", "view": "published", "write": False}}}
-        directory.mkdir(mode=0o700, parents=True, exist_ok=False)
-        created = []
-        try:
-            for name, data in (("device.token", token), ("profile.json", json.dumps(config))):
-                path = directory / name
-                with os.fdopen(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "w") as f:
-                    created.append(path)
-                    f.write(data + "\n")
-        except BaseException:
-            for path in created:
-                path.unlink(missing_ok=True)
-            directory.rmdir()
-            raise
-        profile = directory / "profile.json"
+        profile = save_profile(directory, token, config)
         receipt = {"space": space, "role": "published", "credential": grant["credential"],
                    "profile": str(profile)}
         if browser:
@@ -265,9 +270,101 @@ def verify_publication(profile, space):
     return expected
 
 
+def first_connection(client, target, directory, manual):
+    """Complete an explicit connection. The normal local library remains untouched."""
+    from device_browser import launch
+    if client not in ("Pi", "Codex"):
+        raise ValueError("Choose Pi or Codex")
+    parsed = urlsplit(target)
+    group = workspace = None
+    if parsed.fragment:
+        match = re.fullmatch(r"/join/([a-f0-9-]{36})/([a-f0-9-]{36})", parsed.fragment)
+        if not match or parsed.path != "/app/" or parsed.query:
+            raise ValueError("Use a MARS invitation")
+        workspace, group = map(canonical_uuid, match.groups())
+        target = parsed._replace(path="", fragment="").geturl()
+    origin = endpoint(target)
+    if directory is None:
+        directory = Path.home()/".config/mars"/("cloud-"+str(uuid.uuid4()))
+    directory = directory.expanduser().absolute()
+    if directory.exists() or directory.is_symlink():
+        raise FileExistsError(directory)
+    token = "mars_" + secrets.token_urlsafe(32)
+    opener = build_opener(ProxyHandler({}), NoRedirect())
+
+    def post(**fields):
+        request = Request(origin+"/v1/device-connect", data=json.dumps(fields).encode(),
+                          headers={"Authorization":"Bearer "+token, "Content-Type":"application/json"})
+        with opener.open(request, timeout=8) as response:
+            return json.loads(response.read(4096))
+
+    request = post(client=client, group=group, workspace=workspace)
+    ticket, expires = request["ticket"], request["expires"]
+    if not re.fullmatch("[a-zA-Z0-9_-]{43}", ticket) or type(expires) is not int or not time.time() < expires <= time.time()+610:
+        raise ValueError("Invalid connection")
+    fragment = f"{client}&ticket={ticket}&until={expires}"
+    if group:
+        fragment += "&workspace="+workspace+"&group="+group
+    print("连接 MARS 云端 · 请在浏览器确认，Ctrl+C 取消。可继续使用本机库。", file=sys.stderr, flush=True)
+    try:
+        launch(origin, client, fragment, connect=True, manual=manual)
+        while time.time() < expires:
+            grant = post(ticket=ticket, action="poll")
+            if grant.get("state") == "cancelled":
+                print("已取消，继续使用本机库。", file=sys.stderr)
+                return
+            if grant.get("state") == "approved":
+                break
+            time.sleep(1)
+        else:
+            raise TimeoutError()
+    except (OSError, KeyboardInterrupt):
+        try:
+            post(ticket=ticket, action="cancel")
+        except OSError:
+            pass
+        raise
+    alias, view = ("project","published") if group else ("personal","personal")
+    space = canonical_uuid(grant["space"])
+    if (group and group != space) or grant["role"] != view or grant["name"] != client:
+        raise ValueError("Unexpected scope")
+    credential = canonical_uuid(grant["credential"])
+    config = {"endpoint":origin, "spaces":{alias:dict(id=space, view=view, write=False, token_file="device.token")}}
+    profile = save_profile(directory, token, config)
+    try:
+        if group:
+            result = verify_publication(profile, space)
+        else:
+            result = verify_personal(profile, space)
+    except (OSError, KeyError, TypeError, ValueError, IndexError):
+        result = "failed"
+    print(json.dumps(dict(space=space, role=view, credential=credential, profile=str(profile), readback=result)))
+    if result == "failed":
+        sys.exit("已保存配置，回读未通过。请核对客户端权限。")
+    import shlex
+    print("下次使用 / Open with: mars", client.lower(), "--cloud-profile", shlex.quote(str(profile)), file=sys.stderr)
+
+
+def verify_personal(profile, space):
+    client = Profiles(profile)
+    items = client.call("mars_search", {"space":"personal", "q":""})["items"]
+    if not items:
+        return "empty"
+    hit = items[0]
+    key = canonical_uuid(hit["id"])
+    detail = client.call("mars_read", {"space":"personal","id":key})
+    version = detail["version"]
+    if (type(version) is not int or version < 1 or hit["version"] != version or detail["id"] != key
+            or hit["space"] != space or detail["space"] != space):
+        raise ValueError("Personal record changed")
+    return dict(space=space, entry=key, revision=version)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--connect", nargs=2, metavar=("CLIENT", "ORIGIN_OR_GROUP_LINK"))
+    parser.add_argument("--manual", action="store_true", help="Show a local one-use URL")
     mode.add_argument("--profile", type=Path)
     mode.add_argument("--pair", nargs=3, metavar=("ORIGIN", "SPACE", "NEW_DIRECTORY"),
                       help="Create an isolated read-only profile. Confirm the device code in MARS.")
@@ -277,6 +374,14 @@ def main():
     parser.add_argument("--browser", choices=("Pi", "Codex"),
                         help="Open local confirmation and verify one publication without printing the code.")
     args = parser.parse_args()
+    if args.connect:
+        try:
+            first_connection(*args.connect, args.directory, args.manual)
+        except (OSError, KeyError, TypeError, ValueError, KeyboardInterrupt) as error:
+            parser.exit(1, f"连接已停止 ({type(error).__name__})。请核对客户端授权，可继续使用本机库。\n")
+        return
+    if args.manual:
+        parser.error("--manual requires --connect")
     if args.pair_published:
         try:
             pair_published(*args.pair_published, args.directory, args.browser)

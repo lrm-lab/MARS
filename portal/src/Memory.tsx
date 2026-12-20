@@ -163,6 +163,8 @@ function Results({ space, request, t }: PanelProps) {
   const retry = <button type="button" onClick={() => search(filter.q)}>
     <RefreshCw size={16} />{t('重新查询', 'Search again')}
   </button>
+  const agentSource=detail?.source?.startsWith('dm-product-') ? t('产品 Agent','Product Agent')
+    : detail?.source?.startsWith('dm-development-') ? t('开发 Agent','Development Agent') : undefined
   const revision = detail?.provenance?.revision ?? detail?.version ?? detail?.revision
   return <section className={'mem-panel' + (selection ? ' mem-open' : '')}>
     <form className="mem-tools" role="search" onSubmit={event => { event.preventDefault(); search(input) }}>
@@ -228,13 +230,13 @@ function Results({ space, request, t }: PanelProps) {
               <h3>{t('来源与版本', 'Source and version')}</h3>
               <dl>
                 <dt>{t('范围', 'Scope')}</dt><dd>{space.name} · {shared ? t('获授权的小组读者', 'Authorized readers') : label}</dd>
-                <dt>{t('出处', 'Source')}</dt><dd>{shared ? t('小组发布记录', 'Group publication') : detail.source || t('个人记忆', 'Private memory')}</dd>
+                <dt>{t('出处', 'Source')}</dt><dd>{shared ? t('小组发布记录', 'Group publication') : agentSource || detail.source || t('个人记忆', 'Private memory')}</dd>
                 {shared && <><dt>{t('空间 ID', 'Space ID')}</dt><dd>{detail.provenance?.space}</dd></>}
                 <dt>{t('记录', 'Entry')}</dt><dd>{detail.provenance?.entry ?? detail.id}</dd>
                 {!shared && detail.origin && <><dt>{t('原文', 'Origin')}</dt><dd>{detail.origin} {detail.origin_message}</dd></>}
                 {detail.updated_at && <><dt>{t('更新', 'Updated')}</dt><dd>{detail.updated_at}</dd></>}
               </dl>
-              {!shared && space.owner && space.personal_clients && (!detail.source || detail.source === 'coforge-dm') && detail.version != null && detail.body != null && <>
+              {!shared && space.owner && space.personal_clients && (!detail.source || detail.source === 'coforge-dm' || agentSource) && detail.version != null && detail.body != null && <>
                 <button onClick={()=>setEditing(true)}>{t('更正个人记忆','Correct private memory')}</button>
                 {editing && <CreateNote path={path+'/'+encodeURIComponent(detail.id)} space={space} request={request} t={t}
                   previous={{title:detail.title,body:detail.body,version:detail.version}}

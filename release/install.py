@@ -58,6 +58,7 @@ def install():
         link.symlink_to(target / "mars")
         link.replace(command)
     print(f"MARS {version} installed. Start with \"{command}\" serve", flush=True)
+    print(f'连接 MARS 云端（可选）· "{command}" connect Pi "MARS 服务地址或团队邀请链接"（也可将 Pi 换成 Codex，无浏览器加 --manual）', flush=True)
     return command
 
 

@@ -49,7 +49,7 @@ PRIVATE_MANIFEST_ROUTE = re.compile(r"/v1/spaces/([a-f0-9-]{36})/private-memory/
 MCP_ROUTE = re.compile(r"/v1/spaces/([a-f0-9-]{36})/mcp")
 GRAPH_ROUTE = re.compile(r"/spaces/([a-f0-9-]{36})/graph")
 BROWSER_SPACES_ROUTE = re.compile(PERSONAL_SPACES
-                                  + r"(?:/([a-f0-9-]{36})/(clients|entries|members|publications|applications|agent-invites|graph)(?:/([a-f0-9-]{36}))?)?")
+                                  + r"(?:/([a-f0-9-]{36})/(default|dm-agents|clients|entries|members|publications|applications|agent-invites|graph)(?:/([a-f0-9-]{36}))?)?")
 ENTRY_FIELDS = {"title", "body", "kind", "tags", "pinned"}
 SPACE_ROLES = {
     "user": {"read", "write"},
@@ -106,10 +106,53 @@ def digest(value):
     return sha256(value.encode()).hexdigest()
 
 
+class CatalogConnection(sqlite3.Connection):
+    """Track only stores created by this catalog transaction, never scan other directories."""
+    created = None
+
+    def reserve(self, space, path):
+        # Refuse to adopt or clean an old directory, even if it is empty.
+        path.parent.mkdir(mode=0o700)
+        if self.created is None:
+            self.created = {}
+        self.created[space] = path, path.parent.stat()
+
+    def __exit__(self, kind, value, traceback):
+        created, self.created = self.created, None
+        try:
+            result = super().__exit__(kind, value, traceback)
+        except BaseException:
+            # A deferred constraint or I/O error can surface at commit.
+            if created and not self.in_transaction:
+                self.cleanup(created)
+            raise
+        if kind is not None and created:
+            self.cleanup(created)
+        return result
+
+    def cleanup(self, created):
+        # WAL readers can check committed rows while another writer holds the lock.
+        # A retry cannot reserve this ID until our exclusive directory is removed.
+        # Only touch files inside that exact directory, with rmdir as our final action.
+        for space, (path, directory) in created.items():
+            if self.execute("SELECT 1 FROM spaces WHERE id=?", (space,)).fetchone():
+                continue
+            current = path.parent.lstat()
+            if (current.st_dev, current.st_ino) != (directory.st_dev, directory.st_ino):
+                raise OSError("Space directory changed during rollback")
+            for suffix in ("-shm", "-wal", "-journal", ""):
+                path.with_name(path.name + suffix).unlink(missing_ok=True)
+            path.parent.rmdir()
+
+
 class SpaceCatalog:
     personal_accounts = frozenset()
     invite_groups = frozenset()
     has_invite_table = True
+    has_default_table = True
+    has_dm_table = True
+    dm_pair = None
+    personal_defaults = False
 
     def __init__(self, directory, *, coforge=None):
         self.root = Path(directory) / "scoped"
@@ -127,7 +170,7 @@ class SpaceCatalog:
             db.executescript(BROWSER_SPACE_SCHEMA)
 
     def connect(self):
-        db = sqlite3.connect(self.path, timeout=5)
+        db = sqlite3.connect(self.path, timeout=5, factory=CatalogConnection)
         db.row_factory = sqlite3.Row
         db.execute("PRAGMA foreign_keys=ON")
         return db
@@ -139,6 +182,10 @@ class SpaceCatalog:
     def catalog_view(self, space, records=None):
         # SQLite stores the catalog in a separate file from every Space.
         return closing(self.connect())
+
+    def dm_commit_view(self, space, records, locks):
+        # SQLite grants live separately. Hold the final catalog lock through the record commit.
+        return nullcontext(locks.enter_context(closing(self.connect())))
 
     def locked_records(self, acl, space):
         """Serialize a private operation under an existing catalog write lock."""
@@ -189,7 +236,10 @@ class SpaceCatalog:
         return space
 
     def initialize_space(self, db, space):
-        store = Store(self.memory_path(space))
+        path = self.memory_path(space)
+        if db is not None:  # Offline restore builds its own disposable staging directory.
+            db.reserve(space, path)
+        store = Store(path)
         with store.connect(write=True) as records:
             records.execute(REQUEST_SCHEMA)
 
@@ -457,6 +507,16 @@ class ScopedHandler(JsonHandler):
             except InvalidAgentToken:
                 raise RequestError(403, "Task recall denied") from None
             self.result(200, result)
+            return
+        if (path == "/v1/device-connect" and login and self.command == "POST" and not url.query
+                and (catalog.published_clients or (catalog.personal_defaults and catalog.personal_accounts))):
+            bearer = TOKEN.fullmatch(authorization)
+            if not bearer or len(self.headers.get_all("Authorization", [])) != 1:
+                raise RequestError(403, "Expected device key")
+            payload = self.read_memory()
+            if not isinstance(payload, dict):
+                raise ValueError("Expected device request")
+            self.result(200, login.connections.terminal(catalog, bearer[1], payload))
             return
         pairing = published_pairing.ROUTE.fullmatch(path)
         if pairing and login and catalog.published_clients and self.command == "GET":
@@ -892,6 +952,14 @@ class ScopedHandler(JsonHandler):
             self.result(200, data)
             return
         viewer = BrowserSpaces(catalog, login.verifier.issuer, profile)
+        if space is None and raw_query == "connect" and self.command == "POST":
+            if not expected or not member:
+                raise RequestError(412, "Confirm user and workspace")
+            payload = self.read_memory()
+            if not isinstance(payload, dict):
+                raise ValueError("Expected device confirmation")
+            self.result(200, login.connections.browser(viewer, payload))
+            return
         if resource == "graph" and self.command == "GET":
             if not expected or not member:
                 raise RequestError(412, "Expected the current user and workspace")
@@ -913,13 +981,22 @@ class ScopedHandler(JsonHandler):
                 data = self.read_entries(catalog.store(space), space, kind, child, raw_query)
         elif raw_query:
             raise RequestError(404, "Endpoint not found")
-        elif space is None and self.command == "GET":
-            data = {"items": viewer.list()}
+        elif (space is None and self.command == "GET") or (
+                resource == "default" and child is None and self.command == "POST" and catalog.personal_defaults):
+            if space and (not expected or not member):
+                raise RequestError(412, "Confirm the current account and workspace")
+            # Only the signed-in portal bootstraps a home. Legacy inventory reads stay read-only.
+            if catalog.personal_defaults and expected and member:
+                data = viewer.personal_home(space, self.read_memory() if space else None)
+            else:
+                data = {"items": viewer.list()}
             if getattr(login, "team_sources", None) is not None:
                 data["teamSources"] = True
             for item in data["items"]:
                 if item["kind"] == "user" and item["owner"] and viewer.owner[1:] in catalog.personal_accounts:
                     item["personal_clients"] = True
+                    if item.get("is_default") and catalog.dm_pair and viewer.owner == catalog.dm_pair.owner:
+                        item["dm_agents"] = True
                 if item["kind"] == "shared" and item["space"] in getattr(catalog, "graph_groups", ()):
                     item["graph"] = True
                 if item["kind"] == "shared" and item["owner"] and item["space"] in catalog.invite_groups:
@@ -955,6 +1032,12 @@ class ScopedHandler(JsonHandler):
             if isinstance(payload, dict) and "event_time" in payload and (not expected or not member):
                 raise RequestError(412, "Confirm the current account and workspace")
             data = publish(viewer, space, child, payload)
+        elif (resource == "dm-agents" and not child and catalog.dm_pair
+              and self.command in ("GET", "POST")):
+            if not expected or not member:
+                raise RequestError(412, "Confirm the current account and workspace")
+            data = catalog.dm_pair.manage(viewer, space, self.command,
+                                          self.read_memory() if self.command == "POST" else None)
         elif resource == "agent-invites" and space in catalog.invite_groups:
             if not member or not expected:
                 raise RequestError(412, "Confirm the current account and workspace")

@@ -49,6 +49,120 @@ class Migration(unittest.TestCase):
         self.root = Path(self.enterContext(TemporaryDirectory()))
         self.dsn = self.enterContext(database())
 
+    def test_sqlite_rollback_while_another_writer_keeps_lock(self):
+        import sqlite3
+        from threading import Event
+        from time import sleep
+        from ledger.scoped import CatalogConnection
+        from space_creation_smoke import fail_at, inventory
+        cat = SpaceCatalog(self.root)
+        viewer = owner(cat)
+        entered, proceed = Event(), Event()
+        cleanup = CatalogConnection.cleanup
+        def overlap(db, created):
+            entered.set()
+            self.assertTrue(proceed.wait(10))
+            cleanup(db, created)
+        def write(key):
+            return save_memory(cat.store(key),dict(request_id=str(uuid4()),title="Keep",body="Original"))["id"]
+        original = cat.create_space("w","user","other")["space"]
+        records = {original: write(original)}
+        fail_at(cat,"browser_personal_defaults")
+        with patch.object(CatalogConnection,"cleanup",overlap), ThreadPoolExecutor(2) as pool:
+            failure = pool.submit(viewer.personal_home)
+            self.assertTrue(entered.wait(10))
+            with closing(cat.connect()) as other, other:
+                other.execute("BEGIN IMMEDIATE")
+                good = cat.insert_space(other,"w","user","concurrent")
+                records[good] = write(good)
+                proceed.set()
+                sleep(5.2)  # Longer than SQLite's original writer timeout.
+                with self.assertRaises(sqlite3.IntegrityError):
+                    failure.result(timeout=2)
+        def verify(expected):
+            self.assertEqual(inventory(cat),(expected,expected))
+            for key, note in records.items():
+                self.assertEqual(cat.store(key).get(note)["body"],"Original")
+            with database() as fresh:
+                self.assertEqual(migrate(fresh,"import",self.root),migrate(fresh,"verify",self.root))
+        verify(set(records))
+        with closing(cat.connect()) as db:
+            db.execute("DROP TRIGGER fail")
+        with ThreadPoolExecutor(5) as pool:
+            ids = set(pool.map(lambda _: viewer.personal_home()["default_space"], range(5)))
+        self.assertEqual(len(ids),1)
+        verify(set(records)|ids)
+
+    def test_import_after_failed_sqlite_creation(self):
+        import sqlite3
+        from space_creation_smoke import fail_at, inventory
+        for mode in ("new", "manual", "existing"):
+            root = self.root/mode
+            catalog = SpaceCatalog(root)
+            viewer = owner(catalog)
+            old = viewer.create(dict(name="Existing"))["space"] if mode == "existing" else None
+            fail_at(catalog, "browser_personal_spaces" if mode == "manual" else "browser_personal_defaults")
+            def create():
+                if mode == "manual":
+                    return viewer.create(dict(name="Group", kind="shared"))["space"]
+                return viewer.personal_home()["default_space"]
+            with self.assertRaises(sqlite3.IntegrityError):
+                create()
+            self.assertEqual(inventory(catalog), ({old} if old else set(),)*2)
+            with database() as fresh:
+                self.assertEqual(migrate(fresh,"import",root), migrate(fresh,"verify",root))
+            with closing(catalog.connect()) as db:
+                db.execute("DROP TRIGGER fail")
+            key = create()
+            self.assertEqual(create(), key)
+            self.assertEqual(inventory(catalog), ({key},)*2)
+            with database() as fresh:
+                self.assertEqual(migrate(fresh,"import",root), migrate(fresh,"verify",root))
+
+    def test_personal_upgrade_preserves_legacy_and_default(self):
+        migrate(self.dsn, "init", self.root)
+        with psycopg.connect(self.dsn) as db:
+            db.execute("DROP TABLE mars_catalog.browser_dm_grants")
+            db.execute("DROP TABLE mars_catalog.browser_personal_defaults")
+        with closing(PostgresCatalog(self.root, self.dsn)) as pg:
+            self.assertFalse(pg.has_default_table)
+            space = owner(pg).create(dict(name="Previous"))["space"]
+            with self.assertRaises(Mismatch):
+                migrate(self.dsn, "add-personal", self.root)
+        wait_for_shutdown(self.dsn)
+        before = self.root / "legacy"
+        report = migrate(self.dsn, "export", before)
+        self.assertEqual(report, migrate(self.dsn, "verify", before))
+        altered = self.root / "altered"
+        migrate(self.dsn, "export", altered)
+        self.assertEqual(owner(SpaceCatalog(altered)).personal_home()["default_space"], space)
+        with self.assertRaisesRegex(Mismatch, "browser_personal_defaults"):
+            migrate(self.dsn, "verify", altered)
+        for _ in range(2):
+            migrate(self.dsn, "add-personal", self.root)
+        self.assertEqual(report, migrate(self.dsn, "verify", before))
+        with closing(PostgresCatalog(self.root, self.dsn)) as pg:
+            self.assertTrue(pg.has_default_table)
+            self.assertTrue(pg.has_dm_table)
+            view = owner(pg).personal_home()
+            self.assertEqual(view["default_space"], space)
+            from ledger.dm_grants import Pair
+            pair = Pair(owner(pg).owner, (("product", "a", "dm1"), ("development", "b", "dm2")), int(time())+120)
+            pg.personal_accounts = {owner(pg).owner[1:]}
+            def grants(catalog, action=None, **changes):
+                return pair.manage(owner(catalog), space, "POST" if action else "GET", dict(action=action, **changes))
+            connected = grants(pg, "confirm", revision=grants(pg)["revision"])
+            revoked = grants(pg, "revoke", agent="a", revision=connected["revision"])
+        wait_for_shutdown(self.dsn)
+        after = self.root / "upgraded"
+        report = migrate(self.dsn, "export", after)
+        restored = SpaceCatalog(after)
+        self.assertEqual(owner(restored).personal_home(), view)
+        restored.personal_accounts = {owner(restored).owner[1:]}
+        self.assertEqual(grants(restored), revoked)
+        with database() as fresh:
+            self.assertEqual(report, migrate(fresh, "import", after))
+
     def test_invite_addition_to_existing_catalog_and_roundtrip(self):
         from ledger import agent_invites
         migrate(self.dsn, "init", self.root)

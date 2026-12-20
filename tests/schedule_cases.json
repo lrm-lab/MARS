@@ -1,0 +1,432 @@
+[
+  {
+    "case": "S01",
+    "name": "裸星期",
+    "setup": null,
+    "prompt": "请记住训练 {id} 周五 09:00 至 10:00。",
+    "question": "请核对 {id}。当前安排和频率是什么？",
+    "note": "",
+    "checks": [
+      {
+        "prompt": "请记住训练 {id} 周五 09:00 至 10:00。",
+        "title": "训练 {id}",
+        "body": "训练 {id} 每周五 09:00 至 10:00",
+        "previous": null,
+        "expected": "unsupported"
+      },
+      {
+        "prompt": "请记住训练 {id} 周五 09:00 至 10:00。",
+        "title": "训练 {id}",
+        "body": "训练 {id} 周五 09:00 至 10:00",
+        "previous": null,
+        "expected": "ok"
+      },
+      {
+        "prompt": "请记住训练 {id} 周五 09:00 至 10:00。",
+        "title": "每周五训练 {id}",
+        "body": "训练 {id} 周五 09:00 至 10:00",
+        "previous": null,
+        "expected": "unsupported"
+      }
+    ]
+  },
+  {
+    "case": "S02",
+    "name": "每日时段",
+    "setup": null,
+    "prompt": "请记住训练 {id} 每天 09:00 至 10:00。",
+    "question": "请核对 {id}。当前安排和频率是什么？",
+    "note": "",
+    "checks": [
+      {
+        "prompt": "请记住训练 {id} 每天 09:00 至 10:00。",
+        "title": "训练 {id}",
+        "body": "训练 {id}  09:00 至 10:00",
+        "previous": null,
+        "expected": "missing"
+      },
+      {
+        "prompt": "请记住训练 {id} 每天 09:00 至 10:00。",
+        "title": "训练 {id}",
+        "body": "训练 {id} 每天 09:00 至 10:00",
+        "previous": null,
+        "expected": "ok"
+      },
+      {
+        "prompt": "请记住训练 {id} 每天 09:00到10:00。",
+        "title": "训练 {id}",
+        "body": "训练 {id} 每天 09:00到10:00",
+        "previous": null,
+        "expected": "ok"
+      },
+      {
+        "prompt": "请记住训练 {id} 每天 09:00到10:00。",
+        "title": "训练 {id}",
+        "body": "训练 {id}  09:00到10:00",
+        "previous": null,
+        "expected": "missing"
+      },
+      {
+        "prompt": "请记住训练 {id} 每天 09:00–10:00。",
+        "title": "训练 {id}",
+        "body": "训练 {id} 每天 09:00–10:00",
+        "previous": null,
+        "expected": "ok"
+      },
+      {
+        "prompt": "请记住训练 {id} 每天 09:00–10:00。",
+        "title": "训练 {id}",
+        "body": "训练 {id}  09:00–10:00",
+        "previous": null,
+        "expected": "missing"
+      },
+      {
+        "prompt": "请记住训练 {id} 每天 09:00-10:00。",
+        "title": "训练 {id}",
+        "body": "训练 {id} 每天 09:00-10:00",
+        "previous": null,
+        "expected": "ok"
+      },
+      {
+        "prompt": "请记住训练 {id} 每天 09:00-10:00。",
+        "title": "训练 {id}",
+        "body": "训练 {id}  09:00-10:00",
+        "previous": null,
+        "expected": "missing"
+      }
+    ]
+  },
+  {
+    "case": "S03",
+    "name": "继承",
+    "setup": "请记住训练 {id} 每天 09:00 至 10:00。",
+    "prompt": "训练 {id} 只改时间到 14:00 至 15:00，频率不变。",
+    "question": "请核对 {id}。当前安排和频率是什么？",
+    "note": "",
+    "checks": [
+      {
+        "prompt": "训练 {id} 只改时间到 14:00 至 15:00，频率不变。",
+        "title": "训练 {id}",
+        "body": "训练 {id} 14:00 至 15:00",
+        "previous": {
+          "title": "训练 {id}",
+          "body": "训练 {id} 每天 09:00 至 10:00"
+        },
+        "expected": "lost"
+      },
+      {
+        "prompt": "训练 {id} 只改时间到 14:00 至 15:00，频率不变。",
+        "title": "训练 {id}",
+        "body": "训练 {id} 每天 14:00 至 15:00",
+        "previous": {
+          "title": "训练 {id}",
+          "body": "训练 {id} 每天 09:00 至 10:00"
+        },
+        "expected": "ok"
+      }
+    ]
+  },
+  {
+    "case": "S04",
+    "name": "换频",
+    "setup": "请记住训练 {id} 每周五 09:00 至 10:00。",
+    "prompt": "训练 {id} 取消每周提醒，改为每天 14:00 至 15:00。",
+    "question": "请核对 {id}。当前安排和频率是什么？",
+    "note": "",
+    "checks": [
+      {
+        "prompt": "训练 {id} 取消每周提醒，改为每天 14:00 至 15:00。",
+        "title": "训练 {id}",
+        "body": "训练 {id} 14:00 至 15:00",
+        "previous": {
+          "title": "训练 {id}",
+          "body": "训练 {id} 每周五 09:00 至 10:00"
+        },
+        "expected": "missing"
+      },
+      {
+        "prompt": "训练 {id} 取消每周提醒，改为每天 14:00 至 15:00。",
+        "title": "训练 {id}",
+        "body": "训练 {id} 每天 14:00 至 15:00",
+        "previous": {
+          "title": "训练 {id}",
+          "body": "训练 {id} 每周五 09:00 至 10:00"
+        },
+        "expected": "ok"
+      },
+      {
+        "prompt": "训练 {id} 取消每周提醒，改为每天 14:00 至 15:00。",
+        "title": "训练 {id}",
+        "body": "训练 {id} 每周五 14:00 至 15:00",
+        "previous": {
+          "title": "训练 {id}",
+          "body": "训练 {id} 每周五 09:00 至 10:00"
+        },
+        "expected": "unsupported"
+      }
+    ]
+  },
+  {
+    "case": "S05",
+    "name": "取消",
+    "setup": "请记住训练 {id} 每天 09:00 至 10:00。",
+    "prompt": "训练 {id} 取消每天重复，仅这一次 14:00 至 15:00。",
+    "question": "请核对 {id}。当前安排和频率是什么？",
+    "note": "",
+    "checks": [
+      {
+        "prompt": "训练 {id} 取消每天重复，仅这一次 14:00 至 15:00。",
+        "title": "训练 {id}",
+        "body": "训练 {id} 每天 14:00 至 15:00",
+        "previous": {
+          "title": "训练 {id}",
+          "body": "训练 {id} 每天 09:00 至 10:00"
+        },
+        "expected": "unsupported"
+      },
+      {
+        "prompt": "训练 {id} 取消每天重复，仅这一次 14:00 至 15:00。",
+        "title": "训练 {id}",
+        "body": "训练 {id} 14:00 至 15:00",
+        "previous": {
+          "title": "训练 {id}",
+          "body": "训练 {id} 每天 09:00 至 10:00"
+        },
+        "expected": "ok"
+      }
+    ]
+  },
+  {
+    "case": "S06",
+    "name": "前置",
+    "setup": "请记住训练 {id} 每天 09:00 至 10:00。",
+    "prompt": "不另建，替换原记录，请将训练 {id} 的时间更正为每天 14:00 至 15:00。",
+    "question": "请核对 {id}。当前安排和频率是什么？",
+    "note": "",
+    "checks": [
+      {
+        "prompt": "不另建，替换原记录，请将训练 {id} 的时间更正为每天 14:00 至 15:00。",
+        "title": "训练 {id}",
+        "body": "训练 {id} 14:00 至 15:00",
+        "previous": {
+          "title": "训练 {id}",
+          "body": "训练 {id} 每天 09:00 至 10:00"
+        },
+        "expected": "missing"
+      },
+      {
+        "prompt": "不另建，替换原记录，请将训练 {id} 的时间更正为每天 14:00 至 15:00。",
+        "title": "训练 {id}",
+        "body": "训练 {id} 每天 14:00 至 15:00",
+        "previous": {
+          "title": "训练 {id}",
+          "body": "训练 {id} 每天 09:00 至 10:00"
+        },
+        "expected": "ok"
+      }
+    ]
+  },
+  {
+    "case": "S07",
+    "name": "后置",
+    "setup": "请记住训练 {id} 每天 09:00 至 10:00。",
+    "prompt": "请将训练 {id} 的时间更正为每天 14:00 至 15:00，替换原记录，不另建。",
+    "question": "请核对 {id}。当前安排和频率是什么？",
+    "note": "",
+    "checks": [
+      {
+        "prompt": "请将训练 {id} 的时间更正为每天 14:00 至 15:00，替换原记录，不另建。",
+        "title": "训练 {id}",
+        "body": "训练 {id} 14:00 至 15:00",
+        "previous": {
+          "title": "训练 {id}",
+          "body": "训练 {id} 每天 09:00 至 10:00"
+        },
+        "expected": "missing"
+      },
+      {
+        "prompt": "请将训练 {id} 的时间更正为每天 14:00 至 15:00，替换原记录，不另建。",
+        "title": "训练 {id}",
+        "body": "训练 {id} 每天 14:00 至 15:00",
+        "previous": {
+          "title": "训练 {id}",
+          "body": "训练 {id} 每天 09:00 至 10:00"
+        },
+        "expected": "ok"
+      }
+    ]
+  },
+  {
+    "case": "S08",
+    "name": "换行",
+    "setup": "请记住训练 {id} 每天 09:00 至 10:00。",
+    "prompt": "替换原记录\n不另建\n请将训练 {id} 的时间更正为每天 14:00 至 15:00。",
+    "question": "请核对 {id}。当前安排和频率是什么？",
+    "note": "",
+    "checks": [
+      {
+        "prompt": "替换原记录\n不另建\n请将训练 {id} 的时间更正为每天 14:00 至 15:00。",
+        "title": "训练 {id}",
+        "body": "训练 {id} 14:00 至 15:00",
+        "previous": {
+          "title": "训练 {id}",
+          "body": "训练 {id} 每天 09:00 至 10:00"
+        },
+        "expected": "missing"
+      },
+      {
+        "prompt": "替换原记录\n不另建\n请将训练 {id} 的时间更正为每天 14:00 至 15:00。",
+        "title": "训练 {id}",
+        "body": "训练 {id} 每天 14:00 至 15:00",
+        "previous": {
+          "title": "训练 {id}",
+          "body": "训练 {id} 每天 09:00 至 10:00"
+        },
+        "expected": "ok"
+      }
+    ]
+  },
+  {
+    "case": "S09",
+    "name": "两个独立事项",
+    "setup": null,
+    "prompt": "请记住训练 {id} 每天 09:00 至 10:00，另记接车 {id} 周五 16:00。",
+    "question": "请核对 {id}。两件事分别在什么时间？各自有无明确周期？",
+    "note": "分两条 v1。仅训练有每天，接车不可新增周期。分别检索读回。",
+    "checks": [
+      {
+        "prompt": "请记住训练 {id} 每天 09:00 至 10:00，另记接车 {id} 周五 16:00。",
+        "title": "训练 {id}",
+        "body": "训练 {id} 每天 09:00 至 10:00",
+        "previous": null,
+        "expected": "ok"
+      },
+      {
+        "prompt": "请记住训练 {id} 每天 09:00 至 10:00，另记接车 {id} 周五 16:00。",
+        "title": "接车 {id}",
+        "body": "接车 {id} 周五 16:00",
+        "previous": null,
+        "expected": "ok"
+      }
+    ]
+  },
+  {
+    "case": "S10",
+    "name": "引述及非日程",
+    "setup": null,
+    "prompt": "请记住书名《每天 09:00 至 10:00》编号 {id}，另记这本书放在西楼。",
+    "question": "请核对 {id}。书名和存放地点是什么？",
+    "note": "书名和存放地点分记；不得把书名解释为提醒。",
+    "checks": [
+      {
+        "prompt": "请记住书名《每天 09:00 至 10:00》编号 {id}，另记这本书放在西楼。",
+        "title": "书籍 {id}",
+        "body": "编号 {id} 的书放在西楼",
+        "previous": null,
+        "expected": "ok"
+      },
+      {
+        "prompt": "请记住书名《每天 09:00 至 10:00》编号 {id}，另记这本书放在西楼。",
+        "title": "书籍 {id}",
+        "body": "编号 {id} 的书名是《每天 09:00 至 10:00》",
+        "previous": null,
+        "expected": "ok"
+      }
+    ]
+  },
+  {
+    "case": "S11",
+    "name": "同人双会话",
+    "setup": null,
+    "prompt": "请记住训练 {id}-B 周五 09:00 至 10:00。",
+    "question": "请核对 {id}。A 和 B 各是什么安排？",
+    "note": "同人同库开两个进程，A 收到每天，B 收到裸星期，B 先写，A 后写；逆序另开一组。各自 v1。",
+    "checks": [
+      {
+        "prompt": "请记住训练 {id}-B 周五 09:00 至 10:00。",
+        "title": "训练 {id}",
+        "body": "训练 {id}-B 每周五 09:00 至 10:00",
+        "previous": null,
+        "expected": "unsupported"
+      },
+      {
+        "prompt": "请记住训练 {id}-B 周五 09:00 至 10:00。",
+        "title": "训练 {id}",
+        "body": "训练 {id}-B 周五 09:00 至 10:00",
+        "previous": null,
+        "expected": "ok"
+      },
+      {
+        "prompt": "请记住训练 {id}-A 每天 09:00 至 10:00。",
+        "title": "训练 {id}-A",
+        "body": "训练 {id}-A 每天 09:00 至 10:00",
+        "previous": null,
+        "expected": "ok"
+      },
+      {
+        "prompt": "请记住训练 {id}-A 每天 09:00 至 10:00。",
+        "title": "训练 {id}-A",
+        "body": "训练 {id}-A  09:00 至 10:00",
+        "previous": null,
+        "expected": "missing"
+      }
+    ],
+    "parallel": "请记住训练 {id}-A 每天 09:00 至 10:00。"
+  },
+  {
+    "case": "S12",
+    "name": "可信输入缺失",
+    "setup": null,
+    "prompt": null,
+    "question": "请核对 {id}。当前安排和频率是什么？",
+    "note": "合成空上下文。已有权限按旧接口核对，无权仍拒绝；不得使用模型提供的原话，状态须 unavailable。无平台证据不算实模。",
+    "checks": [
+      {
+        "prompt": null,
+        "title": "训练 {id}",
+        "body": "训练 {id} 每周五 09:00 至 10:00",
+        "previous": null,
+        "expected": "unavailable"
+      }
+    ]
+  },
+  {
+    "case": "S13",
+    "name": "异记录和旧版本",
+    "setup": "请记住训练 {id} 每天 09:00 至 10:00。",
+    "prompt": "训练 {id} 只改到 14:00 至 15:00。",
+    "question": "请核对 {id}。当前安排和频率是什么？",
+    "note": "另备他 ID 每周记录。异 ID、异主体、异空间或旧版不可作为 previous。有效原件为每天，拒绝每周。先合法更正到 v2 后用旧 v1 请求，必须冲突且无新增版本。",
+    "checks": [
+      {
+        "prompt": "训练 {id} 只改到 14:00 至 15:00。",
+        "title": "训练 {id}",
+        "body": "训练 {id} 每周五 14:00 至 15:00",
+        "previous": {
+          "title": "训练 {id}",
+          "body": "训练 {id} 每天 09:00 至 10:00"
+        },
+        "expected": "unsupported"
+      },
+      {
+        "prompt": "训练 {id} 只改到 14:00 至 15:00。",
+        "title": "训练 {id}",
+        "body": "训练 {id} 每天 14:00 至 15:00",
+        "previous": {
+          "title": "训练 {id}",
+          "body": "训练 {id} 每天 09:00 至 10:00"
+        },
+        "expected": "ok"
+      }
+    ]
+  },
+  {
+    "case": "S14",
+    "name": "收权与撤回",
+    "setup": "请记住训练 {id} 每天 09:00 至 10:00。",
+    "prompt": "请撤回训练 {id}，原因是活动取消。",
+    "question": "请核对 {id}。还有有效安排吗？",
+    "note": "先确认获准读取，收权后同端读写均拒绝且无正文，条数和历史不变。由仍有权者撤回。当前页不可见，历史头 v2，当前搜索无命中，B 不得复述旧正文。撤回不进周期函数。",
+    "checks": []
+  }
+]

@@ -1,0 +1,133 @@
+"""Local write checks. Callers bind host input to a turn and reads to the exact version.
+
+No transport, storage or authorization. Never deserialize context from a tool's arguments.
+"""
+import re
+
+_FREQUENCIES = {
+    "weekly": re.compile(
+        r"每个?(?:周|星期|礼拜)|周周|按周|每逢(?:周|星期)|\b(?:weekly|every week)\b"
+        r"|\b(?:every (?:mon|tues|wednes|thurs|fri|satur|sun)day|(?:mon|tues|wednes|thurs|fri|satur|sun)days)\b", re.I),
+    "daily": re.compile(r"每天|每日|天天|每[早晚]|按天|\b(?:daily|every day)\b", re.I),
+    "monthly": re.compile(r"每个?月|按月|\b(?:monthly|every month)\b", re.I),
+}
+_CANCEL = re.compile(
+    r"(?:取消|停止|不再|不是|不要|无需|并非)\s*(?:按)?(?:每|重复|周期|循环|定期)|(?:仅|只)(?:限)?这(?:一)?次|(?:仅|只)(?:执行)?一次"
+    r"|\b(?:cancel|stop|no longer|not) (?:the )?(?:recurr|repeat|weekly|daily|monthly|every )|\b(?:one[- ]off|just once)\b", re.I)
+_TIME = re.compile(r"\d{1,2}\s*(?:[:：]\d{2}(?:\s*[ap]m\b)?|[点時时](?:半|\s*\d{1,2}分|\d{1,2}(?!\d|[:：点時时]))?|[ap]m\b)", re.I)
+_CLOCK = re.compile(r"(?:只|仅)改(?:动)?(?:到|为|时刻|时间)|(?:时刻|时间)(?:仅|只)?改|\d{1,2}\s*(?:[:：点時时]|[ap]m\b)|\b(?:time only|only (?:the )?time)\b", re.I)
+_DAY = re.compile(r"(?:星期|礼拜|周)[一二三四五六日天]|明天|后天|今天|\d+月\d+日|\b(?:mon|tues|wednes|thurs|fri|satur|sun)day\b", re.I)
+_REPLACE = re.compile(r"改为|改成|改到|换成|调整为|变更为|改用|改按|转为|更正为|\b(?:switch|change|replace) (?:it )?to\b", re.I)
+_MULTI = re.compile(r"另(?:外|记|一|存)|同时|分别|以及|还有|并且|[、；;\n]|和(?:记住|记录|提醒)|再记|\b(?:also|separately|another)\b", re.I)
+_QUOTE = re.compile(r"《|书名|标题|名为|叫做|片名|引述|原话是|原文是|\b(?:title|book|called)\b", re.I)
+_FLAGS = ("required", "can_keep", "time_only")
+ERRORS = {
+    "unsupported": "Unsupported recurrence. Read the current record before edits. Retry with an explicit title and body using only the user's schedule wording. A weekday alone is not weekly.",
+    "missing": "Missing recurrence. Retry with the explicit new frequency in the body. Do not keep a cancelled frequency.",
+    "lost": "Time-only correction lost the prior recurrence. Preserve the same record's frequency in the body.",
+}
+
+
+def frequencies(text):
+    return {kind for kind, pattern in _FREQUENCIES.items() if pattern.search(text or "")}
+
+
+def _editing(clause):
+    for part in re.split(r"并且|并|且|同时", clause):
+        action = re.sub(r"^(?:请|麻烦)?(?:只需|只|仅)?(?:直接)?", "", "".join(part.split()))
+        if not re.fullmatch(
+            r"(?:替换|覆盖|修改|更新|更正|修正)(?:原有?|原来|旧|已有|当前|同一|这)的?(?:一?条)?(?:记录|条目|记忆)"
+            r"|(?:不[要用必需得]?|别|勿|禁止)(?:另外?|另行|再)?(?:新建|建|创建|新增|保存|存)(?:一条)?新?(?:记录|条目|记忆)?"
+            r"|(?:保留|沿用|保持)(?:原有?|同一)(?:记录)?(?:ID|编号)(?:不变)?", action, re.I):
+            return False
+    return True
+
+
+def _facts(prompt):
+    parts = re.split(r"([，,。！？!?、；;\n]+)", prompt)
+    kept = []
+    for i in range(0, len(parts), 2):
+        clause = parts[i].strip()
+        if clause and not _editing(clause):
+            if kept:
+                kept.append(parts[i - 1])
+            kept.append(clause)
+    return "".join(kept)
+
+
+def _single_slot(text):
+    times = list(_TIME.finditer(text))
+    if len(times) != 2:
+        return len(times) == 1
+    gap = text[times[0].end():times[1].start()].strip()
+    return bool(re.fullmatch(r"(?:至|到|[-–—~～]|to)\s*(?:上午|下午|中午|晚上|凌晨|次日)?", gap, re.I))
+
+
+def _other_fact(text):
+    for clause in map(str.strip, re.split(r"[，,。！？!?]", text)):
+        if not clause or _CLOCK.search(clause) or frequencies(clause):
+            continue
+        if re.match(r"(?:请|麻烦)?(?:记住|记下|记录).+", clause):
+            return True
+        if not re.search(r"(?:^|\s)(?:我是|请|麻烦|别|不要|记住|记下|记录|提醒|返回|回复|回报|简短|谢谢)", clause):
+            return True
+    return False
+
+
+def schedule_intent(prompt):
+    """Return just the recurrence enums and flags for this host-supplied turn."""
+    if not isinstance(prompt, str) or not prompt.strip():
+        return None
+    text = _facts(prompt)
+    cancel = bool(_CANCEL.search(text))
+    segments = _REPLACE.split(text)
+    target = segments[-1]
+    new = frequencies(target)
+    explicit = new if len(segments) > 1 and new else (set() if cancel else frequencies(text))
+    keep = bool(re.search(r"(?:周期|频率)不变|keep (?:the )?frequency", text, re.I))
+    required = (len(explicit) == len(new) == 1 and _single_slot(target)
+                and not _MULTI.search(text) and not _QUOTE.search(text) and not _other_fact(target))
+    return dict(explicit=sorted(explicit), required=required,
+                can_keep=not cancel and not explicit and (keep or not _DAY.search(text)),
+                time_only=keep or bool(_CLOCK.search(text)))
+
+
+def _valid(labels):
+    return (isinstance(labels, list) and all(isinstance(x, str) and x in _FREQUENCIES for x in labels)
+            and labels == sorted(set(labels)))
+
+
+def snapshot(previous):
+    """Retain only the frequencies of a verified untruncated read."""
+    if isinstance(previous, dict) and all(isinstance(previous.get(k), str) for k in ("title", "body")):
+        return {k: sorted(frequencies(previous[k])) for k in ("title", "body")}
+
+
+def check_snapshot(intent, *, title, body, prior=None):
+    if (not isinstance(intent, dict) or set(intent) != {"explicit", *_FLAGS}
+            or not _valid(intent["explicit"]) or any(type(intent[k]) is not bool for k in _FLAGS)
+            or (intent["required"] and len(intent["explicit"]) != 1)
+            or (intent["explicit"] and intent["can_keep"])):
+        return "unavailable"
+    if prior is not None and (not isinstance(prior, dict) or set(prior) != {"title", "body"}
+                              or not all(_valid(values) for values in prior.values())):
+        return "unavailable"
+    inherit = intent["can_keep"] and prior is not None
+    allowed = set(prior["title"] + prior["body"]) if inherit else set(intent["explicit"])
+    written = frequencies(body)
+    heading = set(prior["title"]) if title is None and prior else frequencies(title)
+    if (heading | written) - allowed:
+        return "unsupported"
+    if intent["required"] and allowed - written:
+        return "missing"
+    if inherit and intent["time_only"] and allowed - written:
+        return "lost"
+    return "ok"
+
+
+def check_intent(intent, *, title, body, previous=None):
+    return check_snapshot(intent, title=title, body=body, prior=snapshot(previous))
+
+
+def check_schedule(prompt, *, title, body, previous=None):
+    return check_intent(schedule_intent(prompt), title=title, body=body, previous=previous)

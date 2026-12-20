@@ -97,7 +97,11 @@ async function check(width, colorScheme) {
   await seen('Review completed.')
   await seen('guest-a')
   // A direct grant must not silently change an existing role.
-  const form = page.locator('.grant-form')
+  const form = page.locator('[data-grant=member]')
+  assert.equal(await form.getByLabel('Recipient type').inputValue(),'')
+  assert.ok(await form.locator('input').isDisabled())
+  assert.ok(await button('Review grant').isDisabled())
+  await form.getByLabel('Recipient type').selectOption('user')
   await form.locator('input').fill('owner')
   assert.ok(await button('Review grant').isDisabled())
   await form.getByLabel('Recipient type').selectOption('agent')

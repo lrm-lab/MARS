@@ -243,18 +243,20 @@ async function run(width) {
     await button(row(a,'guest'),'Make editor').waitFor()
 
     async function grant(kind,member) {
-      const form = a.locator('.grant-form')
-      await form.getByLabel('Recipient type').selectOption(kind)
+      const form = a.locator(kind==='app_agent'?'[data-grant=app]':'[data-grant=member]')
+      if(kind==='app_agent')assert.ok(await form.getByLabel('Recipient type').isDisabled())
+      else await form.getByLabel('Recipient type').selectOption(kind)
       await form.locator('input').fill(member)
       if (kind==='app_agent') {
         assert.ok(await form.getByLabel('Access level').isDisabled())
         assert.equal(await form.getByLabel('Access level').inputValue(),'read')
       }
-      await button(a,'Review grant').click()
+      await button(a,kind==='app_agent'?'Review App reader':'Review grant').click()
+      if(kind==='app_agent')await a.getByRole('dialog').getByText(/Other grants for this ID/).waitFor()
       await a.getByRole('dialog').getByText(new RegExp(member)).waitFor()
       await confirm(a)
       await visible(a,'Access saved.')
-      await a.locator('.grant-form').waitFor()
+      await a.locator('[data-grant=member]').waitFor()
     }
     await grant('agent',agent)
     await grant('app_agent',agent)

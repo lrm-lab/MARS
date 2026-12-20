@@ -79,43 +79,47 @@ function memberLabel(kind:Kind,t:Translate) {
   return kind==='app_agent'?t('App 读者','App reader'):kind==='agent'?t('普通 Agent','Agent'):t('真人','Person')
 }
 
-function DirectGrant({user,t,items,invite,review}:{
+function DirectGrant({user,t,items,invite,review,reader=false}:{
+  reader?:boolean
   user:User; t:Translate; items:Member[]; invite?:Invitation; review:(member:Member)=>void
 }) {
-  const [kind,setKind] = useState<Kind>(invite?.kind || 'user')
+  const [kind,setKind] = useState<Kind|''>(reader?'app_agent':invite?.kind || '')
   const [id,setId] = useState(invite?.member || '')
   const [role,setRole] = useState<Role>(invite?.role || 'read')
   const member = id.trim()
   const app = kind==='app_agent'
   const duplicate = items.some(m=>(m.kind||'user')===kind && m.member===member)
   const self = kind==='user' && user.sub===member
-  const valid = !!member && !/\s/.test(member) && !duplicate && !self
+  const other = items.some(m=>(m.kind||'user')!==kind && m.member===member)
+  const valid = !!kind && !!member && !/\s/.test(member) && !duplicate && !self
   return <section>
-    <h2>{t('直接授权','Grant access')}</h2>
+    <h2>{reader?t('直接添加 App 读者','Add an App reader directly'):t('直接授权','Grant access')}</h2>
     <p className="meta">{t('请与对方核对同一工作区内的完整 ID。','Verify the full ID with the recipient in this workspace.')}</p>
-    <form className="grant-form" onSubmit={e=>{
+    <form data-grant={reader?"app":"member"} className="grant-form" onSubmit={e=>{
       e.preventDefault()
-      if (valid) review({member,kind,role:app?'read':role})
+      if (valid && kind) review({member,kind,role:app?'read':role})
     }}>
       <label>{t('成员类型','Recipient type')}
-        <select disabled={!!invite} value={kind} onChange={e=>{setKind(e.target.value as Kind);setId('');setRole('read')}}>
-          {(['user','agent','app_agent'] as const).map(k=><option value={k} key={k}>{memberLabel(k,t)}</option>)}
+        <select required disabled={!!invite||reader} value={kind} onChange={e=>{setKind(e.target.value as Kind);setId('');setRole('read')}}>
+          {!reader && <option disabled value="">{t('请选择真人或普通 Agent','Choose person or Agent')}</option>}
+          {(reader?['app_agent'] as const:['user','agent'] as const).map(k=><option value={k} key={k}>{memberLabel(k,t)}</option>)}
         </select>
       </label>
-      <label>{kind==='user'?t('CoForge 用户 ID','CoForge user ID'):'CoForge Agent ID'}
-        <input required maxLength={200} autoComplete="off" spellCheck={false} readOnly={!!invite} value={id}
+      <label>{!kind?t('接收人 ID','Recipient ID'):kind==='user'?t('CoForge 用户 ID','CoForge user ID'):'CoForge Agent ID'}
+        <input disabled={!kind} required maxLength={200} autoComplete="off" spellCheck={false} readOnly={!!invite} value={id}
           onChange={e=>setId(e.target.value)}/>
       </label>
       <label>{t('授予权限','Access level')}
-        <select disabled={app} value={role} onChange={e=>setRole(e.target.value as Role)}>
+        <select disabled={app||!kind} value={role} onChange={e=>setRole(e.target.value as Role)}>
           <option value="read">{roleLabel('read',t)}</option>
           {!app && <option value="write">{roleLabel('write',t)}</option>}
         </select>
       </label>
-      <button className="primary" disabled={!valid}>{t('核对授权','Review grant')}</button>
+      <button className="primary" disabled={!valid}>{app?t('核对 App 读者','Review App reader'):t('核对授权','Review grant')}</button>
     </form>
     {app && <p>{roleLabel('published',t)}</p>}
     {kind==='agent' && <p>{t('普通 Agent 授权不开放 App 读取，也不会启用自动召回。','Agent membership does not grant App access or enable automatic recall.')}</p>}
+    {other && <p role="alert">{t('该 ID 还有其他类型的授权，请分别核对和撤销。','This ID has another grant type. Review and revoke each separately.')}</p>}
     {self && <p role="alert">{t('你已经是组主。','You already own this group.')}</p>}
     {duplicate && <p role="alert">{t('此成员已有授权，请在成员列表修改。','Already granted. Change access in the member list.')}</p>}
   </section>
@@ -358,6 +362,10 @@ export default function Management({user,space,request,t,page,invite}:PanelProps
       setNotice(t('审核完成。','Review completed.'))
     }
   })
+  function sibling(m:Member) {
+    return members.data?.items.some(item=>item.member===m.member && (item.kind||'user')!==(m.kind||'user'))
+      ? t(' · 该 ID 还有其他授权，需分别撤销。',' · Other grants for this ID must be revoked separately.') : ''
+  }
   function reviewGrant(m:Member, previous?:Role) {
     const kind = m.kind || 'user'
     if (!owner || (kind==='app_agent' && m.role!=='read')) return
@@ -365,9 +373,9 @@ export default function Management({user,space,request,t,page,invite}:PanelProps
     setNotice('')
     const action = previous?t('修改权限','Change access'):t('添加成员','Add member')
     const next = roleLabel(kind==='app_agent'?'published':m.role,t)
-    setChoice({action,detail:[memberLabel(kind,t),m.member,
-      previous?roleLabel(previous,t)+' → '+next:next].join(' · '),apply:async()=>{
-      const data = {member:m.member,role:m.role,kind:kind==='user'?undefined:kind,expected_role:previous??null}
+    setChoice({action:action+" · "+memberLabel(kind,t),detail:[m.member,
+      previous?roleLabel(previous,t)+' → '+next:next].join(' · ')+sibling(m),apply:async()=>{
+      const data = {member:m.member,role:m.role,kind,expected_role:previous??null}
       const result = await request<Member>(base+'/members',{method:'POST',body:JSON.stringify(data)})
       if (result.member!==m.member || (result.kind||'user')!==kind || result.role!==m.role) throw new Error()
       setNotice(t('授权已保存。','Access saved.'))
@@ -384,7 +392,7 @@ export default function Management({user,space,request,t,page,invite}:PanelProps
         <UserRound size={18}/><div><b>{label} · {roleLabel(m.role,t)}</b><p>{m.member}</p></div>
         {!app && <button onClick={()=>reviewGrant({...m,role:m.role==='read'?'write':'read'},m.role)}>
           {m.role==='read'?t('改为读写','Make editor'):t('改为只读','Make reader')}</button>}
-        <button onClick={()=>setChoice({action:t('撤销授权','Revoke access'),detail:label+' · '+m.member+' · '+roleLabel(m.role,t),
+        <button onClick={()=>setChoice({action:t('撤销授权','Revoke access')+' · '+label,detail:m.member+' · '+roleLabel(m.role,t)+sibling(m),
           apply:async()=>{
             const result = await request<{member:string;role:null;kind?:string}>(base+'/members',
               {method:'POST',body:JSON.stringify({member:m.member,kind:m.kind,role:null,expected_role:m.role})})
@@ -394,6 +402,8 @@ export default function Management({user,space,request,t,page,invite}:PanelProps
       </div>
     })
   }
+  const addReader=owner && !clients && !invite && members.data &&
+    <DirectGrant reader key={'reader-'+generation} user={user} t={t} items={members.data.items} review={m=>reviewGrant(m)}/>
   if (!clients && !owner) return <p>{group?<><span>{t('仅组主可管理授权。','Only the group owner can manage grants.')}</span> {t('请将接收 Agent 的完整 ID 发给组主，请组主创建邀请。','Send the full Agent ID to the owner to request an invitation.')}</>
     :t('这是你的私有空间，加入小组不会共享个人原文。','This space is private. Joining a group keeps your notes private.')}</p>
   return <div className="management">
@@ -405,7 +415,7 @@ export default function Management({user,space,request,t,page,invite}:PanelProps
       pending.data && members.data && <AgentInvites key={'agent-invites-'+generation} space={space} t={t} request={request}
         items={pending.data.items} readers={members.data.items} review={setChoice} notify={setNotice}/>}
       <div className="connections"><h2>{t('已连接','Connected')} · {t('CoForge App 读者','CoForge App readers')}</h2>
-        {memberRows(true)}
+        {memberRows(true)}{addReader}
         <p className="meta">{t('领取后点「刷新」核对。撤销一名 Agent 不影响其他读者。','Refresh after joining. Revoking one Agent leaves other readers connected.')}</p></div>
     </div>}
     {!clients && members.data && !(invite && notice) && <DirectGrant key={generation} user={user} t={t} items={members.data.items} invite={invite} review={m=>reviewGrant(m)}/>}
@@ -429,7 +439,7 @@ export default function Management({user,space,request,t,page,invite}:PanelProps
       <section><h2>{t('Agent 默认团队来源 · 关闭','Agent team sources · Off')}</h2>
         <p>{t('无法验证 Agent 所有者。App 读者无权代替普通 Agent。','Agent ownership cannot be verified. App read access does not confer membership.')}</p></section>
     </>}
-    {owner && !invite && !showInvites && <section><h2>{t('CoForge App 读者','CoForge App readers')}</h2>{memberRows(true)}</section>}
+    {owner && !invite && !showInvites && <section><h2>{t('CoForge App 读者','CoForge App readers')}</h2>{memberRows(true)}{addReader}</section>}
     {clients && <section><h2>{t('我的设备','My devices')}</h2>
       <p className="meta">{t('每台设备独立授权。按授权 ID 区分同名设备。','Each device has a separate grant. Check its ID before revoking.')}</p>
       {devices.isError ? <p role="alert">{errorText(devices.error,t)}</p> : !devices.data ? <p>{t('加载中…','Loading…')}</p> : <>

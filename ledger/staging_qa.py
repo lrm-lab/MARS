@@ -60,10 +60,16 @@ def configure(env, app, path=Path("/run/secrets/mars_qa")):
         raise ValueError("Only the dedicated staging deployment supports QA")
     spec = json.loads(path.read_text(), object_pairs_hook=unique_fields)
     ids = {"namespace", "workspace", "writer", "reader", "observer", "reviewer"}
-    if not isinstance(spec, dict) or spec.keys() != ids | {"until", "retain_until", "ttl", "batches", "operations"}:
+    if not isinstance(spec, dict) or spec.keys() - {"viewers"} != ids | {"until", "retain_until", "ttl", "batches", "operations"}:
         raise ValueError("Expected complete staging QA settings")
     if len({uuid_argument(spec[k], k) for k in ids}) != len(ids):
         raise ValueError("Require distinct QA roles")
+    viewers = spec.get("viewers", [])
+    if not isinstance(viewers, list):
+        raise ValueError("Expected a list of QA viewers")
+    members = {uuid_argument(member, "viewer") for member in viewers}
+    if len(members) != len(viewers) or members.intersection(spec[k] for k in ids):
+        raise ValueError("QA viewers must be distinct from each other and the test roles")
     for key, cap in dict(ttl=3600, batches=100, operations=50, until=time()+86400, retain_until=time()+604800).items():
         if type(spec[key]) is not int or not 0 < spec[key] <= cap:
             raise ValueError("Invalid QA limits")
@@ -187,6 +193,10 @@ class Service:
                 {"member": self.spec["reader"], "kind": "app_agent", "role": "read"},
                 {"member": self.spec["observer"], "kind": "agent", "role": "read"}]
 
+    def settings(self):
+        # Independent of read-only viewers. Their removal must not block cleanup.
+        return fingerprint({k:v for k,v in self.spec.items() if k != "viewers"})
+
     def start(self, batch):
         spec = self.spec
         if time() >= spec["until"]:
@@ -194,8 +204,8 @@ class Service:
         with closing(self.catalog.connect()) as db:
             if db.execute("SELECT count(*) FROM qa_batches").fetchone()[0] >= spec["batches"]:
                 raise RequestError(429, "QA batch limit")
-        run = dict(batch=batch, space=None, settings=fingerprint(spec), expires_at=min(spec["until"], int(time())+spec["ttl"]),
-                   records={}, audit=[], attempts={})
+        run = dict(batch=batch, space=None, settings=self.settings(), expires_at=min(spec["until"], int(time())+spec["ttl"]),
+                   viewers=list(spec.get("viewers", [])), records={}, audit=[], attempts={})
         self.store(run, "pending")
         viewer = self.owner(run)
         try:
@@ -341,29 +351,55 @@ class Service:
         return handler.read_entries(self.catalog.store(space), space, "shared", entry, query,
                                     app_only=True, publication_catalog=self.catalog)
 
+    def can_review(self, run, member):
+        return (run["settings"] == self.settings()
+                and (member == self.spec["reviewer"] or
+                     (member in self.spec.get("viewers", []) and member in run.get("viewers", []))))
+
+    def summary(self, round_id, member):
+        # Match the runner's ordered ten IDs. Never read publications or echo a diagnostic.
+        rows = []
+        for number in range(1, 11):
+            batch = str(uuid5(UUID(round_id), f"mars-ten/{number}"))
+            run = self.load(batch)
+            if run and not self.can_review(run, member):
+                raise RequestError(403, "Review unavailable")
+            state = run["state"] if run else None
+            if state in ("active", "pending") and time() >= run["expires_at"]:
+                state = "expired"
+            rows.append((state, batch))
+        if not any(state for state, _ in rows) or time() >= self.spec["retain_until"]:
+            raise RequestError(403, "Review unavailable")
+        return {"round": round_id, "rows": rows}
+
     def invoke(self, handler, op, params, idem, route, query):
         role = {"page": "observer", "read": "reader"}.get(op, "writer")
         if op == "review":
             user = handler.server.browser_login.current(handler.headers.get("Cookie", ""))
-            if (user["workspace_id"], user["sub"]) != (self.spec["workspace"], self.spec["reviewer"]):
+            member = user["sub"]
+            if (user["workspace_id"] != self.spec["workspace"] or time() >= self.spec["retain_until"]
+                    or (member != self.spec["reviewer"] and member not in self.spec.get("viewers", []))):
                 raise RequestError(403, "QA review denied")
         else:
             self.verify(handler, role)
+        if op == "review" and params.keys() == {"round"}:
+            return self.summary(uuid_argument(params["round"], "round"), member)
         batch = None if route else uuid_argument(params.get("batch"), "batch")
         if op not in ("read", "publish"):
             allowed = {"batch", "discard"} if op == "close" else {"batch"}
             if params.keys() - allowed or type(params.get("discard", False)) is not bool:
                 raise ValueError("Unexpected QA parameters")
-        self.reap()
+        if op != "review":
+            self.reap()
         run = self.load(batch, route[1] if route else None)
         if run is None:
             if op != "start":
                 raise RequestError(403, "Batch unavailable")
             run = self.start(batch)
-        if run["settings"] != fingerprint(self.spec):
+        if run["settings"] != self.settings():
             raise RequestError(403, "QA configuration changed")
         if op == "review":
-            if run["state"] != "closed" or time() >= self.spec["retain_until"]:
+            if not self.can_review(run, member) or run["state"] != "closed" or time() >= self.spec["retain_until"]:
                 raise RequestError(403, "Review unavailable")
             result = self.page(handler, run)
             if time() >= self.spec["retain_until"]:
@@ -445,7 +481,31 @@ class Service:
         return True
 
 
+def render_summary(round_id, rows):
+    labels = {
+        "closed": ("已关窗", ""), "discarded": ("未通过", "验收退回"),
+        "failed": ("未通过", "执行中断"), "expired": ("未通过", "批次过期"),
+        "active": ("进行中", "尚未关窗"), "pending": ("进行中", "准备中"),
+        None: ("未验", "未开批"),
+    }
+    cards = []
+    for number, (state, batch) in enumerate(rows, 1):
+        label, note = labels[state]
+        if state == "closed":
+            note = f'<a href="{REVIEW}?batch={batch}" aria-label="查看第 {number} 题有效记录">查看有效记录</a>'
+        cards.append(f'<li><span>第 {number:02d} 题</span><strong>{label}</strong><span>{note}</span></li>')
+    return f"""<!doctype html><html lang="zh-CN"><meta charset="utf-8">
+        <meta name="viewport" content="width=device-width, initial-scale=1"><title>MARS · 十题结果</title>
+        <link rel="stylesheet" href="/coforge/qa/results.css"><main>
+        <header>MARS / 合成测试 · 只读</header><h1>十题结果</h1>
+        <small>轮次 {escape(round_id)}</small>
+        <p>已关窗仅表示批次结束，不代表答案正确。</p>
+        <ol>{''.join(cards)}</ol></main></html>""".encode()
+
+
 def render(page):
+    if "rows" in page:
+        return render_summary(page["round"], page["rows"])
     heading = "保留结果" if page["state"] == "closed" else "临时观察"
     rows = []
     for item in page["items"]:
@@ -464,6 +524,10 @@ def render(page):
 CSS = b"""
 body {margin:0; background:#f3f6f6; font:16px/1.6 system-ui,sans-serif; color:#173137}
 main {max-width:46rem; margin:auto; padding:2rem 1.25rem; overflow-wrap:anywhere}
+ol {padding:0; list-style:none; border-radius:1rem; overflow:hidden; background:white}
+li {display:grid; grid-template-columns:1fr 1fr 2fr; gap:.4rem; padding:.85rem; border-bottom:1px solid #dae4e4}
+li span:last-child {text-align:right; color:#47666c}
+a {color:#075951; text-underline-offset:.2em}
 header {font-weight:650; color:#14655c}
 h1 {margin:.5rem 0 0} h2 {font-size:1.15rem; margin:0}
 small {color:#47666c; font: .84rem/1.7 ui-monospace,monospace}

@@ -8,6 +8,7 @@ import json
 import os
 import signal
 import sys
+import uuid
 from pathlib import Path
 
 from ten_cases import generate
@@ -107,6 +108,8 @@ def write_index(report, summary):
         + html.escape(json.dumps(summary, ensure_ascii=False, indent=2))
         + "</pre>"
     )
+    if "review_url" in summary:
+        text.append('<a href="' + html.escape(summary["review_url"]) + '">登录查看十题结果</a>')
     for p in sorted(report.glob("[0-9][0-9].json")):
         r = load(p)
         text.append(
@@ -175,6 +178,15 @@ def rescore(run, plan, dest):
     return rc
 
 
+def staging_plan():
+    plan = generate()
+    group = uuid.uuid4()
+    for case in plan:
+        case["round"] = str(group)
+        case["batch"] = str(uuid.uuid5(group, f"mars-ten/{case['n']}"))
+    return plan
+
+
 def main():
     ap = argparse.ArgumentParser(allow_abbrev=False)
     ap.add_argument("mode", choices=["local", "staging"])
@@ -210,7 +222,7 @@ def main():
     if not args.resume and (run / "plan.json").exists():
         ap.error("run already started")
     if not args.resume:
-        plan = generate()
+        plan = staging_plan() if args.mode == "staging" else generate()
         save(run / "plan.json", plan)
         save(run / "identity.json", {"mode": args.mode, "sha": digest(plan)})
     plan = load(run / "plan.json")
@@ -254,6 +266,8 @@ def main():
             client.recover(plan)
         if not args.close_only:
             summary["preflight"] = client.preflight()
+            if client.staging and "round" in plan[0]:
+                summary["review_url"] = client.origin + "/coforge/qa/results?round=" + plan[0]["round"]
             summary["binding"] = binding
             save(linked, binding)
         if args.close_only:

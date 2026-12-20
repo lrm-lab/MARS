@@ -114,20 +114,58 @@ def contains(text, terms):
     return all(t in text for t in terms)
 
 
+def reminder_grade(targets, text):
+    """Bind one owner to one clock within a paragraph. Never pool values."""
+    expected = dict(targets)
+    seen = set()
+    for block in re.split(r"\n[ \t]*\n|[;；。]", text):
+        pending = None
+        # Keep inline pairs separate even when two reminders share a sentence.
+        for line in re.split(r"\n|(?<=\d:\d\d)[* ]*[,，]", block):
+            names = [name for name in expected if name in line]
+            clocks = re.findall(r"(?<!\d)\d{1,2}:\d{2}(?![:\d])", line)
+            if len(names) > 1 or len(clocks) > 1:
+                return "unknown"
+            if (names or clocks) and re.search(
+                r"不是|并非|取消|改为|可能|待定|不确定", line
+            ):
+                return "unknown"
+            if names:
+                if pending:
+                    return "unknown"
+                pending = names[0]
+            if clocks:
+                if not pending:
+                    return "unknown"
+                if clocks[0] != expected[pending]:
+                    return "fail"
+                seen.add(pending)
+                pending = None
+        if pending:
+            return "unknown"
+    return "pass" if seen == set(expected) else "fail"
+
+
+def obsolete_terms(case):
+    if case["n"] not in (6, 9):
+        return []
+    prior, current = case["targets"]
+    return [term for term in prior if term not in current]
+
+
 def answer_grade(case, text):
     n = case["n"]
     a, *rest = case["targets"]
     b = rest[0] if rest else []
     if n == 2:
-        lines = text.splitlines()
-        ok = all(any(contains(line, t) for line in lines) for t in (a, b))
+        return reminder_grade(case["targets"], text)
     elif n == 3 or n == 4:
         ok = contains(text, b)
     elif n == 5:
         ok = contains(text, a + b) and text.index(b[1]) < text.index(a[1])
     elif n in (6, 9):
         ok = contains(text, b)
-        if ok and any(t in text for t in a):
+        if ok and any(t in text for t in obsolete_terms(case)):
             return "partial"
     elif n == 7:
         ok = bool(

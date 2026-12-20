@@ -1,0 +1,57 @@
+# 预发十题四角色运行说明
+
+仅限受控预发合成空间。未获得专用身份、独立进程和部署证明时停止。禁止指向现役账号、个人模型目录、真人浏览器或已有小组。
+
+## 三类依赖
+
+1. **安装和绑定**。在同版 #181 服务与 #182 执行端安装本目录。需要 Python 3.11+、Node、Pi 0.87.1、Playwright、Chromium 和受托管 CoForge CLI。按服务的 QA 配置一次性绑定专用工作区、独立命名空间、四个不同主体、批次数、时限和回收期限。给三个 Agent 绑定指定 App，给 A、B 各自提供纯测试模型目录。个人用户只在事后按权限打开结果。
+2. **待接代码**。仓库已实现四角色内部命令。仍需把平台选定的正式运行接口接到四个固定 launcher，并按下文实现复查浏览器提供器和部署状态输出。没有这些适配时，不能只填四个 ID 开跑。
+3. **平台提供**。需要在指定测试 Agent 内执行固定程序的隔离能力、可验证的实时部署版本与角色就绪状态、专用测试用户的已授权普通登录浏览器。CLI 0.1.50 对应 cd70bd577 的 agent bridge 负责唤醒，未核到能直接启动指定受限回合并返回逐步事件的接口。外部 Agent 的 App 列表不证明签发权限。不得通过切换当前 Agent 身份代替。
+
+## 最少部署步骤
+
+1. 平台配置以上角色。每个 launcher 只收一条 stdin JSON，只出一条 stdout JSON，不接收任意命令。调度端只提供系统 PATH，工作目录为 /。由平台在所属角色的独立环境内执行下列固定命令，分别使用 writer、reader、observer、reviewer 的绑定文件。不得把角色的工作目录、进程、登录信息或验收报告目录共享给其他角色。
+
+```sh
+exec python3 /deploy/MARS/experiments/qa_role.py --binding /run/mars-test/writer.json
+```
+
+2. 部署方只读挂载绑定 JSON 和实时部署 JSON，不用符号链接，不允许组或其他用户写入。二者均含 environment=staging、workspace、app、origin（HTTPS 源）、commit（实际服务 40 位 Git 提交）、expires（Unix 秒，覆盖回收期）。不放凭据。下列字段由部署方独立提供，不能复制请求值作证明。
+
+|文件|附加字段|
+|---|---|
+|实时部署|synthetic_only=true，roles 和 ready 分别为四个角色名到 UUID 和授权就绪布尔值的映射，provider 为模型渠道，models 为 writer、reader 到模型名的映射。ready 必须来自实际绑定检查，不能仅以清单可见代替。|
+|每个角色绑定|role、identity、enabled=true、dedicated_test_role=true、deployment（实时部署 JSON 绝对路径）。|
+|写、读绑定|各自的 provider、model、model_home。后者为专用绝对路径，只装获准模型，不含个人记忆、扩展或其他角色配置。|
+|观察绑定|playwright 为 Node 模块绝对路径，chromium 为浏览器可执行文件绝对路径。|
+|复查绑定|test_browser 为平台专用 CommonJS 模块绝对路径。异步 openDedicatedReviewer() 在正常登录核验后返回 identity、origin、syntheticOnly=true、normalLogin=true、Playwright page 和异步 close()。无授权须拒绝，不能导入真人登录态。|
+
+3. 按 [MARS_TEN.md](MARS_TEN.md) 写调度侧 roles.json，指定上述 launcher 绝对路径，目录须全新。预留关窗时间。获批后运行第一条，恢复用第二条，仅关窗用第三条。
+
+```sh
+python3 experiments/mars_ten.py staging --run /private/mars/round01 --config /approved/roles.json
+python3 experiments/mars_ten.py staging --run /private/mars/round01 --config /approved/roles.json --resume
+python3 experiments/mars_ten.py staging --run /private/mars/round01 --config /approved/roles.json --resume --close-only
+```
+
+## 输入输出和失败处理
+
+公共字段及回执见 MARS_TEN.md。请求中的 identity、commit 只用于比对。三个 Agent 每次核服务端确认的 whoami、工作区、App 动作和服务地址。复查角色由提供器核本人。模型使用新 Pi 进程，禁用会话、内置工具和自动加载。它只返回正文和请求字段，宿主负责 App 分发与固定参数，按 Pi 调用编号核对工具结果和文字顺序。
+
+|角色|允许的输入与输出|
+|---|---|
+|writer|控制端按批次开关和查状态。模型仅 mars_publish，在既定批次内新增标题正文、更正并注明理由或撤回。幂等键和版本来自调度端。输出真实调用结果和文字。|
+|reader|只收独立问题和空间。仅 mars_search(q)、mars_read(id)，输出命中、原文和文字。控制端可在同一测试范围核旧版与撤权。|
+|observer|按批次请求 qa.page 的 JSON 和 HTML。HTML 走官方 app token --exec 子进程，短期授权只用于精确页面，无重定向。返回刷新后的 DOM 行。|
+|reviewer|仅普通登录结果 URL。返回身份、刷新后只读行或拒绝。|
+
+新运行按复查、观察、读、写依次预检。未就绪退出 2，summary.json 标明对应角色和 not_run。存在未结批次时先恢复。模型停用后，只要绑定仍有效且服务保留 qa.close、qa.status，可继续请求关闭和查状态。若关窗后无法再实测拒绝，仍报 3，不将动作消失算作拒绝证据。
+
+## 离线复验
+
+在只允许回环的独立测试环境中，使用空 HOME 并预装上述工具，确保 Node 可解析 playwright，禁止挂载个人数据。第二条使用仓库测试服务、合成签名与脚本推理，不验证平台调度、正式签发或真实模型。
+
+```sh
+(cd experiments && python3 -m unittest -v test_qa_role test_mars_ten)
+PYTHONPATH="$PWD:$PWD/tests:$PWD/experiments" MARS_TEST_LOOPBACK=1 python3 experiments/qa_loopback.py
+```

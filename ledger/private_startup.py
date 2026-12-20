@@ -56,7 +56,7 @@ def selection(path):
 
 
 @contextmanager
-def selected(path, client, session, cwd):
+def selected(path, client, session, cwd, *, wait_for_read=False):
     cfg = selection(path)
     if client not in ("pi", "codex") or not isinstance(session, str) or not session:
         raise ValueError("Missing session identity")
@@ -73,7 +73,9 @@ def selected(path, client, session, cwd):
     for conversation in conversations:
         uuid_argument(conversation, "conversation")
     owner = LocalOwner(Path(cfg["data"]), Path(cfg["workspaceRoot"]), cfg["binding"])
-    with owner.session(startup=True):
+    with owner.session(startup=True, wait_for_read=wait_for_read):
+        if wait_for_read and selection(path) != cfg:
+            raise PermissionError("Selection changed")
         state = owner.state
         if (state["backend"] != "mars" or state.get("stop") is not None or state.get("freezeId")
                 or state.get("stage") or type(cfg["revision"]) is not int or cfg["revision"] != state["revision"]

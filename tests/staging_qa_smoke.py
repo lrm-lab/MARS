@@ -11,7 +11,7 @@ from unittest.mock import patch
 from urllib.error import HTTPError
 from urllib.parse import parse_qs, urlencode, urlsplit
 from urllib.request import build_opener, Request
-from uuid import uuid4
+from uuid import UUID, uuid4, uuid5
 
 from scoped_smoke import exchange, scoped_server
 import coforge_login_smoke as oidc
@@ -113,6 +113,80 @@ class StagingQA(unittest.TestCase):
             self.assertEqual(resp.code, code)
             self.assertEqual(resp.headers["Cache-Control"], "no-store")
             return resp.read().decode()
+
+    def test_qa_summary_read_does_not_close(self):
+        member, group = uid(), uid()
+        self.spec["viewers"] = [member]
+        self.main.qa = qa.Service(self.db, self.spec)
+        self.batch = str(uuid5(UUID(group), "mars-ten/7"))
+        cookie = self.sign_in(member)
+
+        def visit(code, extra=""):
+            url = self.url + qa.REVIEW + "?round=" + group + extra
+            req = Request(url, headers={"Cookie": cookie})
+            try:
+                resp = build_opener().open(req, timeout=3)
+            except HTTPError as exc:
+                resp = exc
+            with resp:
+                self.assertEqual(resp.code, code)
+                return resp.read().decode()
+
+        visit(403)
+        start = self.call("start")
+        self.save(body="Hidden until close")
+        visit(400, "&viewers=" + member)
+        before = self.main.qa.load(self.batch)
+        html = visit(200)
+        self.assertEqual(html.count("未开批"), 9)
+        self.assertIn("尚未关窗", html)
+        self.assertNotIn("Hidden until close", html)
+        self.assertNotIn("?batch=", html)
+        with patch.object(qa, "time", return_value=start["expires_at"]):
+            self.assertIn("批次过期", visit(200))
+            self.html(403, cookie)
+        self.assertEqual(self.main.qa.load(self.batch), before)
+        self.assertEqual(self.call("close")["grants"], 0)
+        self.assertIn("?batch=" + self.batch, visit(200))
+        self.assertNotIn("Hidden until close", visit(200))
+        self.provider.override_profile["workspace_id"] = uid()
+        visit(403)
+
+    def test_qa_reviewers_are_deployment_only(self):
+        member = uid()
+        for viewers in (member, None, [member, member], ["bad"], *([self.spec[k]] for k in
+                        ("writer", "reader", "observer", "reviewer", "workspace", "namespace"))):
+            self.file.write_text(json.dumps(dict(self.spec, viewers=viewers)))
+            with self.assertRaises(ValueError):
+                qa.configure(ENV, manifest(qa.ORIGIN), self.file)
+        self.call("start", expect=400, viewers=[member])
+        self.call("start")
+        self.save()
+        self.call("close")
+        self.file.write_text(json.dumps(dict(self.spec, viewers=[member])))
+        spec = qa.configure(ENV, manifest(qa.ORIGIN), self.file)
+        self.main.qa = qa.Service(self.db, spec)
+        self.html(403, self.sign_in(member))  # no retrospective access
+        self.html(cookie=self.sign_in())
+        self.batch = uid()
+        run = self.call("start")
+        self.assertEqual(run["grants"], 4)
+        self.save()
+        self.html(403, self.sign_in(member))
+        self.call("close", expect=403, token=self.token(sub=member))
+        self.call("close", expect=400, viewers=[uid()])
+        self.assertEqual(self.call("close")["grants"], 0)
+        for k in ("writer", "reader", "observer"):
+            self.html(403, self.sign_in(self.spec[k]))
+        cookie = self.sign_in(member)
+        self.assertIn("Green", self.html(cookie=cookie))
+        self.provider.override_profile["workspace_id"] = uid()
+        self.html(403, cookie)
+        self.provider.override_profile["workspace_id"] = self.spec["workspace"]
+        self.main.qa = qa.Service(self.db, self.spec)
+        self.html(403, cookie)
+        self.html(cookie=self.sign_in())
+        self.assertEqual(self.call("status")["grants"], 0)
 
     def test_qa_default_and_audience(self):
         app = manifest(qa.ORIGIN)

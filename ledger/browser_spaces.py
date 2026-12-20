@@ -200,7 +200,7 @@ class BrowserSpaces:
                 FROM browser_personal_clients m JOIN credentials c ON c.id=m.credential
                 WHERE c.space=? AND c.subject=? ORDER BY m.name, m.credential""", (space, subject))]
 
-    def issue(self, space, data):
+    def issue(self, space, data, *, check_device=None):
         device = isinstance(data, dict) and data.get("role") in ("personal", "personal-write")
         pairing = isinstance(data, dict) and data.get("role") == "published" and "code" in data
         keys = {"name", "role", "code"} if device or pairing else {"name", "role"}
@@ -238,6 +238,8 @@ class BrowserSpaces:
             if data["role"] == "published":
                 db.execute("INSERT INTO published_client_events(space,credential,event) VALUES(?,?,'issued')",
                            (space, credential["credential"]))
+            if device and check_device is not None:
+                check_device(db)
             if device or pairing:
                 return {**credential, "name": name}
             return {key: credential[key] for key in ("credential", "space", "role", "token")} | {"name": name}

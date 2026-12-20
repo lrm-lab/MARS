@@ -3,13 +3,16 @@
 import json
 import os
 from pathlib import Path
+import re
 import shlex
 import sys
 
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT))
 HELP = """mars serve [--port PORT] [--data DIR]   Start local Web
-mars connect Pi|Codex ORIGIN_OR_GROUP_LINK [--manual]   连接 MARS 云端
+mars connect Pi|Codex [ORIGIN_OR_GROUP_LINK] [--manual]  连接 MARS 云端 (or set MARS_CLOUD_ORIGIN)
+mars connections                       List saved personal connections offline
+mars pi|codex --connection ID          Use one named connection for this run
 mars pi|codex --cloud-profile FILE     Start with one confirmed read-only profile
 mars pair-published ORIGIN GROUP [--browser Pi|Codex]  Pair and verify a group device
 mars pi --published-profile FILE        Start Pi with one paired group
@@ -22,8 +25,67 @@ mars pi|codex --personal-write-profile FILE  Use one approved personal Space for
 mars --version                           Print the installed release"""
 
 
+def personal_connection(device):
+    if not re.fullmatch("[0-9a-f]{10}", device):
+        raise ValueError()
+    root = Path.home()/".config/mars"/("cloud-" + device)
+    path = root/"profile.json"
+    if root.is_symlink() or path.is_symlink() or (root/"device.token").is_symlink():
+        raise ValueError()
+    profile = json.loads(path.read_text())
+    meta = profile["connection"]
+    client = meta["client"]
+    binding = profile["spaces"]["personal"]
+    write = binding["write"]
+    if (meta["device"] != device or client not in ("Pi", "Codex") or
+            set(profile["spaces"]) != {"personal"} or binding["token_file"] != "device.token"
+            or type(write) is not bool or binding["view"] != ("personal-write" if write else "personal")):
+        raise ValueError()
+    from scoped_mcp import Profiles
+    selected = Profiles(path)
+    return path, client.lower(), write, selected
+
+
+def choose_connection(cmd, args):
+    sys.path.insert(0, str(ROOT / "connectors"))
+    errors = (KeyError, OSError, TypeError, ValueError, AttributeError)
+    if cmd == "connections":
+        if args:
+            sys.exit("Usage: mars connections")
+        print("Saved devices · local list only · use mars pi|codex --connection ID")
+        for directory in sorted((Path.home()/".config/mars").glob("cloud-*")):
+            device = directory.name[6:]
+            try:
+                _, client, write, selected = personal_connection(device)
+            except errors:
+                continue
+            print(device, client, "read-write" if write else "read-only",
+                  json.dumps(selected.endpoint), selected.spaces["personal"][0])
+        return
+    flags = ("--connection", "--personal-write-profile", "--cloud-profile", "--published-profile")
+    if (args[:1] != ["--connection"] or len(args) < 2 or "MARS_PRIVATE_STARTUP" in os.environ
+            or any(arg.split("=", 1)[0] in flags for arg in args[1:])):
+        sys.exit("Choose exactly one --connection ID outside managed sessions")
+    try:
+        path, client, write, selected = personal_connection(args[1])
+        if client != cmd:
+            raise ValueError()
+        # Reconfirm live access before starting. Never switch to another profile.
+        items = selected.call("mars_search", {"space": "personal", "q": ""})["items"]
+        if not isinstance(items, list) or any(item["space"] != selected.spaces["personal"][0] for item in items):
+            raise ValueError()
+    except errors:
+        sys.exit("Connection unavailable. Check mars connections and device access. No client started.")
+    os.environ.update(MARS_CLOUD_PERSONAL="1", LEDGER_CAPTURE="0")
+    args[:2] = ["--personal-write-profile" if write else "--cloud-profile", str(path)]
+
+
 def main():
     cmd, *args = sys.argv[1:] or ["--help"]
+    if cmd == "connections":
+        return choose_connection(cmd, args)
+    if cmd in ("pi", "codex") and any(arg.split("=", 1)[0] == "--connection" for arg in args):
+        choose_connection(cmd, args)
     if cmd in ("pi", "codex") and any(arg.split("=", 1)[0] == "--personal-write-profile" for arg in args):
         if (args[0] != "--personal-write-profile" or len(args) < 2 or
                 any(arg.split("=", 1)[0] in ("--personal-write-profile", "--cloud-profile", "--published-profile")
@@ -63,6 +125,11 @@ def main():
         serve(model_help="Keyword search is available. For optional model setup see "
                          "https://github.com/lrm-lab/MARS#readme")
     elif cmd in ("connect", "pair-published"):
+        if cmd == "connect" and args and (len(args) == 1 or args[1].startswith("--")):
+            origin = os.environ.get("MARS_CLOUD_ORIGIN")
+            if not origin or "#" in origin:
+                sys.exit("Provide the MARS service origin once or set MARS_CLOUD_ORIGIN")
+            args.insert(1, origin)
         os.execv(sys.executable, [sys.executable, "-B", str(ROOT / "connectors/scoped_mcp.py"),
                                   "--"+cmd, *args])
     elif cmd in ("pi", "codex") and args[:1] in (["--published-profile"], ["--cloud-profile"]):

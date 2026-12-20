@@ -304,8 +304,10 @@ def first_connection(client, target, directory, manual):
         workspace, group = map(canonical_uuid, match.groups())
         target = parsed._replace(path="", fragment="").geturl()
     origin = endpoint(target)
+    device = None if group else secrets.token_hex(5)
+    named = device and directory is None
     if directory is None:
-        directory = Path.home()/".config/mars"/("cloud-"+str(uuid.uuid4()))
+        directory = Path.home()/".config/mars"/("cloud-"+(device or str(uuid.uuid4())))
     directory = directory.expanduser().absolute()
     if directory.exists() or directory.is_symlink():
         raise FileExistsError(directory)
@@ -318,14 +320,20 @@ def first_connection(client, target, directory, manual):
         with opener.open(request, timeout=8) as response:
             return json.loads(response.read(4096))
 
-    request = post(client=client, group=group, workspace=workspace)
+    fields = dict(client=client, group=group, workspace=workspace)
+    if device:
+        fields["device"] = device
+    request = post(**fields)
     ticket, expires = request["ticket"], request["expires"]
     if not re.fullmatch("[a-zA-Z0-9_-]{43}", ticket) or type(expires) is not int or not time.time() < expires <= time.time()+610:
         raise ValueError("Invalid connection")
     fragment = f"{client}&ticket={ticket}&until={expires}"
     if group:
         fragment += "&workspace="+workspace+"&group="+group
-    print("连接 MARS 云端 · 请在浏览器确认，Ctrl+C 取消。可继续使用本机库。", file=sys.stderr, flush=True)
+    if device:
+        fragment += "&device="+device
+    name = client + (" "+device if device else "")
+    print("连接 MARS 云端 ·", name, "· 请在浏览器核对设备和权限，Ctrl+C 取消。", file=sys.stderr, flush=True)
     try:
         launch(origin, client, fragment, connect=True, manual=manual)
         while time.time() < expires:
@@ -346,10 +354,15 @@ def first_connection(client, target, directory, manual):
         raise
     alias, view = ("project","published") if group else ("personal","personal")
     space = canonical_uuid(grant["space"])
-    if (group and group != space) or grant["role"] != view or grant["name"] != client:
+    write = bool(device and grant["role"] == "personal-write")
+    if write:
+        view = "personal-write"
+    if (group and group != space) or grant["role"] != view or grant["name"] != name:
         raise ValueError("Unexpected scope")
     credential = canonical_uuid(grant["credential"])
-    config = {"endpoint":origin, "spaces":{alias:dict(id=space, view=view, write=False, token_file="device.token")}}
+    config = {"endpoint":origin, "spaces":{alias:dict(id=space, view=view, write=write, token_file="device.token")}}
+    if named:
+        config["connection"] = dict(client=client, device=device, credential=credential)
     profile = save_profile(directory, token, config)
     try:
         if group:
@@ -358,11 +371,16 @@ def first_connection(client, target, directory, manual):
             result = verify_personal(profile, space)
     except (OSError, KeyError, TypeError, ValueError, IndexError):
         result = "failed"
-    print(json.dumps(dict(space=space, role=view, credential=credential, profile=str(profile), readback=result)))
+    receipt = dict(space=space, role=view, credential=credential, profile=str(profile), readback=result)
+    if named:
+        receipt["connection"] = device
+    print(json.dumps(receipt))
     if result == "failed":
         sys.exit("已保存配置，回读未通过。请核对客户端权限。")
     import shlex
-    print("下次使用 / Open with: mars", client.lower(), "--cloud-profile", shlex.quote(str(profile)), file=sys.stderr)
+    option = ["--connection", device] if named else [
+        "--personal-write-profile" if write else "--cloud-profile", shlex.quote(str(profile))]
+    print("下次使用 / Open with: mars", client.lower(), *option, file=sys.stderr)
 
 
 def verify_personal(profile, space):

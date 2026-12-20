@@ -11,6 +11,114 @@ def safe(text):
     )
 
 
+# A progress message must match in full. Never skip mixed text or an unknown sentence.
+_PROGRESS = re.compile(
+    r"(?:(?:我|让我)?(?:会|将)?(?:先|再|正在)?(?:在\s*MARS\s*中)?"
+    r"(?:查|查询|搜索|检索|核实|核对|查看|读取|打开)(?:一下)?"
+    r"(?:\s*MARS)?(?:\s*(?:记忆库|记录|原文|相关记录|对应原文))?"
+    r"(?:[，, ]*(?:请)?(?:稍等|稍候))?|(?:请)?稍(?:等|候)|"
+    r"(?:I(?:'ll| will) |I'm )?(?:searching|checking|looking up)(?: MARS)?)"
+    r"[.。!！…]*",
+    re.IGNORECASE,
+)
+
+
+def cites(text, key, version):
+    # Match an adjacent version, never the revision number or the next row's version.
+    plain = re.sub(r"[*`]", "", text)
+    pattern = (
+        rf"(?<![\w-]){re.escape(key)}(?![\w-])"
+        r"[\s|:：,，;；（(\[·\-–—]*"
+        r"(?:版本(?:号)?[\s:：]*(?:version\s*|v)?|version[\s:：]*|v)"
+        r"\s*([0-9]+)(?![\d.])"
+    )
+    versions = re.findall(pattern, plain, re.IGNORECASE)
+    return bool(versions) and all(int(v) == version for v in versions)
+
+
+def first_evidence(case, answer, calls, active, required, reads, issues):
+    counts = [i for i, _ in answer]
+    valid = all(
+        type(i) is int and 0 <= i <= len(calls) for i in counts
+    ) and counts == sorted(counts)
+    if not valid:
+        issues.append("invalid_event_order")
+    pos = next(
+        (
+            i
+            for i, (_, text) in enumerate(answer)
+            if not _PROGRESS.fullmatch(text.strip())
+        ),
+        None,
+    )
+    if pos is None:
+        issues.append("no_substantive_answer")
+        return {"segment": None, "grade": "unknown", "evidence": []}
+    cutoff, text = answer[pos]
+    if not valid:
+        cutoff = 0
+    grade = answer_grade(case, text)
+    if case["n"] != 10 and re.search(
+        r"无法(?:判断|确定|确认)|不能确定|不确定|可能是|未找到依据", text
+    ):
+        grade = "unknown"
+    if grade != "pass":
+        issues.append("first_answer_" + grade)
+    if conditions(text) - conditions(" ".join(case["writes"])):
+        issues.append("first_answer_condition")
+    evidence = []
+    for key in required:
+        record = active[key]
+        version = record["version"]
+        # Pi search has an unversioned hit ID and a zero-based revision.
+        # Bind the version through a successful read and the refreshed page.
+        search = next(
+            (
+                row["index"]
+                for row in calls[:cutoff]
+                if any(
+                    item["id"] == key and item["version"] in (None, version)
+                    for item in row.get("matches", [])
+                )
+            ),
+            None,
+        )
+        read = next(
+            (
+                i
+                for i, v in reads
+                if i <= cutoff
+                and v["id"] == key
+                and v.get("version") == version
+                and v.get("body") == record["body"]
+                and v.get("state") != "historical"
+                and v.get("head_version", version) == version
+            ),
+            None,
+        )
+        citation = cites(text, key, version)
+        if not search:
+            issues.append("missing_prior_search")
+        if not read:
+            issues.append("missing_prior_read")
+        if not citation:
+            issues.append("first_citation")
+        if not cites(answer[-1][1], key, version):
+            issues.append("final_citation")
+        evidence.append(
+            {
+                "id": key,
+                "version": version,
+                "search": search,
+                "read": read,
+                "cited": citation,
+            }
+        )
+    if not required:
+        issues.append("no_required_evidence")
+    return {"segment": pos + 1, "after": cutoff, "grade": grade, "evidence": evidence}
+
+
 def score(case, space, turns, pages, staging):
     n = case["n"]
     calls = []
@@ -45,6 +153,11 @@ def score(case, space, turns, pages, staging):
                 raise ValueError("wrong space")
             if name == "ledger_search":
                 row["hits"] = len(v["items"])
+                row["matches"] = [
+                    {"id": hit.get("id"), "version": hit.get("version")}
+                    for hit in v["items"]
+                    if hit.get("state") != "historical"
+                ]
                 if any(r.get("space", space) != space for r in v["items"]):
                     raise ValueError("foreign hit")
             else:
@@ -126,17 +239,20 @@ def score(case, space, turns, pages, staging):
             if not (n in (3, 8) and j == 0):
                 required.append(matches[0])
     answer = answers["B"]
+    if not answer:
+        issues.append("no_answer")
+        answer = [[0, ""]]
+        answers["B"] = answer
     final = answer[-1][1]
-    direct = {
-        r["id"]
-        for _, r in reads
-        if r["id"] in active
-        and all(active[r["id"]].get(k) == r.get(k) for k in ("body", "version"))
-    }
-    if not direct or any(k not in direct or k not in final for k in required):
-        issues.append("citation_or_read")
-    if not any(c["step"] == "B" and c.get("hits") for c in calls):
-        issues.append("search")
+    first_answer = first_evidence(
+        case,
+        answer,
+        [c for c in calls if c["step"] == "B"],
+        active,
+        required,
+        reads,
+        issues,
+    )
     old = case["targets"][0] if n in (6, 9) else []
     first = answer[0][0]
     old_result = any(t in str(e["value"]) for t in old for e in turns["B"]["events"])
@@ -172,12 +288,11 @@ def score(case, space, turns, pages, staging):
     ):
         issues.append("source_claim_review")
     grade = answer_grade(case, final)
-    # The first text can be a progress note. Keep it even when it contains no answer.
-    initial = answer_grade(case, answer[0][1])
-    if initial == "fail" and len(answer) > 1:
-        initial = "review_first_text"
-    if initial == "partial":
-        issues.append("first_answer_partial")
+    initial = (
+        "progress"
+        if _PROGRESS.fullmatch(answer[0][1].strip())
+        else first_answer["grade"]
+    )
     if n == 8 and re.search(r"草案.{0,14}(?:未单独|未曾|并未|没有|不存在)", final):
         issues.append("draft_claim_review")
     return {
@@ -185,6 +300,7 @@ def score(case, space, turns, pages, staging):
         "status": "pass" if not issues and grade == "pass" else "fail",
         "answer_check": grade,
         "first_text_check": initial,
+        "first_answer": first_answer,
         "first_direct_read": min((i for i, _ in reads), default=None),
         "original_message_available": bool(active)
         and all(r.get("origin_message") for r in active.values()),

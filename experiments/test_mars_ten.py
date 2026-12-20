@@ -329,3 +329,111 @@ class ExtraChecks(unittest.TestCase):
         )
         pages["B"] = rows[1:]
         self.assertIn("draft_missing", score(case, "sp", turns, pages, False)["issues"])
+
+
+class FirstAnswer(unittest.TestCase):
+    def setUp(self):
+        self.case = generate()[3]
+        self.rows = [
+            {"id": key, "version": 1, "source": "pi", "body": " ".join(terms)}
+            for key, terms in zip(("alpha", "beta"), self.case["targets"], strict=True)
+        ]
+
+        def event(name, data):
+            return {
+                "name": "ledger_" + name,
+                "request": {"params": {}, "fields": []},
+                "value": data,
+                "error": False,
+            }
+
+        self.turns = {
+            f"A{i + 1}": {"answer": [], "events": [event("remember", v)]}
+            for i, v in enumerate(self.rows)
+        }
+        self.events = [
+            event("search", {"items": [dict(r) for r in self.rows]}),
+            event("read", dict(self.rows[0])),
+            event("read", dict(self.rows[1])),
+        ]
+        self.correct = self.rows[1]["body"] + " alpha v1，beta 版本 1"
+
+    def check(self, *answers):
+        self.turns["B"] = {"events": self.events, "answer": answers}
+        return score(self.case, "s", self.turns, {"B": self.rows}, False)
+
+    def test_progress(self):
+        r = self.check(
+            [0, "我先查 MARS 记忆库。"], [1, "正在读取原文。"], [3, self.correct]
+        )
+        self.assertEqual(r["status"], "pass")
+        self.assertEqual(r["first_answer"]["segment"], 3)
+
+    def test_wrong_then_right(self):
+        r = self.check([3, "地点是北楼 99 层。 alpha v1 beta v1"], [3, self.correct])
+        self.assertIn("first_answer_fail", r["issues"])
+
+    def test_unknown_and_mixed(self):
+        for s in ("我无法判断。", "我先查。地点北楼。", "可能是北楼。", ""):
+            self.assertEqual(self.check([0, s], [3, self.correct])["status"], "fail")
+        self.assertEqual(self.check([0, "请稍候。"])["status"], "fail")
+
+    def test_no_answer_or_uncertainty(self):
+        self.assertIn("no_answer", self.check()["issues"])
+        self.assertIn(
+            "first_answer_unknown",
+            self.check([3, "不确定，可能是" + self.correct])["issues"],
+        )
+
+    def test_late_evidence(self):
+        for i in range(3):
+            self.assertEqual(
+                self.check([i, self.correct], [3, self.correct])["status"], "fail"
+            )
+        self.events.append(self.events.pop(0))
+        self.assertIn("missing_prior_search", self.check([2, self.correct])["issues"])
+
+    def test_order(self):
+        for i in (4, -1, 2.5, True):
+            self.assertIn(
+                "invalid_event_order", self.check([i, self.correct])["issues"]
+            )
+        self.assertIn(
+            "invalid_event_order",
+            self.check([3, self.correct], [2, self.correct])["issues"],
+        )
+
+    def test_missing_citation(self):
+        for bad in (
+            "beta",
+            "beta v2",
+            "gamma v1",
+            "beta revision 0",
+            "beta v11",
+            "beta v1 beta v2",
+        ):
+            text = self.correct.replace("beta 版本 1", bad)
+            self.assertIn(
+                "first_citation", self.check([3, text], [3, self.correct])["issues"]
+            )
+            self.assertIn(
+                "final_citation", self.check([3, self.correct], [3, text])["issues"]
+            )
+
+    def test_unrelated_evidence(self):
+        self.events[0]["value"]["items"][1]["id"] = "unrelated"
+        self.assertIn("missing_prior_search", self.check([3, self.correct])["issues"])
+
+    def test_stale_hit(self):
+        self.events[0]["value"]["items"][1]["version"] = 2
+        self.assertIn("missing_prior_search", self.check([3, self.correct])["issues"])
+
+    def test_stale_read(self):
+        for patch in (
+            {"version": 2},
+            {"body": "changed"},
+            {"state": "historical"},
+            {"id": "alpha"},
+        ):
+            self.events[2]["value"] = {**self.rows[1], **patch}
+            self.assertIn("missing_prior_read", self.check([3, self.correct])["issues"])

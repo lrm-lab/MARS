@@ -2,6 +2,7 @@
 from time import time
 
 from .coforge_app import APP_PREFIX
+from .publications import PublicationGraph
 from .team_mirror import provenance
 
 
@@ -18,12 +19,15 @@ def annotate(store, space, kind, result, origin, *, leased=False, conflicts=None
     with store.connect() as db:
         db.execute("BEGIN")
 
+        # Rebuild reference status in the same final transaction as the
+        # publication check. Do not acquire another pooled connection.
+        graph = PublicationGraph(db) if kind == "publication" else None
+
         def visible(entry):
             if kind == "team":
                 return provenance(db, entry, now, require_lease=leased)
-            row = db.execute("""SELECT p.revision FROM publications p JOIN entries e ON e.id=p.entry
-                WHERE p.entry=? AND e.collection='memories' AND e.space='default'""", (entry,)).fetchone()
-            return {"space": space, "entry": entry, "revision": row[0]} if row else None
+            revision = graph.heads.get(entry)
+            return {"space": space, "entry": entry, "revision": revision} if revision else None
 
         def version(source):
             return source["source_version" if kind == "team" else "revision"]
@@ -39,6 +43,9 @@ def annotate(store, space, kind, result, origin, *, leased=False, conflicts=None
                 "source": "coforge-team" if kind == "team" else "mars-publication",
                 "historical": True,
             }
+
+        if graph:
+            graph.annotate(items, space)
 
         for item in items:
             item.pop("conflictsWith", None)

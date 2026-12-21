@@ -1312,6 +1312,60 @@ class BrowserLoginSmoke(unittest.TestCase):
             self.assertEqual(exchange(self.endpoint, f"{listing}/{first}/entries" + suffix, token)[0], 403)
         check(second, first)
 
+    def test_publication_dependencies(self):
+        a, b, c = [self.browser("human-" + x) for x in "abc"]
+        group = a("", {"name": "Release", "kind": "shared"})["space"]
+        members = f"/{group}/members"
+        a(members, dict(member="human-b", role="write"))
+        a(members, dict(member="human-c", role="read"))
+
+        def route(user):
+            source, note = self.private_note(user)
+            return f"/{source}/publications/{note}"
+
+        def confirm(user, path, data):
+            signed = dict(data, confirmation=user(path, data)["confirmation"])
+            receipt = user(path, signed)
+            self.assertEqual(receipt, user(path, signed))
+            return dict(entry=receipt["entry"], revision=receipt["revision"])
+
+        first, second, third = route(a), route(b), route(b)
+        draft = dict(target=group, title="Same", body="Initial")
+        x = confirm(a, first, draft)
+        y = confirm(b, second, dict(draft, references=[x]))
+        z = confirm(b, third, dict(draft, references=[y]))
+        entries = f"/{group}/entries"
+
+        def page(user):
+            return {r["id"]: r for r in user(entries + "?published=1")["items"]}
+
+        self.assertFalse(any(row["needs_review"] for row in page(c).values()))
+        edit = dict(draft, action="correct", entry=x["entry"], expected_version=1, body="Revised",
+                    reason="private reason", change_kind="correction", effective_at="2026-01-01T08:00:00+08:00")
+        pending = route(b)
+        waiting = dict(draft, references=[x])
+        signed = dict(waiting, confirmation=b(pending, waiting)["confirmation"])
+        x2 = confirm(a, first, edit)
+        b(pending, signed, expected=409)
+        b(second, draft, expected=400)
+        self.assertEqual(b(second, dict(target=group, history=True))["items"][0]["references"], [x])
+        for user in (b, c):
+            items = page(user)
+            self.assertEqual(items[y["entry"]]["references"], [dict(x, status="changed", current_revision=2)])
+            self.assertEqual(items[y["entry"]]["review_depth"], 1)
+            self.assertEqual(items[z["entry"]]["review_depth"], 2)
+            self.assertNotIn("private reason", json.dumps(items))
+            self.assertNotIn("private reason", json.dumps(user(entries + "/" + x["entry"])))
+            user(first, dict(target=group, history=True), expected=404)
+        history = a(first, dict(target=group, history=True))["items"]
+        self.assertEqual(history[0]["reason"], "private reason")
+        self.assertEqual(history[0]["effective_at"], "2026-01-01T00:00:00.000000+00:00")
+
+        confirm(a, first, dict(target=group, action="withdraw", entry=x2["entry"],
+                               expected_version=2, reason="cancel"))
+        self.assertEqual(page(c)[y["entry"]]["references"], [dict(x, status="withdrawn")])
+        self.assertTrue(page(c)[z["entry"]]["needs_review"])
+
     def test_publication_preview_is_bound_to_the_member_content_and_audience(self):
         owner = self.browser("human-a")
         source, note = self.private_note(owner)

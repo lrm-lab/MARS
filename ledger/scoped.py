@@ -30,7 +30,7 @@ from .coforge_login import BrowserLogin, CALLBACK, LOGIN, LOGOUT, SESSION, Login
 from .mcp_rpc import SUPPORTED_VERSIONS
 from .protocol import ROOT
 from .scoped_mcp import mcp_reply
-from .publications import SCHEMA as PUBLICATION_SCHEMA, PreviewChanged, publish
+from .publications import SCHEMA as PUBLICATION_SCHEMA, PublicationGraph, PreviewChanged, publish
 from .server import JsonHandler
 from .private_records import PrivateRecords, PrivateWriteFrozen, RevisionConflict, transfer_manifest
 from .store import Store, string
@@ -885,15 +885,17 @@ class ScopedHandler(JsonHandler):
                 with store.connect() as db:
                     db.execute("BEGIN")
                     items = []
+                    graph = PublicationGraph(db)
                     for row in rows:
                         item = store.get(row["id"], connection=db)
                         if any(row[key] != item[key] for key in ("title", "body", "updated_at")):
                             raise RequestError(409, "Published evidence changed. Search again.")
                         item["excerpt"] = item.pop("body")[:350]
-                        view = self.entry_view(db, item, space, "publication", time(), False)
-                        if view["provenance"]["revision"] != row["revision"]:
+                        view = self.entry_view(db, item, space, "publication", time(), False, graph)
+                        if graph.heads[item["id"]] != row["revision"]:
                             raise RequestError(409, "Published evidence changed. Search again.")
                         items.append(view)
+                    graph.annotate(items, space)
                 return {"items": items, **info}
             # Keep the same page size on keyword fallback, including continuation
             # pages. The keyword stream can extend beyond the model's top ten.
@@ -914,7 +916,10 @@ class ScopedHandler(JsonHandler):
                     raise KeyError(entry)
                 if browser_owner and kind == "user" and documents.expired_reference(db, item):
                     item["expired_document_reference"] = True
-                view = self.entry_view(db, item, space, kind, now, leased)
+                graph = PublicationGraph(db) if kind in ("publication", "shared") else None
+                view = self.entry_view(db, item, space, kind, now, leased, graph)
+                if graph:
+                    graph.annotate([view], space)
                 return view
             query = parse_qs(raw_query, max_num_fields=3)
             if query.keys() - {"q", "limit", "offset"} or any(len(values) != 1 for values in query.values()):
@@ -937,18 +942,19 @@ class ScopedHandler(JsonHandler):
                     WHERE entry IN (SELECT value FROM json_each(?)) GROUP BY entry""", (json.dumps(ids),))}
                 for item in result["items"]:
                     item["version"] = versions.get(item["id"], 1)
-            result["items"] = [self.entry_view(db, item, space, kind, now, leased) for item in result["items"]]
+            graph = PublicationGraph(db) if kind in ("publication", "shared") else None
+            result["items"] = [self.entry_view(db, item, space, kind, now, leased, graph) for item in result["items"]]
+            if graph:
+                graph.annotate(result["items"], space)
             return result
 
     @staticmethod
-    def entry_view(db, item, space, kind, now, leased):
+    def entry_view(db, item, space, kind, now, leased, graph):
         if kind == "publication":
-            row = db.execute("SELECT revision FROM publications WHERE entry=?", (item["id"],)).fetchone()
-            if row is None:
+            if item["id"] not in graph.heads:
                 raise KeyError(item["id"])
             shared = {key: item[key] for key in ("id", "title", "body", "excerpt") if key in item}
             shared["space"] = space
-            shared["provenance"] = {"space": space, "entry": item["id"], "revision": row["revision"]}
             return shared
         if kind == "team":
             item["provenance"] = provenance(db, item["id"], now, require_lease=leased)
@@ -1121,14 +1127,31 @@ class ScopedHandler(JsonHandler):
                     final = viewer.require_space(db, space)
                     if final["kind"] != "user" or not final["owns"]:
                         raise KeyError(space)
-            elif kind == "shared" and not child and raw_query.startswith("published=1&"):
-                data = self.search_publications(catalog.store(space), space, raw_query.split("&", 1)[1],
+            elif (kind == "shared" and not child
+                  and (raw_query == "published=1" or raw_query.startswith("published=1&"))):
+                data = self.search_publications(catalog.store(space), space, raw_query.partition("&")[2],
                                                 reader=("user", *viewer.owner))
-                with closing(catalog.connect()) as db:
-                    viewer.require_space(db, space)
-                self.attach_evidence(catalog.store(space), space, "publication", data)
             else:
                 data = self.read_entries(catalog.store(space), space, kind, child, raw_query)
+            if kind == "shared":
+                current = login.current(self.headers.get("Cookie", ""))
+                if (current["workspace_id"], current["sub"]) != viewer.owner[1:]:
+                    raise RequestError(412, "The active account has changed")
+                with closing(catalog.connect()) as db:
+                    viewer.require_space(db, space)
+                if not child and raw_query.startswith("published=1") and getattr(self.server, "app_manifest", None):
+                    self.attach_evidence(catalog.store(space), space, "publication", data)
+                else:
+                    items = data["items"] if not child else [data]
+                    published = [item for item in items if "provenance" in item]
+                    if published:
+                        with catalog.store(space).connect() as records:
+                            records.execute("BEGIN")
+                            graph = PublicationGraph(records)
+                            if any(graph.heads.get(item["id"]) != item["provenance"]["revision"]
+                                   for item in published):
+                                raise RequestError(409, "Publication changed. Read again.")
+                            graph.annotate(published, space)
         elif raw_query:
             raise RequestError(404, "Endpoint not found")
         elif (space is None and self.command == "GET") or (
@@ -1179,6 +1202,9 @@ class ScopedHandler(JsonHandler):
             payload = self.read_memory()
             if isinstance(payload, dict) and "event_time" in payload and (not expected or not member):
                 raise RequestError(412, "Confirm the current account and workspace")
+            current = login.current(self.headers.get("Cookie", ""))
+            if (current["workspace_id"], current["sub"]) != viewer.owner[1:]:
+                raise RequestError(412, "The active account has changed")
             data = publish(viewer, space, child, payload)
         elif (resource == "dm-agents" and child and catalog.dm_pair and catalog.note_access
               and self.command in ("GET", "POST")):

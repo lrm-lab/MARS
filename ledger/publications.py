@@ -1,4 +1,5 @@
 """Explicit, audience-bound publication of a hand-written conclusion."""
+from collections import deque
 from contextlib import closing
 from hashlib import sha256
 import hmac
@@ -16,6 +17,125 @@ CREATE TABLE IF NOT EXISTS publications (
     confirmation TEXT NOT NULL
 );
 """
+
+
+REFERENCE_SCHEMA = """
+CREATE TABLE IF NOT EXISTS publication_details (
+    entry TEXT NOT NULL REFERENCES publications(entry) ON DELETE CASCADE,
+    revision INTEGER NOT NULL,
+    metadata TEXT NOT NULL,
+    PRIMARY KEY(entry, revision)
+);
+"""
+SCHEMA += REFERENCE_SCHEMA
+
+
+def declaration(data):
+    metadata = {}
+    if "references" in data:
+        refs = data["references"]
+        if not isinstance(refs, list) or len(refs) > 20:
+            raise ValueError("Expected up to 20 references")
+        seen = set()
+        for ref in refs:
+            if (not isinstance(ref, dict) or set(ref) != {"entry", "revision"}
+                    or not isinstance(ref["entry"], str) or len(ref["entry"]) != 36
+                    or ref["entry"] in seen or type(ref["revision"]) is not int or ref["revision"] < 1):
+                raise ValueError("Expected distinct published entries and positive revisions")
+            seen.add(ref["entry"])
+        metadata["references"] = refs
+    if "change_kind" in data or "effective_at" in data:
+        if data.get("action") != "correct" or data.get("change_kind") not in ("correction", "update"):
+            raise ValueError("Choose correction or update")
+        metadata["change_kind"] = data["change_kind"]
+        if "effective_at" in data:
+            instant = event_timestamp(data["effective_at"])
+            if not instant:
+                raise ValueError("Expected an effective time")
+            metadata["effective_at"] = instant
+    return metadata
+
+
+class PublicationGraph:
+    """One space snapshot. No private identifiers, reasons or historical text."""
+    def __init__(self, db):
+        self.heads = {}
+        self.details = {}
+        for row in db.execute("""
+                SELECT p.entry,p.revision,d.metadata FROM publications p
+                JOIN entries e ON e.id=p.entry
+                LEFT JOIN publication_details d ON d.entry=p.entry AND d.revision=p.revision
+                WHERE e.collection='memories' AND e.space='default'"""):
+            key, version, metadata = row[0], row[1], row[2]
+            self.heads[key] = version
+            if metadata:
+                self.details[key] = json.loads(metadata)
+
+    def refs(self, key):
+        return self.details.get(key, {}).get("references", ())
+
+    def validate(self, key, metadata):
+        if self.refs(key) and "references" not in metadata:
+            raise ValueError("Explicitly review or remove the references")
+        pending = []
+        for ref in metadata.get("references", ()):
+            if self.heads.get(ref["entry"]) != ref["revision"]:
+                raise PreviewChanged("Reference unavailable or changed. Preview again.")
+            pending.append(ref["entry"])
+        seen = set()
+        while pending:
+            node = pending.pop()
+            if node == key:
+                raise ValueError("Circular publication reference")
+            if node not in seen:
+                seen.add(node)
+                pending.extend(r["entry"] for r in self.refs(node))
+
+        # A source revision is immutable. Bind every reachable head, including
+        # a missing head, so even a second change at the same depth is noticed.
+        return sorted((node, self.heads.get(node)) for node in seen)
+
+    def depths(self):
+        # Traverse current edges outwards from every broken edge. A shortest
+        # path is enough, even with multiple independent sources or a diamond.
+        parents = {}
+        depth = {}
+        for key in self.details:
+            for ref in self.refs(key):
+                source = ref["entry"]
+                if self.heads.get(source) != ref["revision"]:
+                    depth[key] = 1
+                else:
+                    parents.setdefault(source, []).append(key)
+        queue = deque(depth)
+        while queue:
+            node = queue.popleft()
+            for dependent in parents.get(node, ()):
+                if dependent not in depth:
+                    depth[dependent] = depth[node] + 1
+                    queue.append(dependent)
+        return depth
+
+    def annotate(self, items, space):
+        depth = self.depths()
+        for item in items:
+            key = item["id"]
+            if key not in self.heads:
+                continue
+            refs = []
+            for ref in self.refs(key):
+                version = self.heads.get(ref["entry"])
+                if version is None:
+                    refs.append(dict(ref, status="withdrawn"))
+                else:
+                    status = "current" if version == ref["revision"] else "changed"
+                    refs.append(dict(ref, status=status, current_revision=version))
+            details = self.details.get(key, {})
+            for field in ("change_kind", "effective_at"):
+                if field in details:
+                    item[field] = details[field]
+            item.update(references=refs, needs_review=key in depth, review_depth=depth.get(key, 0),
+                        provenance=dict(space=space, entry=key, revision=self.heads[key]))
 
 
 class PreviewChanged(Exception):
@@ -77,6 +197,10 @@ def publish(viewer, source, entry, data):
     # A shared event instant belongs to this version only. Do not infer it
     # from the private record, a previous version, or an Agent proposal.
     instant = ""
+    metadata = {}
+    if not withdrawal and not history and not handoff:
+        metadata = declaration(data)
+        fields.update(metadata)
     if not withdrawal:
         fields.update(("title", "body"))
         if "event_time" in data and not history and not handoff:
@@ -88,7 +212,8 @@ def publish(viewer, source, entry, data):
         raise ValueError("Expected a conclusion or a revision proposal")
     if action:
         expected_version, event, _ = revisions.revision_input(
-            {k:v for k,v in data.items() if k not in ("target", "entry", "confirmation", "event_time")})
+            {k: v for k, v in data.items()
+             if k not in metadata and k not in ("target", "entry", "confirmation", "event_time")})
     title = "" if history or withdrawal else string(data["title"], "title", 200, True)
     body = "" if history or withdrawal else string(data["body"], "body", 4000, True)
     confirmation = data.get("confirmation")
@@ -108,6 +233,8 @@ def publish(viewer, source, entry, data):
         if instant and target not in getattr(catalog, "graph_groups", ()):
             raise ValueError("Event time requires a graph group")
         audience = recipients(acl, target)
+        epoch = acl.execute("SELECT epoch FROM publication_writer_epochs WHERE space=?", (target,)).fetchone()
+        generation = epoch[0] if epoch else 0
         with catalog.publication_records(acl, source, target, entry) as (record, shared, db, private_version):
             binding = publication_binding(viewer.owner, source, entry, target)
             if handoff:
@@ -125,6 +252,7 @@ def publish(viewer, source, entry, data):
             revision = row["revision"] if row else 0
             preview = {"title": title, "body": body, "group": group["name"],
                        "recipients": audience, "revision": revision}
+            preview.update(metadata)
             if instant:
                 preview["event_time"] = instant
             if handoff:
@@ -145,6 +273,14 @@ def publish(viewer, source, entry, data):
                                       "title": old["title"], "body": old["body"],
                                       "recorded_from": old["updated_at"], "recorded_until": past["change_time"],
                                       "ended_by": old.get("_change")})
+                details = {d[0]: json.loads(d[1]) for d in db.execute("""
+                    SELECT revision,metadata FROM publication_details WHERE entry=? AND revision>=?""",
+                    (row["entry"], revision - 100))}
+                for item in items:
+                    item.update(details.get(item["version"], {}))
+                for newer, older in zip(items, items[1:]):
+                    if older["version"] + 1 == newer["version"] and older["ended_by"]:
+                        newer["reason"] = older["ended_by"]["reason"]
                 return {"entry": row["entry"], "version": revision, "items": items}
             if action:
                 if not row or row["entry"] != data["entry"]:
@@ -153,13 +289,26 @@ def publish(viewer, source, entry, data):
             stamp = sha256(canonical(dict(record))).hexdigest()
 
             def sign(number):
-                payload = canonical([binding, stamp, {**preview, "revision": number}])
+                payload = canonical([binding, generation, stamp, {**preview, "revision": number}])
                 return hmac.new(catalog.preview_key, payload, sha256).hexdigest()
 
+            # The stored token binds the request and (for references) a second
+            # snapshot. A completed retry only returns its receipt, even when
+            # a source subsequently changed. A new write checks both parts.
             expected = sign(revision)
             if (confirmation is not None and row and hmac.compare_digest(confirmation, row["confirmation"])
-                    and hmac.compare_digest(confirmation, sign(revision - 1))):
+                    and hmac.compare_digest(confirmation.partition(".")[0], sign(revision - 1))):
                 return receipt(row["entry"], revision, withdrawal)
+            if not withdrawal and (row or metadata.get("references")):
+                graph = PublicationGraph(db)
+                heads = graph.validate(row["entry"] if row else None, metadata)
+                if heads:
+                    depths = graph.depths()
+                    affected = [r["entry"] for r in metadata["references"] if r["entry"] in depths]
+                    preview.update(review_entries=affected, needs_review=bool(affected),
+                                   review_depth=min((depths[k] + 1 for k in affected), default=0))
+                    state = canonical(["publication-references-v1", expected, heads, preview])
+                    expected += "." + hmac.digest(catalog.preview_key, state, "sha256").hex()
             if handoff and revision != context["revision"]:
                 raise PreviewChanged("Publication changed. Request a new proposal.")
             if action and (revision != expected_version or shared.need_entry(db, row["entry"])["collection"] != "memories"):
@@ -168,7 +317,8 @@ def publish(viewer, source, entry, data):
                 # Also recheck proposals issued before this validation existed.
                 check_proposal_schedule(record, data)
             if confirmation is None:
-                return {**preview, "confirmation": expected}
+                return {"review_entries": [], "needs_review": False, "review_depth": 0,
+                        **preview, "confirmation": expected}
             if not hmac.compare_digest(expected, confirmation):
                 raise PreviewChanged("Publication changed. Preview again.")
             content = {"title": title, "body": body, "event_time": instant}
@@ -186,6 +336,9 @@ def publish(viewer, source, entry, data):
             db.execute("""INSERT INTO publications VALUES (?, ?, ?, ?)
                 ON CONFLICT(binding) DO UPDATE SET revision=excluded.revision,
                 confirmation=excluded.confirmation""", (binding, published, revision + 1, expected))
+            if metadata:
+                db.execute("INSERT INTO publication_details VALUES (?, ?, ?)",
+                           (published, revision + 1, json.dumps(metadata)))
             return receipt(published, revision + 1, withdrawal)
 
 

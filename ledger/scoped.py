@@ -49,7 +49,7 @@ PRIVATE_MANIFEST_ROUTE = re.compile(r"/v1/spaces/([a-f0-9-]{36})/private-memory/
 MCP_ROUTE = re.compile(r"/v1/spaces/([a-f0-9-]{36})/mcp")
 GRAPH_ROUTE = re.compile(r"/spaces/([a-f0-9-]{36})/graph")
 BROWSER_SPACES_ROUTE = re.compile(PERSONAL_SPACES
-                                  + r"(?:/([a-f0-9-]{36})/(default|dm-agents|clients|entries|members|publications|applications|agent-invites|graph|overview)(?:/([a-f0-9-]{36}))?)?")
+                                  + r"(?:/([a-f0-9-]{36})/(default|dm-agents|clients|entries|members|publications|applications|agent-invites|graph|overview|personal-overview)(?:/([a-f0-9-]{36}))?)?")
 ENTRY_FIELDS = {"title", "body", "kind", "tags", "pinned"}
 SPACE_ROLES = {
     "user": {"read", "write"},
@@ -1028,7 +1028,18 @@ class ScopedHandler(JsonHandler):
                 raise ValueError("Expected device confirmation")
             self.result(200, login.connections.browser(viewer, payload))
             return
-        if resource == "overview" and self.command == "GET" and not child and not raw_query:
+        if resource == "personal-overview" and self.command == "GET" and not child:
+            from .personal_overview import read
+            if not expected or not member:
+                raise RequestError(412, "Expected the current user and workspace")
+
+            def recheck_session():
+                current = login.current(self.headers.get("Cookie", ""))
+                if current["workspace_id"] != expected or current["sub"] != member:
+                    raise RequestError(412, "The active account has changed")
+
+            data = read(viewer, space, raw_query, recheck_session)
+        elif resource == "overview" and self.command == "GET" and not child and not raw_query:
             if not expected or not member:
                 raise RequestError(412, "Expected the current user and workspace")
 

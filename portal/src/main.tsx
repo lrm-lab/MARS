@@ -10,6 +10,7 @@ import {DefaultSpace,PersonalAccess} from './PersonalAccess'
 import {PrivateSource} from './PrivateSource'
 import Memory from './Memory'
 import Overview from './Overview'
+import PersonalOverview from './PersonalOverview'
 import HostedGraph from './HostedGraph'
 import Management, {Join, DeviceReview} from './Management'
 import CreateSpace from './CreateSpace'
@@ -25,6 +26,7 @@ const pages = {
   clients: [MonitorSmartphone, '客户端', 'Clients'],
 } as const
 type Page = keyof typeof pages
+const hasOverview = (space:Space) => space.kind==='shared' || (space.kind==='user' && space.owner)
 const route = (user: User, space: Space, page: Page) =>
   '/w/' + encodeURIComponent(user.workspace_id) + '/' + encodeURIComponent(space.space) + '/' + page
 
@@ -46,7 +48,11 @@ function Panel({ user, space, t, page, invalidate, invite, denyGroup }: Omit<Pan
   const props = { user, space, request, t }
   if (page==='access' && space.kind==='user' && space.owner && space.dm_agents===true)
     return <PersonalAccess {...props}/>
-  if (page === 'overview') return denyGroup ? <Overview {...props} denyGroup={denyGroup}/> : null
+  if (page === 'overview') {
+    if (!denyGroup || !hasOverview(space)) return null
+    return space.kind==='shared' ? <Overview {...props} denyGroup={denyGroup}/>
+      : <PersonalOverview {...props} denySpace={denyGroup}/>
+  }
   if (page === 'graph') return <HostedGraph {...props}/>
   return page === 'memory' ? <Memory {...props}/> : <Management {...props} page={page} invite={invite}/>
 }
@@ -211,11 +217,12 @@ function Workspace({t, refresh, join, privateSource, pair}: {pair?:boolean; t: T
       <Button onPress={refresh}>{t('重新加载','Reload')}</Button></main>
     return <Navigate replace to={route(user,home,'memory')}/>
   }
-  if (!space || (params.page==='overview' && space.kind!=='shared') || (params.page==='graph' && !space.graph) || !Object.hasOwn(pages, params.page ?? ''))
+  if (!space || (params.page==='overview' && !hasOverview(space)) || (params.page==='graph' && !space.graph) || !Object.hasOwn(pages, params.page ?? ''))
     return <main className="notice" role="alert"><h1>{t('页面不存在或无权访问','Page missing or access denied')}</h1>{back}</main>
   const page = params.page as Page
   const personal=space.kind==='user' && space.owner && space.dm_agents===true
-  const pageName=(key:Page)=>key==='access' && personal?t('Agent 授权','Agent access'):t(pages[key][1],pages[key][2])
+  const pageName=(key:Page)=>key==='overview' && space.kind==='user' ? t('个人总览','Personal overview')
+    : key==='access' && personal?t('Agent 授权','Agent access'):t(pages[key][1],pages[key][2])
   const names = new Set<string>()
   const duplicates = new Set<string>()
   for (const item of items) {
@@ -229,7 +236,7 @@ function Workspace({t, refresh, join, privateSource, pair}: {pair?:boolean; t: T
         <div className="select-wrap">
           <select id="space" value={space.space} onChange={e => {
             const next = items.find(s => s.space === e.target.value)
-            if (next) navigate(route(user,next,(page==='graph' && !next.graph) || (page==='overview' && next.kind!=='shared')?'memory':page))
+            if (next) navigate(route(user,next,(page==='graph' && !next.graph) || (page==='overview' && !hasOverview(next))?'memory':page))
           }}>
             {items.map(item => <option key={item.space} value={item.space}>{item.name}
               {duplicates.has(item.name) ? ' · ' + item.space : ''}</option>)}
@@ -238,7 +245,7 @@ function Workspace({t, refresh, join, privateSource, pair}: {pair?:boolean; t: T
       </div>
       <nav aria-label={t('空间页面','Space pages')}>
         {(Object.keys(pages) as Page[]).map(key => {
-          if (key==='overview' && space.kind!=='shared') return null
+          if (key==='overview' && !hasOverview(space)) return null
           if (key==='graph' && !space.graph) return null
           const [Icon] = pages[key]
           return <NavLink key={key} to={route(user,space,key)}><Icon size={18} aria-hidden/>{pageName(key)}</NavLink>

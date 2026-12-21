@@ -436,6 +436,148 @@ class BrowserLoginSmoke(unittest.TestCase):
         return jwt.encode(claims, self.provider.signing, algorithm="ES256",
                           headers={"typ": "at+jwt", "kid": "fixture"})
 
+    def test_personal_overview_scope_and_paging(self):
+        from ledger.scoped import save_memory
+        owner, other = self.browser("owner"), self.browser("other")
+        space = owner("", {"name": "Synthetic"})["space"]
+        path = f"/{space}/personal-overview"
+        empty = owner(path)
+        self.assertEqual(empty, dict(space=space, counts=dict(memories=0, topics=None, threads=None, library=None),
+                                     items=[], sources=[], next_offset=None))
+        store = self.catalog.store(space)
+        sources = [""] * 9 + ["coforge-dm", "dm-product-"+"a"*25, "dm-development-"+"b"*25, "unknown"]
+        for index, source in enumerate(sources):
+            save_memory(store, dict(title=f"Item {index}", body="Not in summary", request_id=str(uuid4()),
+                                    pinned=index < 8), source=source)
+        original = owner(f"/{space}/entries?limit=20")["items"]
+        first, second = owner(path), owner(path+"?offset=8")
+        self.assertEqual((first["next_offset"], second["next_offset"]), (8, None))
+        rows = first["items"]+second["items"]
+        self.assertEqual([r["id"] for r in rows], [r["id"] for r in original])
+        self.assertTrue(all(r["pinned"] for r in first["items"]))
+        self.assertFalse(owner(path+"?order=recent")["items"][0]["pinned"])
+        self.assertEqual(first["counts"]["memories"], 13)
+        self.assertEqual({s["source"]:s["count"] for s in first["sources"]},
+                         {"personal":9, "product":1, "development":1, "coforge-dm":1, "other":1})
+        for source in first["sources"]:
+            query = path+"?source="+source["source"]
+            data = owner(query)
+            self.assertEqual(data["counts"], first["counts"])
+            self.assertEqual(data["sources"], first["sources"])
+            matches = data["items"]
+            if data["next_offset"]:
+                matches += owner(query+"&offset=8")["items"]
+            self.assertEqual(matches, [r for r in rows if r["source"] == source["source"]])
+        for row in rows:
+            self.assertEqual(set(row), {"id","title","updated_at","source","version","pinned"})
+            self.assertEqual(row["version"], owner(f"/{space}/entries/"+row["id"])["version"])
+        self.assertNotIn("dm-product-", json.dumps(rows))
+        self.assertEqual(other(path, expected=404), other(f"/{uuid4()}/personal-overview", expected=404))
+        self.assertEqual(owner(f"/{owner('', dict(name='Other'))['space']}/personal-overview")["items"], [])
+        group = owner("", dict(name="Group", kind="shared"))["space"]
+        owner(f"/{group}/personal-overview", expected=404)
+        owner(path, member=None, expected=412)
+        owner(path, member="stale", expected=412)
+        owner(path+"/"+str(uuid4()), expected=404)
+        owner(path, {}, expected=404)
+        for invalid in ("offset=-1","source=","source=raw","order=x","offset=0&offset=1","limit=1000"):
+            owner(path+"?"+invalid, expected=400)
+
+    def test_personal_overview_current_revision(self):
+        self.catalog.personal_accounts = {("workspace-a","owner")}
+        owner = self.browser("owner")
+        space = owner("", {"name":"Private"})["space"]
+        path = f"/{space}/personal-overview"
+        entries = f"/{space}/entries"
+        key = owner(entries, dict(title="Old", body="Original", request_id=str(uuid4())))["id"]
+        owner(entries+"/"+key, dict(action="correct", title="New", body="Edited", expected_version=1, reason="edit"))
+        data = owner(path)
+        self.assertEqual(data["counts"]["memories"], 1)
+        item, = data["items"]
+        self.assertEqual((item["id"], item["title"], item["version"]), (key,"New",2))
+        owner(entries+"/"+key, dict(action="withdraw", expected_version=2, reason="remove"))
+        self.assertEqual(owner(path)["counts"]["memories"], 0)
+        self.assertEqual(owner(path)["sources"], [])
+
+    def test_personal_overview_owner_removed_during_final_login(self):
+        from contextlib import closing
+        from unittest.mock import patch
+        owner = self.browser("owner")
+        space, _ = self.private_note(owner)
+        path = f"/{space}/personal-overview"
+        self.assertEqual(owner(path)["counts"]["memories"], 1)
+        current = self.login.current
+        calls = 0
+
+        def remove_before_return(cookie):
+            nonlocal calls
+            profile = current(cookie)
+            calls += 1
+            if calls == 2:
+                with closing(self.catalog.connect()) as db, db:
+                    db.execute("DELETE FROM browser_personal_spaces WHERE space=?", (space,))
+            return profile
+
+        with patch.object(self.login, "current", remove_before_return):
+            denied = owner(path, expected=404)
+        self.assertEqual(calls, 2)
+        self.assertEqual(denied, owner(f"/{uuid4()}/personal-overview", expected=404))
+        self.assertNotIn("items", denied)
+        self.assertNotIn("counts", denied)
+        self.assertEqual(owner(path, expected=404), denied)
+
+    def test_personal_overview_withdraw_during_final_login(self):
+        from unittest.mock import patch
+        self.catalog.personal_accounts = {("workspace-a", "owner")}
+        owner = self.browser("owner")
+        space = owner("", {"name": "Private"})["space"]
+        entries = f"/{space}/entries"
+        key = owner(entries, dict(title="Removed title", body="Fixture", request_id=str(uuid4())))["id"]
+        path = f"/{space}/personal-overview"
+        current = self.login.current
+        calls = 0
+
+        def withdraw_before_return(cookie):
+            nonlocal calls
+            profile = current(cookie)
+            calls += 1
+            if calls == 2:
+                owner(entries+"/"+key, dict(action="withdraw", expected_version=1, reason="test"))
+            return profile
+
+        with patch.object(self.login, "current", withdraw_before_return):
+            denied = owner(path, expected=409)
+        self.assertNotIn("Removed title", str(denied))
+        self.assertNotIn("items", denied)
+        self.assertEqual(owner(path)["counts"]["memories"], 0)
+
+    def test_personal_overview_recheck(self):
+        from ledger import personal_overview
+        from ledger.scoped import save_memory
+        from unittest.mock import patch
+        owner = self.browser("owner")
+        space = owner("", {"name":"Private"})["space"]
+        path = f"/{space}/personal-overview"
+        original = personal_overview.snapshot
+        def changed(*args):
+            data = original(*args)
+            save_memory(args[0], dict(title="Late", body="Synthetic", request_id=str(uuid4())))
+            return data
+        with patch.object(personal_overview, "snapshot", changed):
+            owner(path, expected=409)
+        def switched(*args):
+            self.provider.override_profile = dict(sub="owner", workspace_id="workspace-b")
+            return original(*args)
+        with patch.object(personal_overview, "snapshot", switched):
+            owner(path, expected=412)
+        def revoked(*args):
+            self.provider.revoked = True
+            return original(*args)
+        with patch.object(personal_overview, "snapshot", revoked):
+            owner(path, expected=401)
+        self.provider.revoked = False
+        owner(path, expected=401)
+
     def test_owner_facts_pagination_and_isolation(self):
         owner = self.browser("writer")
         self.catalog.personal_accounts = {("workspace-a","writer")}

@@ -184,6 +184,22 @@ class TestRunner(unittest.TestCase):
         with self.assertRaises(CleanupError):
             stage.recover(self.plan)
         self.assertFalse((folder / "closed.json").exists())
+        for missing in ("writer", "reviewer"):
+            def incomplete(role, op, **kw):
+                if (missing == "writer" and kw.get("name") == "qa.publish") or (
+                    missing == "reviewer" and role == "reviewer"
+                ):
+                    raise EvidenceError()
+                return invoke(role, op, **kw)
+
+            stage.invoke = incomplete
+            with self.assertRaises(CleanupError):
+                stage.recover(self.plan)
+            receipt = load(self.run / "report/01-close.json")
+            self.assertEqual(receipt["grants"], 0)
+            self.assertEqual(receipt[missing if missing == "writer" else "review"], "not_run")
+            self.assertFalse((folder / "closed.json").exists())
+            seen.clear()
         stage.invoke = invoke
         stage.recover(self.plan)
         stage.recover(self.plan)

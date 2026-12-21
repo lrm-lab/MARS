@@ -123,6 +123,41 @@ class Documents(TestCase):
             for value in ("Harbor", "East", "Atlas", self.note, base["confirmation"]):
                 self.assertNotIn(value, str(audit))
 
+    def test_expired_document_hint(self):
+        from ledger import documents, revisions
+        flag = "expired_document_reference"
+        path = self.entries+"/"+self.note
+        original = self.call(path)
+        self.assertNotIn(flag, original)
+        self.call(self.path, self.cite)
+        self.assertEqual(self.call(path), original)
+        self.call(self.path, dict(request_id=uid(), expected_version=1, action="correct",
+                                  title="Atlas", body="south\n\nHarbor\nHarbor\n"))
+        with patch.object(documents, "current", side_effect=AssertionError("document body read")):
+            self.assertEqual(self.call(path), {**original, flag: True})
+            self.assertEqual(self.call(path, member=None), original)
+            self.assertNotIn(flag, str(self.call(self.entries)))
+        with patch.object(documents, "installed", return_value=False):
+            self.assertEqual(self.call(path), original)
+        client = self.call(f"/{self.space}/clients", dict(name="Reader", role="read"))
+        code, result = exchange(self.ctx.endpoint, url(self.space, "/"+self.note), client["token"])
+        self.assertEqual(code, 200)
+        self.assertNotIn(flag, result)
+        current = self.ctx.login.current
+        first = True
+        def edit(cookie):
+            nonlocal first
+            if first:
+                first = False
+            else:
+                revisions.revise(self.catalog.store(self.space), "default", self.note,
+                                 dict(action="correct", expected_version=1, body="Updated", reason="Review"),
+                                 client="personal-web")
+            return current(cookie)
+        with patch.object(self.ctx.login, "current", edit):
+            self.assertEqual(set(self.call(path, expected=409)), {"error"})
+        self.assertNotIn(flag, self.call(path))
+
     def test_note_changes(self):
         self.call(self.path, self.cite)
         route = self.entries+"/"+self.note

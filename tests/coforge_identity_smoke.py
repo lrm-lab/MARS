@@ -194,6 +194,55 @@ class IdentitySmoke(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.catalog.issue(group, "ghost", "read")
 
+    def recall_case(self, text):
+        from ledger.task_recall import task_recall
+        owner = BrowserSpaces(self.catalog, ISSUER, {"workspace_id": WORK, "sub": "owner"})
+        group = owner.create({"name": text, "kind": "shared"})["space"]
+        store = self.catalog.store(group)
+        store.save({"title": "Release", "body": text})
+        owner.grant(group, dict(member="agent-a", kind="agent", role="read"))
+        context = dict(version=1, space=group, requester="owner", users=["owner"],
+                       agents=["agent-a"], queryHash=sha256(b"Release").hexdigest())
+        auth = "Bearer " + self.bearer(claims={"mars_context": json.dumps(context)})
+
+        def recall():
+            return task_recall(self.catalog, auth, group, {"query": "Release"})["items"][0]["content"]
+
+        return store, recall
+
+    def test_recall_reuse(self):
+        from ledger.publications import recipients
+        _, first = self.recall_case("Monday")
+        _, second = self.recall_case("Tuesday")
+        with patch("ledger.task_recall.recipients", wraps=recipients) as checks:
+            self.assertEqual([first(), second(), first()], ["Monday", "Tuesday", "Monday"])
+            self.assertEqual(checks.call_count, 6)
+
+    def test_recall_search_failure(self):
+        store, recall = self.recall_case("Monday")
+        with patch.object(store, "search", side_effect=OSError("search failed")):
+            with self.assertRaises(OSError):
+                recall()
+        self.assertEqual(recall(), "Monday")
+
+    def test_recall_final_acl_failure(self):
+        from ledger.publications import recipients
+        _, recall = self.recall_case("Monday")
+        calls = []
+
+        def faulty(db, space):
+            calls.append(space)
+            if len(calls) == 2:
+                db.execute("SELECT * FROM missing_recall_fixture")
+            return recipients(db, space)
+
+        import sqlite3
+        with patch("ledger.task_recall.recipients", side_effect=faulty):
+            with self.assertRaises((OSError, sqlite3.OperationalError)):
+                recall()
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(recall(), "Monday")
+
     def test_signed_identity_and_independent_switches(self):
         bearer = self.bearer()
         self.grant(300)

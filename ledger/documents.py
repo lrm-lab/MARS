@@ -36,13 +36,19 @@ CURRENT = """SELECT v.* FROM document_heads h JOIN document_versions v
              ON h.document=v.document AND h.version=v.version"""
 
 
-def count(db):
+def installed(db):
     if hasattr(db, "conn"):
         # pg_schema.select_schema sets pg_catalog first, then exactly this space.
         tables = db.execute("""SELECT count(*) FROM pg_tables WHERE schemaname=(current_schemas(false))[2]
             AND tablename IN ('document_versions','document_heads','document_citations','document_receipts')""")
-        if tables.fetchone()[0] != 4:
-            return None
+        return tables.fetchone()[0] == 4
+    return db.execute("""SELECT count(*) FROM sqlite_master WHERE type='table'
+        AND name IN ('document_versions','document_heads','document_citations','document_receipts')""").fetchone()[0] == 4
+
+
+def count(db):
+    if hasattr(db, "conn") and not installed(db):
+        return None
     return db.execute("SELECT count(*) FROM document_heads").fetchone()[0]
 
 
@@ -78,12 +84,24 @@ def current(db, key, version):
 def note(db, key, version):
     from .scoped import uuid_argument
     uuid_argument(key, "memory")
-    row = db.execute("""SELECT * FROM entries WHERE id=? AND EXISTS
+    row = db.execute("""SELECT space,collection,source FROM entries WHERE id=? AND EXISTS
         (SELECT 1 FROM scoped_creates WHERE entry=entries.id)""", (key,)).fetchone()
     if not row or not direct(row):
         raise KeyError(key)
     if revisions.version_number(db, key) != number(version):
         raise revisions.Conflict("Memory changed")
+
+
+def expired_reference(db, item):
+    """Owner detail only. A changed or withdrawn head suffices, no document text needed."""
+    if not direct(item) or not installed(db):
+        return False
+    return db.execute("""SELECT 1 FROM document_citations c
+        LEFT JOIN document_heads h ON h.document=c.document
+        WHERE c.memory=? AND c.memory_version=?
+          AND EXISTS (SELECT 1 FROM scoped_creates WHERE entry=c.memory)
+          AND (h.document IS NULL OR h.version<>c.version) LIMIT 1""",
+        (item["id"], item["version"])).fetchone() is not None
 
 
 def citations(db, memory, version):

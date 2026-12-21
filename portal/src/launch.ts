@@ -6,7 +6,7 @@ export type Invitation = {member:string; kind:'user'|'agent'; role:'read'|'write
 
 export function groupLogin(workspace?:string, space?:string, page?:string) {
   if (!workspace || !space || !uuid.test(workspace) || !uuid.test(space)) return
-  if (page && !['memory','graph','access','clients'].includes(page)) return
+  if (page && !['memory','overview','graph','access','clients'].includes(page)) return
   const ids = workspace.toLowerCase()+'/'+space.toLowerCase()
   const target = '/app/#/'+(page ? 'w/'+ids+'/'+page : 'join/'+ids)
   const path = encodeURIComponent(target)

@@ -14,6 +14,15 @@ try {
     const errors=[]
     page.on('pageerror',err=>errors.push(err.message))
     await page.goto(base+'/app/#/w/workspace-a/'+group+'/memory')
+    await page.locator('nav a[href$="/overview"]').click()
+    await page.locator('.ov-metrics').waitFor()
+    assert.deepEqual(await page.locator('.ov-metrics strong').allTextContents(),['5','6','5','10'])
+    assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true)
+    await page.locator('.ov-metrics button').nth(2).click()
+    await page.locator('.ov-row').filter({hasText:'Atlas'}).click()
+    await page.locator('.ov-body').filter({hasText:'Atlas -> reviews -> Orion'}).waitFor()
+    assert.match(await page.locator('.ov-list article').innerText(),/v1/)
+    assert.ok(!(await page.locator('body').innerText()).includes('Private original'))
     const name=locale==='zh-CN'?'知识图谱':'Knowledge graph'
     await page.getByRole('link',{name,exact:true}).click()
     await page.locator('.kg-map').waitFor()

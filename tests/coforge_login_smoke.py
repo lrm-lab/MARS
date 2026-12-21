@@ -194,7 +194,7 @@ class BrowserLoginSmoke(unittest.TestCase):
         from deploy.hosted import HostedHandler
         workspace, group = str(uuid4()), str(uuid4())
         prefix = f"/app/#/w/{workspace}/{group}/"
-        targets = [prefix + page for page in ("memory", "access", "clients", "graph")]
+        targets = [prefix + page for page in ("memory", "access", "clients", "graph", "overview")]
         targets.append(f"/app/#/join/{workspace}/{group}")
         with scoped_server(self.catalog, manifest(ORIGIN), browser_login=self.login, handler=HostedHandler) as endpoint:
             self.endpoint = endpoint
@@ -222,17 +222,24 @@ class BrowserLoginSmoke(unittest.TestCase):
                             query + "&prompt=none", query + "&workspace_hint=" + workspace):
                 self.assertEqual(self.fetch(LOGIN + "?" + invalid)[0], 400)
             self.assertFalse(self.login.flows)
-            flow, callback = self.begin(LOGIN + "?" + query)
-            auth = self.provider.redirect
-            self.assertEqual(auth["workspace_hint"], [workspace])
-            self.assertEqual(auth["prompt"], ["select_account"])
-            self.assertNotIn(group, str(auth))
-            self.assertEqual(self.fetch(callback + "&" + query, cookie=flow)[0], 401)
-            status, headers, _ = self.fetch(callback, cookie=flow)
-            self.assertEqual((status, headers["Location"]), (303, target))
-            cookie = headers["Set-Cookie"].split(";", 1)[0]
-            self.assertEqual(self.fetch(SESSION, cookie=cookie)[2]["user"]["workspace_id"], "workspace-a")
-            self.assertEqual(self.fetch(callback, cookie=flow)[0], 401)
+            prefix = f"/app/#/w/{workspace}/{group}/"
+            for bad in ("unknown", "overview/extra", "overview?x", "Overview"):
+                for name in ("return_to", "retry_to"):
+                    self.assertEqual(self.fetch(LOGIN + "?" + urlencode({name: prefix + bad}))[0], 400)
+            targets = [prefix + page for page in ("memory", "access", "clients", "graph", "overview")]
+            for target in targets + [f"/app/#/join/{workspace}/{group}"]:
+                query = urlencode({"retry_to": target})
+                flow, callback = self.begin(LOGIN + "?" + query)
+                auth = self.provider.redirect
+                self.assertEqual(auth["workspace_hint"], [workspace])
+                self.assertEqual(auth["prompt"], ["select_account"])
+                self.assertNotIn(group, str(auth))
+                self.assertEqual(self.fetch(callback + "&" + query, cookie=flow)[0], 401)
+                status, headers, _ = self.fetch(callback, cookie=flow)
+                self.assertEqual((status, headers["Location"]), (303, target))
+                cookie = headers["Set-Cookie"].split(";", 1)[0]
+                self.assertEqual(self.fetch(SESSION, cookie=cookie)[2]["user"]["workspace_id"], "workspace-a")
+                self.assertEqual(self.fetch(callback, cookie=flow)[0], 401)
 
     def test_hosted_login_rejects_bad_routes_and_callback_substitution(self):
         from deploy.hosted import HostedHandler
@@ -540,6 +547,95 @@ class BrowserLoginSmoke(unittest.TestCase):
         owner(path+"/"+second,dict(action="withdraw",reason="Remove",expected_version=1))
         owner(review,stale,expected=409)
         self.assertNotIn("Ben", json.dumps(facts(4)))
+
+    def test_overview_only_current_group_publications(self):
+        from unittest.mock import patch
+        from ledger import hosted_graph
+        owner, reader = self.browser("publisher"), self.browser("reader")
+        source, key = self.private_note(owner)
+        group, other = [owner("", dict(kind="shared", name=n))["space"] for n in ("Blue", "Red")]
+        members, url = f"/{group}/members", f"/{group}/overview"
+        owner(members, dict(member="reader", role="read"))
+        reader(url, member=None, expected=412)
+        reader(url, member="wrong", expected=412)
+        reader(url + "?include_history=1", expected=404)
+        reader(f"/{other}/overview", expected=404)
+        owner(f"/{source}/overview", expected=404)
+        self.assertEqual(reader(url), dict(space=group, items=[], total=0, graph="disabled",
+                                           source="mars-publication", entities=None, edges=None))
+        route = f"/{source}/publications/{key}"
+
+        def publish(payload):
+            preview = owner(route, payload)
+            return owner(route, dict(payload, confirmation=preview["confirmation"]))
+
+        draft = dict(target=group, title="Public", body="A -> mentions -> B\nPlain text")
+        entry = publish(draft)["entry"]
+        disabled = reader(url)
+        self.assertEqual(disabled["items"], [dict(id=entry, revision=1, title="Public")])
+        self.assertIsNone(disabled["entities"])
+        self.catalog.graph_groups = {group}
+        result = reader(url)
+        self.assertEqual(result["total"], 1)
+        self.assertEqual(len(result["edges"]), 3)
+        self.assertEqual(len(result["entities"]), 2)
+        self.assertEqual(result["items"][0]["effective_at"],
+                         reader(f"/{group}/graph?axis=recorded")["sources"][0]["effective_at"])
+        for forbidden in (key, source, "Plain text", "Private original", "Private title", "binding", "body"):
+            self.assertNotIn(forbidden, json.dumps(result))
+        correct = dict(draft, action="correct", entry=entry, expected_version=1, reason="fix", body="Text")
+        publish(correct)
+        revised = reader(url)
+        self.assertEqual(revised["items"][0]["revision"], 2)
+        self.assertEqual((revised["total"], revised["edges"], revised["entities"]), (1, [], []))
+        reader(f"/{group}/graph/{entry}?revision=1", expected=409)
+        publish(dict(target=group, entry=entry, expected_version=2, action="withdraw", reason="end"))
+        self.assertEqual(reader(url)["total"], 0)
+        self.assertEqual(reader(url)["items"], [])
+
+        original = hosted_graph.overview
+        def revoked(*args):
+            data = original(*args)
+            owner(members, dict(member="reader", role=None))
+            return data
+        with patch.object(hosted_graph, "overview", revoked):
+            reader(url, expected=404)
+        reader(url, expected=404)
+
+    def test_overview_unique_evidence_and_bounds(self):
+        from unittest.mock import patch
+        from ledger import hosted_graph
+        owner = self.browser("owner")
+        group = owner("", dict(name="Group", kind="shared"))["space"]
+        self.catalog.graph_groups = {group}
+        path = f"/{group}/overview"
+        for body in ("\n".join(f"Atlas -> uses -> X{i}" for i in range(9)),
+                     "Atlas -> uses -> X0", "Atlas -> mentions -> X0"):
+            source, key = self.private_note(owner)
+            route = f"/{source}/publications/{key}"
+            data = dict(target=group, title="Duplicate", body=body)
+            owner(route, dict(data, confirmation=owner(route, data)["confirmation"]))
+        v = owner(path)
+        self.assertEqual(v["total"], 3)
+        self.assertEqual(len(v["entities"]), 10)
+        self.assertEqual(sum(e["entry"] == e["b"] for e in v["edges"]), 14)
+        self.assertEqual(sum(e["entry"] != e["b"] for e in v["edges"]), 11)
+        self.assertEqual(len({(e["a"], e["b"], e["relation"], e["entry"]) for e in v["edges"]}), 25)
+        for field in ("EVIDENCE_LIMIT", "PROFILE_CHARS", "OVERVIEW_LIMIT"):
+            with self.subTest(field=field), patch.object(hosted_graph, field, 2):
+                limited = owner(path)
+                self.assertEqual((limited["total"], limited["graph"]), (3, "limited"))
+                self.assertIsNone(limited["entities"])
+                self.assertIsNone(limited["edges"])
+                self.assertEqual(len(limited["items"]), 2 if field == "OVERVIEW_LIMIT" else 3)
+        original = hosted_graph.overview
+        def race(*args):
+            result = original(*args)
+            self.catalog.graph_groups = set()
+            return result
+        with patch.object(hosted_graph, "overview", race):
+            owner(path, expected=409)
+        self.assertEqual(owner(path)["graph"], "disabled")
 
     def test_hosted_graph_publication_clocks(self):
         from unittest.mock import patch

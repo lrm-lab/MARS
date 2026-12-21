@@ -214,7 +214,7 @@ def _slots(text):
 # change the turn guard's interpretation of a write.
 _ENDED_CLOCK = _note(
     rf"原(?:来|有)?的?[ \t]*(?:{_RATE}[ \t]*)?{_TIME.pattern}[ \t]*的?"
-    r"(?:(?!仍|未|不|另|和|若|或|及|但|已)[\u4e00-\u9fff]){0,8}已(?:经)?(?:取消|停止)"
+    r"(?P<subject>(?:(?!仍|未|不|另|和|若|或|及|但|已)[\u4e00-\u9fff]){0,8})已(?:经)?(?:取消|停止)"
 )
 _RATE_TAG = re.compile(
     r"(?:每天|每日|每周|每月|仅一次|只(?:执行)?一次|单次|一次性)(?:任务|提醒|安排|日程|计划)?"
@@ -253,10 +253,69 @@ def _statement_shape(text):
             continue
         timed = _TAG_CLOCK.sub(":", clause)
         words = _TAG_WHEN.sub("", timed)
-        words = re.sub(r"[ \t]+|(?:明确)?(?:调整为|改为|改到)|(?:执行|一次)(?=\s*[.]?$)", "", words)
+        words = re.sub(r"[ \t]+|(?:明确)?(?:调整为|改为|改成|改到)|(?:执行|一次)(?=\s*[.]?$)", "", words)
         shape.append((words, bool(_RATE_MENTION.search(clause) or _ONCE.search(clause)
                                   or _count_once(clause) or "单次" in clause)))
     return shape
+
+
+# A heading and a list of fields can echo the same event. Count occurrences
+# in the actual statement before deduplicating values across the record.
+_DATE_FIELD = r"\d{4}-\d{2}-\d{2}(?:（(?:本|这|下)?周[一二三四五六日天]）)?"
+_ECHO_FIELD = re.compile(
+    rf"-\s*(?:日期[：:]{_DATE_FIELD}|频次[：:](?:{_RATE}|{_ONCE.pattern})"
+    rf"|时间[：:]{_TAG_CLOCK.pattern}(?:（(?:用户)?未注明时区）)?)")
+
+
+def _event_words(text, subject, structured):
+    shape = _statement_shape(text)
+    if (len(shape) != 1 or len(_TIME.findall(text)) > 1 or len(_RATE_MENTION.findall(text)) > 1
+            or _MULTI.search(text) or re.search(r"[和及另与]", text)):
+        return None
+    words = shape[0][0].replace(":", "")
+    if words.count(subject) != 1:
+        return None
+    # An explicitly named action may precede or follow its object.
+    return words.replace(subject, "").replace("负责", "") if structured else words
+
+
+def _cancelled_event(text, subject):
+    heading, _, body = text.partition("\n")
+    statement, _, fields = body.partition("\n\n")
+    statement = re.sub(rf"(?:(?:仅在|只在)[ \t]*)?{_DATE_FIELD}", "", statement)
+    parts = [part for part in _CLAUSES.split(statement) if part.strip()
+             and not re.fullmatch(rf"\s*补录时间[：:]{_TAG_CLOCK.pattern}\s*", part)]
+    if len(parts) != 1:
+        return None
+    clause = parts[0]
+    clocks, rates = _tag_evidence(clause)
+    if not clocks or rates != _tag_evidence(text)[1]:
+        return None
+
+    # Keep non-schedule fields for exact comparison. A second schedule field
+    # or an unexplained clock is not evidence for a single replacement.
+    details, echoes = [], set()
+    for line in fields.splitlines():
+        if _ECHO_FIELD.fullmatch(line):
+            name = re.split("[：:]", line, 1)[0].lstrip("- \t")
+            if name in echoes or _tag_evidence(line)[0] - clocks:
+                return None
+            echoes.add(name)
+        elif _TIME.search(line) or _RATE_MENTION.search(line):
+            return None
+        else:
+            details.append(line)
+    tasks = [line for line in details if re.match(r"-\s*任务[：:]", line)]
+    if tasks and (len(tasks) != 1 or not re.fullmatch(rf"-\s*任务[：:]{subject}", tasks[0])):
+        return None
+    words = _event_words(clause, subject, bool(tasks))
+    if words is None:
+        return None
+    if _TIME.search(heading) or _RATE_MENTION.search(heading):
+        if (_tag_evidence(heading)[0] - clocks
+                or _event_words(heading, subject, bool(tasks)) != words):
+            return None
+    return words, details
 
 
 def inherited_tags(labels, previous, current):
@@ -272,8 +331,12 @@ def inherited_tags(labels, previous, current):
     if ended:
         if ended != 1 or not old_times:
             return labels
-        note = _ENDED_CLOCK.search(current)[0]
-        if _tag_evidence(note.strip().removeprefix("原")) != (old_times, old_rates):
+        note = _ENDED_CLOCK.search(current)
+        subject = note["subject"].removesuffix("安排")
+        if not subject or _tag_evidence(note[0].strip().removeprefix("原")) != (old_times, old_rates):
+            return labels
+        old_event = _cancelled_event(previous, subject)
+        if old_event is None or _cancelled_event(active, subject) != old_event:
             return labels
     elif _statement_shape(previous) != _statement_shape(current):
         return labels

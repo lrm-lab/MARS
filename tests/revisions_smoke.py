@@ -137,6 +137,51 @@ class RevisionTest(unittest.TestCase):
                 self.assertEqual(self.store.get(self.key)["tags"], keep)
                 self.assertEqual(revisions.read_version(self.store, "default", self.key, 1)["tags"], tags)
 
+    def test_cancellation_requires_one_matching_event(self):
+        tags = ["每日提醒", "09:30", "点名"]
+        daily = "每日 09:30 点名"
+        both = daily + "，每日 09:30 早会"
+        ended = "原每日 09:30 点名已取消。"
+        other = "原每日 09:30 早会已取消。"
+        weekly = "每周一 11:00 点名。"
+        for before, after, keep in (
+            (both, "一天一次九点半点名。" + other + "每周一 11:00 开会。", tags),
+            (both, ended + weekly, tags),
+            (daily + "和每日 09:30 早会", ended + weekly, tags),
+            (daily + "和早会", ended + weekly, tags),
+            (daily, ended + weekly + "每周一 11:00 早会。", tags),
+            (daily, other + weekly, tags),
+            (daily, ended + "每周一 11:00 早会。", tags),
+            (daily, "原每日 09:30 已取消。" + weekly, tags),
+            (daily, ended + weekly, ["点名"]),
+            (daily, "改成" + weekly, ["点名"]),
+            (daily, "改为" + weekly, ["点名"]),
+            (daily, "不要改成" + weekly, tags),
+        ):
+            with self.subTest(before=before, after=after):
+                self.key = self.store.save(dict(title="点名", body=before, tags=tags))["id"]
+                self.revise(1, after)
+                self.assertEqual(self.store.get(self.key)["tags"], keep)
+                self.assertEqual(revisions.read_version(self.store, "default", self.key, 1)["tags"], tags)
+
+    def test_schedule_echoes_must_describe_one_task(self):
+        tags = ["每日提醒", "08:15", "巡检"]
+        heading = "甲每日 08:15 巡检机房"
+        old = "甲每天 08:15 负责机房巡检。\n\n- 任务：巡检\n- 时间：08:15"
+        new = ("甲仅在 2026-12-23（本周三）10:00 巡检机房一次；原每日 08:15 巡检安排已取消。"
+               "\n\n- 任务：巡检\n- 频次：仅一次\n- 时间：10:00")
+        for title, body, keep in (
+            (heading, old, ["巡检"]),
+            (heading + "，08:15 集合", old, tags),
+            (heading, old + "\n- 时间：08:15", tags),
+            (heading, old + "\n- 集合：08:15", tags),
+            (heading, old.replace("甲", "乙"), tags),
+        ):
+            with self.subTest(title=title, body=body):
+                self.key = self.store.save(dict(title=title, body=body, tags=tags))["id"]
+                self.revise(1, new, title="甲本周三 10:00 单次巡检机房")
+                self.assertEqual(self.store.get(self.key)["tags"], keep)
+
     def test_old_clock_also_used_by_a_current_event(self):
         self.key = self.store.save(dict(title="交班", body="每日 08:11 交班", tags=["每日提醒", "08:11"]))["id"]
         body = "原每日 08:11 交班已取消。每周三 10:25 交班。补录时间：08:11。"

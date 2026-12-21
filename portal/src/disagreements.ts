@@ -3,6 +3,55 @@ import type {Entry} from './memory-data'
 export type Finding = {peer:Entry; kind:'conflict'|'scope'|'check'; rule:string}
 type Claim = {subject:string; scope:string; period:string; property:string; value:string; unit:string}
 
+// Titles can narrow a rule, but ordinary titles need not match. Compare only
+// complete, recognized qualifiers. Mixed or partial qualifiers require review.
+type Limit = {axis:string; first:number; last:number} | {axis:string; name:string}
+function titleLimit(title:string):Limit|undefined {
+  const text=title.normalize('NFKC').replace(/\s/g,'').replace(/(?:规定|要求|规则|专用|适用)$/,'')
+  const month=/^(?:(\d{4})年)?(0?[1-9]|1[0-2])月$/.exec(text)
+  if (month) {
+    const id=Number(month[1]??0)*12+Number(month[2])
+    return {axis:month[1]?'year-month':'month',first:id,last:id}
+  }
+  const days=/^(?:周|星期)([一二三四五六日天])(?:[至到~—-](?:周|星期)?([一二三四五六日天]))?$/.exec(text)
+  if (days) {
+    const index=(d:string)=>'一二三四五六日'.indexOf(d==='天'?'日':d)
+    const first=index(days[1]),last=index(days[2]??days[1])
+    if (first<=last) return {axis:'weekday',first,last}
+  }
+  if (/^(管理员|访客|普通用户|普通成员|组长|店长|员工|外包人员|承包商|读者|编辑者)$/.test(text))
+    return {axis:'role',name:text}
+  const group=/^([\p{L}\d-]+)(客户|门店|分店|分公司|仓库|厂区)$/u.exec(text)
+  if (group && !/全体|所有|部分|全部|指定|各|其他|与|和|及|或|仅|限定|[年月周]/.test(text))
+    return {axis:group[2],name:text}
+  const time=/年|月|季度|周|星期|工作日|节假日|日期|期间|时段|[0-9]日|\d[-/.]\d|班次|白班|夜班/
+  const scope=/仅|限于|限定|适用|专用|面向|针对|角色|客户|用户|会员|成员|人员|员工|访客|管理员|门店|分店|分部|分公司|仓库|厂区|区域|地区|团队|部门|【|\[/
+  if (time.test(title) || scope.test(title))
+    return {axis:'unknown',name:text}
+}
+
+function compareLimits(a?:Limit,b?:Limit) {
+  if (!a && !b) return 'same'
+  if (!a || !b || a.axis!==b.axis || a.axis==='unknown') return 'unclear'
+  if ('name' in a && 'name' in b) return a.name===b.name?'same':'apart'
+  if ('first' in a && 'first' in b) {
+    if (a.last<b.first || b.last<a.first) return 'apart'
+    if (a.first===b.first && a.last===b.last) return 'same'
+  }
+  return 'unclear'
+}
+
+// The grammar admits nine integer and three fractional digits. Even days
+// converted to thousandths of a minute stay within Number.MAX_SAFE_INTEGER.
+function quantity(value:string,unit:string) {
+  const minutes=unit==='天'?1440:unit==='小时'?60:unit==='分钟'?1:0
+  if (value.includes(':')) return {value,unit}
+  if (!minutes) return {value:String(Number(value)),unit}
+  const [whole,fraction='']=value.split('.')
+  const scaled=Number(whole)*1000+Number(fraction.padEnd(3,'0'))
+  return {value:String(scaled*minutes),unit:'分钟'}
+}
+
 // Parse only a whole, short publication. A search snippet can omit an exception.
 function claim(row:Entry):Claim|undefined {
   const body=row.body ?? row.excerpt ?? ''
@@ -42,9 +91,7 @@ function claim(row:Entry):Claim|undefined {
   if (operation) {
     const [,object,bound,verb,value,unit]=operation
     // Normalize durations, not calendar dates or business days.
-    const minutes=unit==='天'?1440:unit==='小时'?60:unit==='分钟'?1:0
-    return {...base,subject:(subject+object).trim(),property:bound+verb,
-      value:String(Number(value)*(minutes||1)),unit:minutes?'分钟':unit}
+    return {...base,subject:(subject+object).trim(),property:bound+verb,...quantity(value,unit)}
   }
   const numeric=/^(.{0,60}?)(上限|限额|下限|额度|标准|截止时间|保留期|保留天数|期限|最长|最多|不得超过|不超过|至少|最低|最高)(?:为|是|:|=)?\s*(\d{1,9}(?:\.\d{1,3})?(?::\d\d)?)\s*(元(?:\/人|\/天|\/晚)?|天|日|小时|分钟|人|次|份|%|GB|MB|点)?$/.exec(text)
   if (numeric) {
@@ -52,7 +99,7 @@ function claim(row:Entry):Claim|undefined {
     const name=(subject+object).trim()
     if (!name) return
     const property=/^(限额|不得超过|不超过|最多|最高)$/.test(key)?'上限':/^(至少|最低)$/.test(key)?'下限':key
-    return {...base,subject:name,property,value:value.includes(':')?value:String(Number(value)),unit:unit||''}
+    return {...base,subject:name,property,...quantity(value,unit||'')}
   }
   const permit=/^(.{0,60}?)(禁止|不允许|不得|严禁|允许|可以|必须|无需)(.{1,60})$/.exec(text)
   if (permit) {
@@ -70,6 +117,8 @@ export function findings(space:string, entries:Entry[], snippets=false) {
   const rows=entries.filter(r=>r.space===space && r.provenance?.space===space && r.provenance.entry===r.id &&
     Number.isSafeInteger(r.provenance.revision) && r.provenance.revision>0)
   const facts=rows.map(row=>snippets?undefined:claim(row))
+  const limits=rows.map(row=>titleLimit(row.title))
+  const once=rows.map(row=>/仅此一次|只此一次|仅限本次|仅本次|仅这一次|限本次|本次特许|一次性例外|仅限一次/.test(row.title+' '+(row.body??row.excerpt??'')))
   function add(a:Entry,b:Entry,kind:Finding['kind'],rule:string) {
     const set=result.get(a.id)??[]
     set.push({peer:b,kind,rule})
@@ -77,13 +126,15 @@ export function findings(space:string, entries:Entry[], snippets=false) {
   }
   for (let i=0;i<rows.length;i++) for(let j=i+1;j<rows.length;j++){
     const a=rows[i],b=rows[j],x=facts[i],y=facts[j]
-    if (a.id===b.id) continue
+    if (a.id===b.id || once[i] || once[j]) continue
+    const limit=compareLimits(limits[i],limits[j])
+    if (limit==='apart') continue
     const marked=(l:Entry,r:Entry)=>l.conflictsWith?.some(ref=>ref.id===r.id && ref.revision===r.provenance?.revision)
     if (a.effective_at && b.effective_at && Date.parse(a.effective_at)!==Date.parse(b.effective_at)) continue
     if (x && y && x.subject===y.subject && x.property===y.property && x.unit===y.unit) {
       if (x.value===y.value || (x.scope && y.scope && x.scope!==y.scope) ||
           (x.period && y.period && x.period!==y.period)) continue
-      const kind=x.scope && y.scope && x.period===y.period && !!a.effective_at===!!b.effective_at?'conflict':'scope'
+      const kind=limit==='same' && x.scope && y.scope && x.period===y.period && !!a.effective_at===!!b.effective_at?'conflict':'scope'
       const rule=[x.subject,x.property,x.scope===y.scope?x.scope:'',x.period===y.period?x.period:''].filter(Boolean).join(' · ')
       add(a,b,kind,rule);add(b,a,kind,rule)
     } else if (marked(a,b)||marked(b,a)) {

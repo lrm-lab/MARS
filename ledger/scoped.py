@@ -14,7 +14,7 @@ from time import monotonic, time
 from urllib.parse import parse_qs, urlencode, urlsplit
 import uuid
 
-from . import agent_invites, app_evidence, hosted_graph, hosted_search, personal_devices, published_pairing, revisions
+from . import documents, agent_invites, app_evidence, hosted_graph, hosted_search, personal_devices, published_pairing, revisions
 from .browser_spaces import ApplicationChanged, BrowserSpaces, PERSONAL_SPACES, SCHEMA as BROWSER_SPACE_SCHEMA
 from .coforge_app import APP_PREFIX, MANIFEST_PATH, manifest
 from .coforge_identity import (
@@ -49,7 +49,7 @@ PRIVATE_MANIFEST_ROUTE = re.compile(r"/v1/spaces/([a-f0-9-]{36})/private-memory/
 MCP_ROUTE = re.compile(r"/v1/spaces/([a-f0-9-]{36})/mcp")
 GRAPH_ROUTE = re.compile(r"/spaces/([a-f0-9-]{36})/graph")
 BROWSER_SPACES_ROUTE = re.compile(PERSONAL_SPACES
-                                  + r"(?:/([a-f0-9-]{36})/(default|dm-agents|clients|entries|members|publications|applications|agent-invites|graph|overview|personal-overview)(?:/([a-f0-9-]{36}))?)?")
+                                  + r"(?:/([a-f0-9-]{36})/(default|dm-agents|clients|entries|members|publications|applications|agent-invites|graph|overview|documents|personal-overview)(?:/([a-f0-9-]{36}))?)?")
 ENTRY_FIELDS = {"title", "body", "kind", "tags", "pinned"}
 SPACE_ROLES = {
     "user": {"read", "write"},
@@ -400,6 +400,7 @@ class SpaceCatalog:
         with store.connect() as db:
             db.executescript(MIRROR_SCHEMA)
             db.executescript(PUBLICATION_SCHEMA)
+            db.executescript(documents.SCHEMA)
         return store
 
     @lru_cache(maxsize=128)
@@ -960,7 +961,15 @@ class ScopedHandler(JsonHandler):
             params = parse_qs(raw_query, keep_blank_values=True, max_num_fields=6)
             if {"return_to", "retry_to", "error"} & params.keys() or any(len(values) != 1 for values in params.values()):
                 raise LoginDenied("Invalid CoForge callback")
-            session, target = login.finish(cookie, params.get("state", [None])[0], params.get("code", [None])[0])
+
+            def owns_documents(profile, space):
+                viewer = BrowserSpaces(self.server.catalog, login.verifier.issuer, profile)
+                with closing(self.server.catalog.connect()) as db:
+                    row = viewer.accessible(db, space).fetchone()
+                    return row is not None and row["kind"] == "user" and row["owns"]
+
+            session, target = login.finish(cookie, params.get("state", [None])[0],
+                                           params.get("code", [None])[0], owns_documents=owns_documents)
             self.result(303, {}, headers={"Location": target or self.login_destination, "Set-Cookie": session})
         elif self.command == "GET" and path == LOGIN and (not raw_query or self.login_destination == "/app/"):
             params = parse_qs(raw_query, keep_blank_values=True, strict_parsing=True, max_num_fields=1)
@@ -1037,7 +1046,22 @@ class ScopedHandler(JsonHandler):
                 raise ValueError("Expected device confirmation")
             self.result(200, login.connections.browser(viewer, payload))
             return
-        if resource == "personal-overview" and self.command == "GET" and not child:
+        if resource == "documents" and self.command in ("GET", "POST"):
+            if not expected or not member:
+                raise RequestError(412, "Expected the current user and workspace")
+            payload = None
+            if self.command == "POST":
+                payload = self.read_memory()
+                if not isinstance(payload, dict):
+                    raise ValueError("Invalid document request")
+
+            def verify_owner():
+                current = login.current(self.headers.get("Cookie", ""))
+                if (current["workspace_id"], current["sub"]) != (expected, member):
+                    raise RequestError(412, "The active account has changed")
+
+            data = documents.handle(viewer, space, child, raw_query, payload, verify_owner)
+        elif resource == "personal-overview" and self.command == "GET" and not child:
             from .personal_overview import read
             if not expected or not member:
                 raise RequestError(412, "Expected the current user and workspace")

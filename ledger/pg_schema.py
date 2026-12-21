@@ -1,7 +1,7 @@
 """Hosted PostgreSQL layout. A space schema mirrors one scoped SQLite store."""
 from psycopg import sql
 
-from . import scoped, store
+from . import documents, scoped, store
 
 CATALOG = "mars_catalog"
 VERSION = 1
@@ -29,7 +29,7 @@ SPACE_DDL = (store.SCHEMA.split("CREATE VIRTUAL TABLE")[0].replace(
     "INSERT OR IGNORE INTO spaces (id, name) VALUES ('default','个人空间');", ""
 ) + """
 ALTER TABLE entries ADD COLUMN event_time TEXT NOT NULL DEFAULT '';
-""" + scoped.REQUEST_SCHEMA + scoped.MIRROR_SCHEMA + scoped.PUBLICATION_SCHEMA
+""" + scoped.REQUEST_SCHEMA + scoped.MIRROR_SCHEMA + scoped.PUBLICATION_SCHEMA + documents.SCHEMA
 ).replace(" INTEGER", " BIGINT").replace(" REAL", " DOUBLE PRECISION").replace(
     "origin TEXT REFERENCES entries(id) ON DELETE SET NULL",
     "origin TEXT REFERENCES entries(id) ON DELETE SET NULL DEFERRABLE INITIALLY DEFERRED"

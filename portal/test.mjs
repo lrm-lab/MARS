@@ -35,7 +35,7 @@ async function check(width, colorScheme) {
   const errors = [], writes = [], reads = []
   let status = 401, user = 'Morgan', items = [group, other], entryStatus = 200
   const mine = {...group,kind:'user',name:'My notes',space:'10000000-0000-4000-8000-000000000003'}
-  let delay, deniedReads=0, denied=false, personalReads=0, conflicts=0
+  let library=null, delay, deniedReads=0, denied=false, personalReads=0, conflicts=0
   page.on('pageerror', e => errors.push(e.message))
   await page.route('**/*', async route => {
     const req = route.request()
@@ -68,13 +68,19 @@ async function check(width, colorScheme) {
           return route.fulfill({status:409,json:{}})
         }
         if (new URL(req.url()).searchParams.get('order')!=='recent') errors.push('wrong recent order')
-        return route.fulfill({json:{space:mine.space,counts:{memories:0,topics:null,threads:null,library:null},
+        return route.fulfill({json:{space:mine.space,counts:{memories:0,topics:null,threads:null,library},
           items:[],sources:[],next_offset:null}})
       }
       if (path === root+'/'+group.space+'/overview' && denied) {
         deniedReads++
         return route.fulfill({status:404,json:{}})
       }
+      if (path===root+'/'+other.space+'/documents' && new URL(req.url()).search==='?capability=1')
+        return route.fulfill({status:404,json:{}})
+      if (path===root+'/'+mine.space+'/documents' && new URL(req.url()).search==='?capability=1')
+        return route.fulfill({json:{space:mine.space,counts:{library}}})
+      if (path===root+'/'+mine.space+'/documents' && library===0)
+        return route.fulfill({json:{total_documents:0,items:[],next_offset:null}})
       const target = items.find(s=>path===root+'/'+s.space+'/overview')
       if (target) return route.fulfill({json:{
         space:target.space,total:0,items:[],source:'mars-publication',graph:'disabled',entities:null,edges:null}})
@@ -115,6 +121,44 @@ async function check(width, colorScheme) {
   await show('Engineering · Morgan')
   await page.getByRole('button',{name:'Sign out'}).click()
   await show('Sign in to view your spaces')
+  const documents=app+'#/w/'+workspace+'/'+mine.space+'/documents'
+  const initialReads=reads.length
+  for(const bad of [documents+'?q=x',documents+'?entry='+mine.space+'&revision=1',documents+'#x',
+                    documents+'/',documents+'/extra',documents.replace(mine.space,'bad')]){
+    await page.goto('about:blank')
+    await page.goto(bad)
+    await show('Invalid link')
+    assert.equal(await page.locator('a[href^="/coforge/login"]').count(),0)
+  }
+  items=[mine,other]
+  library=0
+  await page.goto(documents)
+  await show('Sign in to view your spaces')
+  assert.equal(await page.locator('main a').getAttribute('href'),'/coforge/login?return_to='+encodeURIComponent(documents.slice(site.length)))
+  await page.locator('main a').click()
+  await page.locator('.doc-empty').waitFor()
+  assert.equal(page.url(),documents)
+  await page.goto('about:blank')
+  await page.goto(documents.replace(mine.space,other.space))
+  await show('Personal library unavailable or access denied')
+  await page.goto(documents)
+  await page.locator('.doc-empty').waitFor()
+  await page.reload()
+  await page.locator('.doc-empty').waitFor()
+  items=[other]
+  await page.reload()
+  await show('Personal library unavailable or access denied')
+  assert.equal(await page.locator('main a').getAttribute('href'),'/coforge/login?retry_to='+encodeURIComponent(documents.slice(site.length)))
+  assert.equal(await page.locator('.docs,.heading,.mem-list').count(),0)
+  items=[{...mine,owner:false}]
+  await page.reload()
+  await show('Personal library unavailable or access denied')
+  assert.equal(reads.length,initialReads)
+  assert.equal(personalReads,0)
+  console.log(width,colorScheme,'personal library login, refresh, lost ownership, malformed links passed')
+  library=null
+  status=401
+  await page.goto('about:blank')
   const overview=deep.replace(/memory$/, 'overview')
   items=[other]
   await page.goto(overview)
@@ -168,6 +212,42 @@ async function check(width, colorScheme) {
   assert.equal(personalReads,baseline+4)
   await page.getByRole('button',{name:'Retry',exact:true}).click()
   await show('No records')
+  const beforeDocuments=personalReads
+  await page.locator('nav a[href$="/documents"]').click()
+  await show('The personal library is unavailable in this space.')
+  assert.equal(await page.locator('.doc-add').count(),0)
+  assert.equal(personalReads,beforeDocuments)
+  library=0
+  await page.locator('nav a[href$="/overview"]').click()
+  await show('No records')
+  assert.deepEqual(await page.locator('.po .ov-metrics strong').allTextContents(),['0','0'])
+  const beforeLibrary=personalReads
+  await page.locator('.po .ov-metrics button').last().click()
+  await page.locator('.doc-empty').waitFor()
+  assert.equal(await page.locator('.doc-add').count(),1)
+  assert.equal(personalReads,beforeLibrary)
+  const beforeDraft=writes.length
+  const add=page.locator('.doc-add')
+  await add.click()
+  const draft=page.locator('.doc-action textarea')
+  const keep=page.getByRole('button',{name:'Keep editing'})
+  await draft.fill('Unsubmitted changes')
+  await page.keyboard.press('Escape')
+  await keep.click()
+  assert.equal(await draft.inputValue(),'Unsubmitted changes')
+  await page.locator('.doc-action button[type=button]').click()
+  await keep.waitFor()
+  await page.keyboard.press('Escape')
+  assert.equal(await draft.inputValue(),'Unsubmitted changes')
+  await page.getByRole('button',{name:'Back',exact:true}).click()
+  await page.getByRole('button',{name:'Discard changes'}).click()
+  await add.click()
+  assert.equal(await draft.inputValue(),'')
+  await page.keyboard.press('Escape')
+  await add.waitFor()
+  assert.equal(writes.length,beforeDraft)
+  await page.locator('nav a[href$="/overview"]').click()
+  await show('No records')
   await fits()
   await page.selectOption('#space',other.space)
   await show('No visible publications in this group yet.')
@@ -177,6 +257,7 @@ async function check(width, colorScheme) {
   await page.selectOption('#space',mine.space)
   await show('My notes · Morgan')
   assert.equal(await page.locator('nav a[href$="/overview"]').count(),0)
+  assert.equal(await page.locator('nav a[href$="/documents"]').count(),0)
   assert.equal(personalReads,previousPersonal)
   items=[group,other]
   console.log(width,colorScheme,'personal counts, unavailable collections and non-owner path passed')

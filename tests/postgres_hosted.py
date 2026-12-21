@@ -21,6 +21,7 @@ import hosted_dm_smoke
 import hosted_search_smoke
 import staging_private_smoke
 import staging_qa_smoke
+import documents_smoke
 import team_source_smoke
 import published_clients_smoke
 import personal_devices_smoke
@@ -164,7 +165,7 @@ class Contracts(unittest.TestCase):
 
 
 def add_contracts():
-    for suite in (first_device_smoke.FirstDevice, delegated_dm_smoke.DelegatedDM, hosted_dm_smoke.HostedDM, group_pairing_smoke.GroupPairing,
+    for suite in (documents_smoke.Documents, first_device_smoke.FirstDevice, delegated_dm_smoke.DelegatedDM, hosted_dm_smoke.HostedDM, group_pairing_smoke.GroupPairing,
                   agent_invites_smoke.Invitations, personal_devices_smoke.PersonalDevices,
                   staging_private_smoke.Trial, staging_qa_smoke.StagingQA, login.BrowserLoginSmoke, hosted_search_smoke.HostedSearch,
                   published_clients_smoke.PublishedClients, team_source_smoke.Choice, access.AccessSyncSmoke):

@@ -3,6 +3,7 @@ from contextlib import closing
 import re
 from urllib.parse import parse_qs
 
+from . import documents
 from .revisions import Conflict, version_number
 
 
@@ -24,6 +25,7 @@ def snapshot(store, source, offset, recent):
     args = [source] if source else []
     with store.connect() as db:
         db.execute("BEGIN")
+        library = documents.count(db)
         sources = [dict(row) for row in db.execute(f"""SELECT category AS source,count(*) AS count
             FROM ({CURRENT}) current_rows GROUP BY category ORDER BY category""")]
         rows = db.execute(f"""SELECT id,title,updated_at,pinned,category AS source
@@ -31,7 +33,7 @@ def snapshot(store, source, offset, recent):
                           (*args, PAGE + 1, offset)).fetchall()
         items = [dict(row, pinned=bool(row["pinned"]), version=version_number(db, row["id"]))
                  for row in rows[:PAGE]]
-    counts = dict(memories=sum(s["count"] for s in sources), topics=None, threads=None, library=None)
+    counts = dict(memories=sum(s["count"] for s in sources), topics=None, threads=None, library=library)
     return dict(counts=counts, sources=sources, items=items,
                 next_offset=offset + PAGE if len(rows) > PAGE else None)
 

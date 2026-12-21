@@ -26,7 +26,9 @@ OPAQUE = re.compile(r"[a-zA-Z0-9_-]{43}")
 # fragments (notably device codes), or arbitrary provider parameters.
 _ROUTE_ID = r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"
 GROUP_RETURN = re.compile(
-    rf"/app/#/(?:w/(?P<space_ws>{_ROUTE_ID})/{_ROUTE_ID}/(?:memory|overview|graph|access|clients)"
+    rf"/app/#/(?:w/(?P<space_ws>{_ROUTE_ID})/{_ROUTE_ID}/"
+    rf"(?:overview|access|clients|(?:memory|graph|timeline|library)"
+    rf"(?:\?entry={_ROUTE_ID}&revision=(?P<revision>[1-9][0-9]{{0,15}}))?)"
     rf"|join/(?P<join_ws>{_ROUTE_ID})/{_ROUTE_ID})"
 )
 FLOW_SECONDS = 300
@@ -87,6 +89,8 @@ class BrowserLogin:
         target = GROUP_RETURN.fullmatch(return_to) if return_to is not None else None
         if (return_to is not None or select_account) and not target:
             raise ValueError("Invalid group return path")
+        if target and target["revision"] and int(target["revision"]) > 2**53 - 1:
+            raise ValueError("Invalid publication revision")
         state = token_urlsafe(32)
         nonce = token_urlsafe(32)
         verifier = token_urlsafe(32)

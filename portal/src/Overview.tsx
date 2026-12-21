@@ -6,7 +6,7 @@ import './overview.css'
 type Row = {id:string; title:string; revision:number; effective_at?:string}
 type Entity = {id:string; title:string}
 type Edge = {a:string; b:string; relation:string; entry:string}
-type Summary = {space:string; total:number; items:Row[]; source:string; graph:'disabled'|'limited'|'ready'
+export type Summary = {space:string; total:number; items:Row[]; source:string; graph:'disabled'|'limited'|'ready'
   entities:Entity[]|null; edges:Edge[]|null}
 type View = 'recent'|'all'|'entities'|'facts'|'mentions'|'source'
 type Detail = {space:string; id:string; revision:number; body:string}
@@ -15,7 +15,7 @@ const dayKey = (date:Date) => [date.getFullYear(), String(date.getMonth()+1).pad
 const time = (iso:string) => new Date(iso).toLocaleString(undefined,{dateStyle:'medium',timeStyle:'short'})
 const pageSize = 8
 
-function validate(s:Summary, space:string) {
+export function validateSummary(s:Summary, space:string) {
   if (s.space!==space || s.source!=='mars-publication' || !Number.isSafeInteger(s.total) ||
       s.items.length!==Math.min(s.total,200) || !['disabled','limited','ready'].includes(s.graph)) throw Error()
   const ids = new Set(s.items.map(row=>row.id))
@@ -63,7 +63,7 @@ export default function Overview({user,space,request,t,denyGroup}:PanelProps & {
       try {
         const summary=await request<Summary>(url+'/overview',{signal})
         if (signal.aborted) return
-        validate(summary,space.space)
+        validateSummary(summary,space.space)
         // Old selections, entity labels and dates cannot survive a capability change.
         if (mode.current && mode.current!==summary.graph) throw new ApiError(409)
         mode.current=summary.graph
@@ -78,7 +78,7 @@ export default function Overview({user,space,request,t,denyGroup}:PanelProps & {
             catch (e) {
               if (signal.aborted || !(e instanceof ApiError) || e.status!==404) throw e
               setData(undefined); setBody(undefined)
-              validate(await request<Summary>(url+'/overview',{signal}),space.space)
+              validateSummary(await request<Summary>(url+'/overview',{signal}),space.space)
               throw new ApiError(409)
             }
           }

@@ -147,6 +147,22 @@ async function checkClocks() {
   const id=(await east.locator('.kg-focus small').innerText()).split(' · ')[1]
   assert.ok(id)
   await update('更正',2)
+  // Native hash edits can reuse the default history key in the same tab.
+  const tab=await browser.newPage(mobile)
+  try {
+    const path='/w/workspace-a/'+group+'/graph?entry='+id+'&revision='
+    await tab.goto(base+'/app/#'+path+'1')
+    const expired=tab.locator('.hg [role=alert]')
+    const current=tab.locator('.kg-body').filter({hasText:'April'})
+    await expired.waitFor()
+    await tab.evaluate(hash=>{location.hash=hash},path+'2')
+    await current.waitFor()
+    await tab.goBack()
+    await expired.waitFor()
+    assert.equal(await tab.locator('.kg-body,.kg-map').count(),0)
+    await tab.goForward()
+    await current.waitFor()
+  } finally { await tab.close() }
   async function refresh(){
     await east.evaluate(()=>window.dispatchEvent(new Event('focus')))
     await east.getByRole('alert').waitFor()

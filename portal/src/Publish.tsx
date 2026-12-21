@@ -180,7 +180,7 @@ export default function Publish({ path, request, t, denied, close }: Props) {
             ? localInstant(preview.event_time,t)+' · '+zone
             : t('未确认，本版不保留之前的时间','Unconfirmed. This version clears any previous time.')}</p>}
           {preview.change_kind && <p>{preview.change_kind==='correction'?t('当时记录有误','Correction'):t('后来发生变化','Later change')}
-            {' · '}{preview.effective_at?localInstant(preview.effective_at,t):t('生效时间未确认','Effective time unconfirmed')}</p>}
+            {' · '}{preview.effective_at?t('生效','Effective')+' '+localInstant(preview.effective_at,t):t('生效时间未确认','Effective time unconfirmed')}</p>}
           {preview.references && <p>{t('同组依据','Group sources')} · {preview.references.length}</p>}
           {preview.needs_review && <div role="status" className="pub-alert">
             <strong>{t('间接依据待复核','Check indirect evidence')} · {preview.review_depth} {t('层','hops')}</strong>
@@ -213,7 +213,7 @@ export default function Publish({ path, request, t, denied, close }: Props) {
               <summary>v{v.version} · {v.state==='current' ? t('当前','Current') : t('历史','Historical')} · {v.title}</summary>
               <p className="mem-body">{v.body}</p><small>{t('记录于','Recorded')} {v.recorded_from} {v.reason}</small>
               {v.change_kind && <p>{v.change_kind==='correction'?t('当时记录有误','Correction'):t('后来发生变化','Later change')}
-                {v.effective_at && ' · '+localInstant(v.effective_at,t)}</p>}
+                {v.effective_at && ' · '+t('生效','Effective')+' '+localInstant(v.effective_at,t)}</p>}
               {v.ended_by && <p>{t('结束原因','Ended because')} · {v.ended_by.reason}</p>}
               {v.references?.map(r=><p key={r.entry}>{r.entry} · v{r.revision}</p>)}
             </details>)}

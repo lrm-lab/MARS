@@ -1,3 +1,4 @@
+import {versionRecorded} from './localInstant'
 import {useEffect,useLayoutEffect,useRef,useState} from 'react'
 import {Link,useLocation,useNavigate} from 'react-router'
 import {ArrowLeft,ArrowUpRight,BookOpen,CalendarDays,ChevronRight,Folder,Network,RefreshCw,Search} from 'lucide-react'
@@ -155,7 +156,7 @@ function Browser(props:Props & {base:string}) {
   const times=(r:Publication)=><dl className="pub-times">
     <div><dt>{t('发生','Event')}</dt><dd>{format(r.event_time)}</dd></div>
     <div><dt>{t('首次录入','First recorded')}</dt><dd>{format(r.recorded_at)}</dd></div>
-    <div><dt>{t('当前版生效','Current version effective')}</dt><dd>{format(r.effective_at)}</dd></div>
+    <div><dt>{versionRecorded(t)}</dt><dd>{format(r.effective_at)}</dd></div>
   </dl>
   if(selected) return <section className="pub-index">
     <div className="pub-top">{exit}{retry}</div>
@@ -245,7 +246,7 @@ function Browser(props:Props & {base:string}) {
           }}>
             <span><strong>{r.title}</strong><small>v{r.revision} · {r.id.slice(0,8)}</small></span>
             {r.relations.size>0 && <span className="pub-rel">{[...r.relations][0]}{r.relations.size>1?' +'+(r.relations.size-1):''}</span>}
-            <span className="pub-stamp">{t('小组发布','Group publication')} · {t('当前版生效','Effective')} {format(r.effective_at)}</span>
+            <span className="pub-stamp">{t('小组发布','Group publication')} · {versionRecorded(t)} {format(r.effective_at)}</span>
             <ChevronRight size={18}/>
           </button>
         </div>)}

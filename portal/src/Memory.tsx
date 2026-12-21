@@ -1,7 +1,7 @@
 import {PublicationReview,warning} from './PublicationReview'
 import {findings} from './disagreements'
 import {ReferenceLink} from './ReferenceLink'
-import {localInstant} from './localInstant'
+import {localInstant, versionRecorded} from './localInstant'
 import {NoteAccess} from './NoteAccess'
 import {useEffect, useLayoutEffect, useMemo, useRef, useState} from 'react'
 import {Link, useLocation, useNavigate} from 'react-router'
@@ -212,9 +212,7 @@ function Browser(props:Props) {
   const source=detail?.source==='coforge-dm' ? sourceLabel(detail,t) : agentSource || detail?.source || t('个人记忆','Private memory')
   const revision=detail?.provenance?.revision ?? detail?.version
   const date=detail && stamp(detail,summary)
-  // Graph overview dates come from updated_at, not the declared effective time.
-  const dateLabel=(entry:Entry)=>entry.change_kind?t('本版记录于','Recorded'):
-    shared?t('当前版生效','Effective'):t('更新','Updated')
+  const dateLabel=shared?versionRecorded(t):t('更新','Updated')
   const filters=options && <MemoryFilters options={options} summary={summary} shared={shared} t={t} q={filter.q}
     filter={facet} change={change} search={q=>search(q)}/>
   const controls=!error && !!page?.items.length && !!(filter.q || !shared || summary)
@@ -266,7 +264,7 @@ function Browser(props:Props) {
                <strong>{row.title}</strong>
                <span>{row.excerpt}</span>
                <small>{sourceLabel(row,t)}{version!=null && <b>v{version}</b>}
-                 {when && <time dateTime={when}>{dateLabel(row)} · {day(when)}</time>}
+                 {when && <time dateTime={when}>{dateLabel} · {day(when)}</time>}
                  {shared && <em>{warning(row,alerts.get(row.id),t)}</em>}
                  {shared && <code>{row.id.slice(0,8)}</code>}</small>
                <ChevronRight size={16} aria-hidden/>
@@ -300,7 +298,7 @@ function Browser(props:Props) {
           <dl>
             <dt>{t('范围','Scope')}</dt><dd>{space.name} · {shared?t('获授权的小组读者','Authorized readers'):label}</dd>
             <dt>{t('出处','Source')}</dt><dd>{shared?t('小组发布记录','Group publication'):source}</dd>
-            {date && <><dt>{dateLabel(detail)}</dt><dd><time dateTime={date}>{localInstant(date,t)}</time></dd></>}
+            {date && <><dt>{dateLabel}</dt><dd><time dateTime={date}>{localInstant(date,t)}</time></dd></>}
             {shared && <><dt>{t('空间 ID','Space ID')}</dt><dd>{detail.provenance?.space}</dd></>}
             <dt>{t('记录','Entry')}</dt><dd>{detail.id}</dd>
             {!shared && detail.origin && <><dt>{t('原文','Origin')}</dt><dd>{detail.origin} {detail.origin_message}</dd></>}

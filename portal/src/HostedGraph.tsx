@@ -1,3 +1,4 @@
+import {versionRecorded} from './localInstant'
 import {useEffect, useLayoutEffect, useMemo, useRef, useState} from 'react'
 import {Link, useLocation, useNavigate} from 'react-router'
 import {ArrowLeft, ArrowUpRight, ChevronRight, Search, SlidersHorizontal} from 'lucide-react'
@@ -170,7 +171,7 @@ function Explorer(props:Props) {
     return <div className="group-clocks" title={zone}>
       <span>{filter.axis==='event'?event:recorded}</span>
       <span>{filter.axis==='event'?recorded:event}</span>
-      <span>{t('当前版生效','Current version effective')} · {localTime(s.effective_at)}</span>
+      <span>{versionRecorded(t)} · {localTime(s.effective_at)}</span>
     </div>
   }
   const hint=t('查询实体、关系或发布内容','Find entities, relations or publications')
@@ -213,7 +214,7 @@ function Explorer(props:Props) {
     </div>
     <small className="hg-note">{zone} · {t('截至当地当日结束，仅看当前发布版。','Through local end of day. Current publications only.')}{' '}
       {filter.axis==='event'?t('按发生时间可见补录，选日期后排除未确认时间。','Includes late entries. A date excludes unconfirmed events.')
-        :t('当前版在截止日后才生效的记录不显示，不回放旧版。','Versions effective after the cutoff are excluded. Earlier versions are not replayed.')}</small>
+        :t('本版记录时间晚于截止日的内容不显示，不回放旧版。','Versions recorded after the cutoff are excluded. Earlier versions are not replayed.')}</small>
     {error && <GroupWatch {...props}/>}
     {error?<p role="alert">{failedAt.partial
       ? t('仅加载前 16 页，未能定位该版本。请缩小查询范围。','Only the first 16 pages loaded. Version not located. Narrow the search.')

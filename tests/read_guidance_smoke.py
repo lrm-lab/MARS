@@ -121,6 +121,9 @@ class ReadGuidance(unittest.TestCase):
                 self.assertEqual(read["version"]["minimum"], 1)
                 self.assertIn("never revision or 0", read["version"]["description"])
                 self.assertIn("expected_body_length", revise)
+                self.assertEqual(revise["tags"]["maxItems"], 20)
+                self.assertIn("only when requested", revise["tags"]["description"])
+                self.assertIn("Omit cancelled details", specs["ledger_read"]["description"])
                 for name in ("ledger_remember", "ledger_revise"):
                     self.assertIn("Omit origin and origin_message", specs[name]["description"])
                     self.assertIn("record ID in this Space", fields[name]["origin"]["description"])

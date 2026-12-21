@@ -210,6 +210,47 @@ def _slots(text):
             for value in _TIME.findall(text or "")]
 
 
+# Only for comparing inherited tags. Never strip evidence from stored text or
+# change the turn guard's interpretation of a write.
+_ENDED_CLOCK = _note(
+    rf"原(?:来|有)?的?[ \t]*(?:{_RATE}[ \t]*)?{_TIME.pattern}[ \t]*的?"
+    r"(?:(?!仍|未|不|另|和|若|或|及|但|已)[\u4e00-\u9fff]){0,8}已(?:经)?(?:取消|停止)"
+)
+_RATE_TAG = re.compile(
+    r"(?:每天|每日|每周|每月|仅一次|只(?:执行)?一次|单次|一次性)(?:任务|提醒|安排|日程|计划)?"
+    r"|(?:daily|weekly|monthly|one[- ]off)(?: task| reminder)?", re.I)
+_TAG_CLOCK = re.compile(r"(?<!\d)([01]?\d|2[0-3])[:：]([0-5]\d)(?!\d)")
+
+
+def _tag_evidence(text):
+    active = _ENDED_CLOCK.sub("", text)
+    facts = _current(active)
+    clocks = {(int(hour), minute) for hour, minute in _TAG_CLOCK.findall(facts)}
+    rates = frequencies(active)
+    if re.search(r"单次(?:任务|提醒|安排|日程|计划|执行)", facts):
+        rates.add("once")
+    return clocks, rates
+
+
+def inherited_tags(labels, previous, current):
+    """Drop only whole schedule labels contradicted by a replacement schedule."""
+    if previous == current or not any(_TAG_CLOCK.fullmatch(t) or _RATE_TAG.fullmatch(t) for t in labels):
+        return labels
+    old_times, old_rates = _tag_evidence(previous)
+    new_times, new_rates = _tag_evidence(current)
+    kept = []
+    for tag in labels:
+        clock = _TAG_CLOCK.fullmatch(tag)
+        if clock and new_times and (int(clock[1]), clock[2]) in old_times - new_times:
+            continue
+        if new_rates and _RATE_TAG.fullmatch(tag):
+            rates = {"once"} if tag.startswith("单次") else frequencies(tag)
+            if rates and rates <= old_rates - new_rates:
+                continue
+        kept.append(tag)
+    return kept
+
+
 def local_intent(prompt):
     """Only for the lifetime of one active turn. Never send slots to a host or log."""
     if not isinstance(prompt, str) or not prompt.strip():

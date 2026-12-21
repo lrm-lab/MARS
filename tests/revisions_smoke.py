@@ -76,6 +76,75 @@ class RevisionTest(unittest.TestCase):
         with self.assertRaises(KeyError):
             self.revise(4,"test")
 
+    def test_implicit_tag_cleanup_and_history(self):
+        labels = ["监测", "周一", "07:13", "仅一次", "每日报表"]
+        self.key = self.store.save(dict(title="监测", body="周一 07:13 仅一次", tags=labels))["id"]
+        self.revise(1, "周一 16:48 仅一次")
+        current = [t for t in labels if t != "07:13"]
+        self.assertEqual(self.store.get(self.key)["tags"], current)
+        self.assertFalse(self.store.search(query="07:13")["items"])
+        self.assertEqual(self.store.search(query="监测")["items"][0]["tags"], current)
+        self.assertEqual(revisions.read_version(self.store, "default", self.key, 1)["tags"], labels)
+        self.revise(2, "每周一 16:48 执行")
+        self.assertEqual(self.store.get(self.key)["tags"], [t for t in current if t != "仅一次"])
+        self.assertEqual(revisions.read_version(self.store, "default", self.key, 2)["tags"], current)
+
+    def test_cancelled_explanation_remains_verbatim(self):
+        self.key = self.store.save(dict(title="每日 13:20 交接", body="每天 13:20 交接",
+                                        tags=["交接", "每日任务", "13:20", "每日任务看板"]))["id"]
+        body = "仅周三 14:30 交接一次；原每日 13:20 交接安排已取消。"
+        self.revise(1, body, title="交接")
+        row = self.store.get(self.key)
+        self.assertEqual(row["body"], body)
+        self.assertEqual(row["tags"], ["交接", "每日任务看板"])
+        self.assertEqual(self.store.search(query="13:20")["items"][0]["id"], self.key)
+
+    def test_keep_valid_ambiguous_and_unrelated_tags(self):
+        labels = ["09:10", "每日任务", "展览", "13:45", "每周", "每月计划", "10:10 组"]
+        self.key = self.store.save(dict(title="展览", body="每天 09:10 点名，每周二 10:10 巡检", tags=labels))["id"]
+        self.revise(1, "每日 9：10 点名，每周二 11:00 巡检")
+        self.assertEqual(self.store.get(self.key)["tags"], labels)
+        self.assertEqual(self.store.search(query="10:10 组")["items"][0]["tags"], labels)
+        self.revise(2, "每天 09:10 点名，另有一次性纸杯")
+        self.assertEqual(self.store.get(self.key)["tags"], [t for t in labels if t != "每周"])
+        self.revise(3, "时间待定，是否取消尚未确定")
+        self.assertEqual(self.store.get(self.key)["tags"], [t for t in labels if t != "每周"])
+
+    def test_old_clock_also_used_by_a_current_event(self):
+        self.key = self.store.save(dict(title="交班", body="每日 08:11 交班", tags=["每日提醒", "08:11"]))["id"]
+        body = "原每日 08:11 交班已取消。每周三 10:25 交班。补录时间：08:11。"
+        self.revise(1, body)
+        self.assertEqual(self.store.get(self.key)["tags"], ["08:11"])
+
+    def test_explicit_tags_conflict_and_withdrawal(self):
+        self.key = self.store.save(dict(title="周报", body="每天 14:33", tags=["14:33", "每天"]))["id"]
+        explicit = ["14:33", "每天", "案卷"]
+        self.revise(1, "周五 15:00 仅一次", tags=explicit + ["案卷"])
+        self.assertEqual(self.store.get(self.key)["tags"], explicit)
+        with self.assertRaises(revisions.Conflict):
+            self.revise(1, "旧请求", tags=[])
+        with self.assertRaises(ValueError):
+            self.revise(2, tags=[])
+        self.assertEqual(self.store.get(self.key)["version"], 2)
+        self.revise(2)
+        self.assertFalse(self.store.search(query="案卷")["items"])
+        self.assertEqual(revisions.read_version(self.store, "default", self.key, 2)["tags"], explicit)
+
+    def test_invalid_tags_and_scoped_requests_never_change_head(self):
+        for labels in [None, {}, "tag", [None], [" "], ["x" * 61], ["a"] * 21]:
+            with self.assertRaises(ValueError):
+                self.revise(1, "变更", tags=labels)
+        data = dict(action="correct", body="变更", expected_version=1, reason="更正", tags=["项目"])
+        with self.assertRaises(ValueError):
+            revisions.revise(self.store, "default", self.key, data, client="space", scoped=True)
+        with self.assertRaises(ValueError):
+            revisions.revision_input(dict(data, expected_version="a" * 64), private=True)
+        self.store.save_space(dict(id="other", name="Other"))
+        with self.assertRaises(KeyError):
+            revisions.revise(self.store, "other", self.key, data, client="codex")
+        self.assertEqual(self.store.get(self.key)["version"], 1)
+        self.assertFalse(self.store.versions(self.key))
+
     def test_concurrent(self):
         def write(text):
             try:

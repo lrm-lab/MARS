@@ -36,6 +36,7 @@ SOURCE_FIELDS = {
 SOURCE_HELP = (" Omit origin and origin_message without verified IDs. Use only an existing record ID in this Space "
                "for origin, never user or codex. Use origin_message only for a verified message ID in that thread.")
 CURRENT = (" For the current or final state, omit include_history and version. Do not look up or report old values. "
+           "Answer only what was asked. Omit cancelled details even in notes unless requested. "
            "Use history only when explicitly requested.")
 SEARCH_FIELDS = {
     "query": TEXT,
@@ -78,7 +79,13 @@ def listing():
         }
         revise += " Requires revision access. Private IDs change on edit. Search again for the current ID."
     else:
-        revision.update(SOURCE_FIELDS, expected_body_length=POSITIVE_INT)
+        revision.update(SOURCE_FIELDS, expected_body_length=POSITIVE_INT, tags={
+            "type": "array", "maxItems": 20, "items": {**TEXT, "minLength": 1, "maxLength": 60},
+            "description": "Correction only. Replace the full tag list only when requested. Keep relevant topics "
+                           "and explicit user labels. Otherwise omit tags, never send an empty placeholder.",
+        })
+        revise += (" Keep the current arrangement in the body and change details in reason unless the user "
+                   "asks to retain them. Omit tags unless asked to set or preserve specific labels.")
         revise += " Only corrections accept source fields. Never cite the edited record itself." + SOURCE_HELP
         tools = {
             "ledger_search": (

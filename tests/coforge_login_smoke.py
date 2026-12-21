@@ -194,7 +194,9 @@ class BrowserLoginSmoke(unittest.TestCase):
         from deploy.hosted import HostedHandler
         workspace, group = str(uuid4()), str(uuid4())
         prefix = f"/app/#/w/{workspace}/{group}/"
-        targets = [prefix + page for page in ("memory", "access", "clients", "graph", "overview")]
+        targets = [prefix + page for page in ("memory", "access", "clients", "graph", "overview", "timeline", "library")]
+        targets.extend(prefix + page + f"?entry={uuid4()}&revision=42"
+                       for page in ("memory", "graph", "timeline", "library"))
         targets.append(f"/app/#/join/{workspace}/{group}")
         with scoped_server(self.catalog, manifest(ORIGIN), browser_login=self.login, handler=HostedHandler) as endpoint:
             self.endpoint = endpoint
@@ -223,10 +225,17 @@ class BrowserLoginSmoke(unittest.TestCase):
                 self.assertEqual(self.fetch(LOGIN + "?" + invalid)[0], 400)
             self.assertFalse(self.login.flows)
             prefix = f"/app/#/w/{workspace}/{group}/"
-            for bad in ("unknown", "overview/extra", "overview?x", "Overview"):
+            pair = f"?entry={uuid4()}&revision="
+            for bad in ("unknown", "overview/extra", "overview?x", "Overview", "access"+pair+"1",
+                        "overview"+pair+"1", "clients"+pair+"1", "memory?revision=2", "graph?entry=bad&revision=1",
+                        "graph?entry="+group, "library"+pair+"01", "timeline"+pair+"0", "graph"+pair+"-1",
+                        "memory"+pair+"9007199254740992", "graph"+pair+"1&revision=1",
+                        "timeline"+pair+"1&body=x", "library"+pair+"1#x", "graph"+pair+"1/extra"):
                 for name in ("return_to", "retry_to"):
                     self.assertEqual(self.fetch(LOGIN + "?" + urlencode({name: prefix + bad}))[0], 400)
-            targets = [prefix + page for page in ("memory", "access", "clients", "graph", "overview")]
+            targets = [prefix + page for page in ("memory", "access", "clients", "graph", "overview", "timeline", "library")]
+            targets.extend(prefix + page + f"?entry={uuid4()}&revision=42"
+                           for page in ("memory", "graph", "timeline", "library"))
             for target in targets + [f"/app/#/join/{workspace}/{group}"]:
                 query = urlencode({"retry_to": target})
                 flow, callback = self.begin(LOGIN + "?" + query)
@@ -482,6 +491,33 @@ class BrowserLoginSmoke(unittest.TestCase):
         owner(path, {}, expected=404)
         for invalid in ("offset=-1","source=","source=raw","order=x","offset=0&offset=1","limit=1000"):
             owner(path+"?"+invalid, expected=400)
+
+    def test_only_owner_browser_search_has_current_versions(self):
+        self.catalog.personal_accounts = {("workspace-a", "owner")}
+        owner = self.browser("owner")
+        space = owner("", {"name": "Private"})["space"]
+        client = owner(f"/{space}/clients", {"name": "Pi", "role": "read"})
+        path = f"/{space}/entries"
+        query = "?q=Atlas&limit=10"
+        for i in range(10):
+            key = owner(path, dict(title=f"Atlas {i}", body="Original", request_id=str(uuid4())))["id"]
+        for expected in (1, 2):
+            rows = owner(path + query)["items"]
+            self.assertEqual(len(rows), 10)
+            hit, = [r for r in rows if r["id"] == key]
+            self.assertEqual(hit["version"], expected)
+            self.assertEqual(hit["version"], owner(path + "/" + key)["version"])
+            status, result = exchange(self.endpoint, url(space, query), client["token"])
+            self.assertEqual(status, 200)
+            self.assertEqual(result["items"], [{k: v for k, v in row.items() if k != "version"} for row in rows])
+            if expected == 1:
+                owner(path + "/" + key, dict(action="correct", title="Atlas new", body="Edited",
+                                              expected_version=1, reason="edit"))
+        owner(path + "/" + key, dict(action="withdraw", expected_version=2, reason="remove"))
+        self.assertNotIn(key, {row["id"] for row in owner(path + query)["items"]})
+        owner(path + "/" + key, expected=404)
+        owner(path + query, member="other", expected=412)
+        self.browser("other")(path + query, expected=404)
 
     def test_personal_overview_current_revision(self):
         self.catalog.personal_accounts = {("workspace-a","owner")}

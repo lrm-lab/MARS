@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useState, type ComponentType } from 'react'
+import { ReturnPosition } from './ReturnPosition'
 import { createRoot } from 'react-dom/client'
-import { HashRouter, Link, NavLink, Navigate, Route, Routes, useNavigate, useParams } from 'react-router'
+import { HashRouter, Link, NavLink, Navigate, Route, Routes, useLocation, useNavigate, useParams } from 'react-router'
 import { QueryClient, QueryClientProvider, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Button } from 'react-aria-components'
-import { ChartNoAxesCombined, Network, HardDrive, BookOpen, ChevronDown, CircleAlert, Languages, LogOut, MonitorSmartphone, Moon, Sun, Users } from 'lucide-react'
+import { History, Library, ChartNoAxesCombined, Network, HardDrive, BookOpen, ChevronDown, CircleAlert, Languages, LogOut, MonitorSmartphone, Moon, Sun, UserRound, Users } from 'lucide-react'
 import { ApiError, getJSON, spacesPath } from './api'
 import type { User, Space, Translate, PanelProps } from './api'
 import {DefaultSpace,PersonalAccess} from './PersonalAccess'
@@ -11,17 +12,30 @@ import {PrivateSource} from './PrivateSource'
 import Memory from './Memory'
 import Overview from './Overview'
 import PersonalOverview from './PersonalOverview'
-import HostedGraph from './HostedGraph'
 import Management, {Join, DeviceReview} from './Management'
 import CreateSpace from './CreateSpace'
-import {prepareDevice,localDevice,prepareLaunch,rememberRoute,groupLogin,uuid,type Invitation} from './launch'
+import {prepareDevice,localDevice,prepareLaunch,rememberRoute,groupLogin,publicationHint,uuid,type Invitation} from './launch'
 import {connection,FirstConnection,prepareConnection} from './FirstConnection'
 import './style.css'
 
+// A candidate can be built with any subset of the independent group pages.
+type GroupModule = {default:ComponentType<PanelProps & {denyGroup?:(user:User,id:string)=>void}>; supportsEntry?:boolean}
+const modules = import.meta.glob<GroupModule>(['./HostedGraph.tsx','./HostedTimeline.tsx','./HostedLibrary.tsx'],{eager:true})
+const groupPages = {
+  graph:modules['./HostedGraph.tsx'],
+  timeline:modules['./HostedTimeline.tsx'],
+  library:modules['./HostedLibrary.tsx'],
+}
+type GroupPage = keyof typeof groupPages
+const groupPage = (page:string):page is GroupPage => Object.hasOwn(groupPages,page)
+const canBrowse = (space:Space,page:GroupPage) => space.kind==='shared' && space.graph===true && !!groupPages[page]
+
 const pages = {
-  overview: [ChartNoAxesCombined, '空间总览', 'Overview'],
   memory: [BookOpen, '记忆', 'Memory'],
+  timeline: [History, '时间线', 'Timeline'],
   graph: [Network, '知识图谱', 'Knowledge graph'],
+  library: [Library, '资料库', 'Library'],
+  overview: [ChartNoAxesCombined, '空间总览', 'Overview'],
   access: [Users, '成员与权限', 'Members'],
   clients: [MonitorSmartphone, '客户端', 'Clients'],
 } as const
@@ -30,8 +44,8 @@ const hasOverview = (space:Space) => space.kind==='shared' || (space.kind==='use
 const route = (user: User, space: Space, page: Page) =>
   '/w/' + encodeURIComponent(user.workspace_id) + '/' + encodeURIComponent(space.space) + '/' + page
 
-function Panel({ user, space, t, page, invalidate, invite, denyGroup }: Omit<PanelProps, 'request'> &
-  {page: Page; invite?:Invitation; denyGroup?:(user:User,id:string)=>void; invalidate: (error: ApiError) => void}) {
+function Panel({ user, space, t, page, invalidate, invite, denyGroup, refresh }: Omit<PanelProps, 'request'> &
+  {page: Page; refresh?:()=>void; invite?:Invitation; denyGroup?:(user:User,id:string)=>void; invalidate: (error: ApiError) => void}) {
   const [scope] = useState(() => new AbortController())
   useEffect(() => () => scope.abort(), [scope])
   const request = useCallback<PanelProps['request']>(async <T,>(path: string, init: RequestInit = {}) => {
@@ -53,8 +67,16 @@ function Panel({ user, space, t, page, invalidate, invite, denyGroup }: Omit<Pan
     return space.kind==='shared' ? <Overview {...props} denyGroup={denyGroup}/>
       : <PersonalOverview {...props} denySpace={denyGroup}/>
   }
-  if (page === 'graph') return <HostedGraph {...props}/>
-  return page === 'memory' ? <Memory {...props}/> : <Management {...props} page={page} invite={invite}/>
+  if (groupPage(page)) {
+    const View = groupPages[page].default
+    return <View {...props} denyGroup={denyGroup}/>
+  }
+  if (page==='memory') {
+    const links = (Object.keys(groupPages) as GroupPage[]).filter(key =>
+      canBrowse(space,key) && groupPages[key].supportsEntry===true)
+    return <Memory {...props} refresh={refresh!} denyGroup={denyGroup} links={links}/>
+  }
+  return <Management {...props} page={page} invite={invite}/>
 }
 
 type Identity = {user: User; items: Space[]; teamSources?:boolean; default_space?:string|null; default_revision?:string; needs_default?:boolean}
@@ -94,8 +116,13 @@ function Workspace({t, refresh, join, privateSource, pair}: {pair?:boolean; t: T
   const params = useParams()
   const client = useQueryClient()
   const navigate = useNavigate()
-  const login = groupLogin(params.workspace, params.space, params.page)
-  // A denied overview invalidates the entire picker. Don't reopen a rejected
+  const {search,hash} = useLocation()
+  const login = groupLogin(params.workspace, params.space, params.page, search)
+  // Logged-in workspaces can use opaque IDs. Only canonical UUID routes
+  // qualify for an identity-provider return, checked separately by groupLogin.
+  const acceptsHint = params.page==='memory' || groupPage(params.page || '')
+  const invalidHint = (join || !!params.page) && (!!hash || (!!search && (!acceptsHint || !publicationHint(search))))
+  // A denied space invalidates the entire picker. Don't reopen a rejected
   // group from a lagging list, or navigate to the account's default space.
   const [denied,setDenied] = useState<{user:User; ids:string[]}>()
   const denyGroup = useCallback((user:User,id:string) => {
@@ -107,6 +134,9 @@ function Workspace({t, refresh, join, privateSource, pair}: {pair?:boolean; t: T
     gcTime:0, refetchOnWindowFocus:false, refetchOnReconnect:false, staleTime:Infinity})
   const [failure, setFailure] = useState<ApiError>()
   const [leaving, setLeaving] = useState(false)
+  if (invalidHint)
+    return <main className="notice" role="alert"><h1>{t('链接无效','Invalid link')}</h1>
+      <Link to="/">{t('返回空间','Back to spaces')}</Link></main>
   const error = failure || session.error
   if (error) {
     const status = error instanceof ApiError ? error.status : 0
@@ -181,14 +211,15 @@ function Workspace({t, refresh, join, privateSource, pair}: {pair?:boolean; t: T
       invalidate={setFailure} invite={{member,kind,role}}/>
   }
   const space = items.find(item => item.space === params.space)
-  if (params.page==='overview' && !space && !connection) {
+  if ((params.page==='overview' || blocked?.ids.includes(params.space || '')) && !space && !connection) {
     const groups = items.filter(s=>s.kind==='shared')
     return <main className="notice" role="alert">
       <h1>{t('页面不存在或无权访问','Page missing or access denied')}</h1>
+      {params.page!=='overview' && <p>{t('空间不可用或访问权限已变化。','Space unavailable or access changed.')}</p>}
       {groups.length>0 && <label style={{maxWidth:'100%'}}>{t('选择其他小组','Choose another group')}
         <select id="space" value="" onChange={e=>{
           const next = groups.find(s=>s.space===e.target.value)
-          if (next) navigate(route(user,next,'overview'))
+          if (next) navigate(route(user,next,params.page==='overview'?'overview':'memory'))
         }}>
           <option disabled value="">{t('请选择小组','Choose a group')}</option>
           {groups.map(g=><option key={g.space} value={g.space}>{g.name} · {g.space}</option>)}
@@ -217,9 +248,14 @@ function Workspace({t, refresh, join, privateSource, pair}: {pair?:boolean; t: T
       <Button onPress={refresh}>{t('重新加载','Reload')}</Button></main>
     return <Navigate replace to={route(user,home,'memory')}/>
   }
-  if (!space || (params.page==='overview' && !hasOverview(space)) || (params.page==='graph' && !space.graph) || !Object.hasOwn(pages, params.page ?? ''))
+  if (!space || (params.page==='overview' && !hasOverview(space)) || !Object.hasOwn(pages, params.page ?? ''))
     return <main className="notice" role="alert"><h1>{t('页面不存在或无权访问','Page missing or access denied')}</h1>{back}</main>
   const page = params.page as Page
+  if ((search && space.kind!=='shared') || (groupPage(page) &&
+      (!canBrowse(space,page) || (search && !groupPages[page].supportsEntry)))) {
+    return <main className="notice" role="alert"><h1>{t('此空间无法打开该页面或版本','Page or version unavailable in this space')}</h1>
+      <Link className="primary" to={route(user,space,'memory')}>{t('查看此空间的记忆','Browse memories in this space')}</Link></main>
+  }
   const personal=space.kind==='user' && space.owner && space.dm_agents===true
   const pageName=(key:Page)=>key==='overview' && space.kind==='user' ? t('个人总览','Personal overview')
     : key==='access' && personal?t('Agent 授权','Agent access'):t(pages[key][1],pages[key][2])
@@ -229,31 +265,32 @@ function Workspace({t, refresh, join, privateSource, pair}: {pair?:boolean; t: T
     if (names.has(item.name)) duplicates.add(item.name)
     names.add(item.name)
   }
-  return <div className="layout">
+  return <div className="layout workbench">
     <aside>
       <div className="picker">
         <div className="picker-title"><label htmlFor="space">{t('记忆空间','Space')}</label>{create}</div>
         <div className="select-wrap">
           <select id="space" value={space.space} onChange={e => {
             const next = items.find(s => s.space === e.target.value)
-            if (next) navigate(route(user,next,(page==='graph' && !next.graph) || (page==='overview' && !hasOverview(next))?'memory':page))
+            if (next) navigate(route(user,next,(groupPage(page) && !canBrowse(next,page)) || (page==='overview' && !hasOverview(next))?'memory':page))
           }}>
             {items.map(item => <option key={item.space} value={item.space}>{item.name}
               {duplicates.has(item.name) ? ' · ' + item.space : ''}</option>)}
           </select><ChevronDown size={16} aria-hidden/>
         </div>
       </div>
-      <nav aria-label={t('空间页面','Space pages')}>
+      <nav className="work-nav" aria-label={t('空间页面','Space pages')}>
         {(Object.keys(pages) as Page[]).map(key => {
           if (key==='overview' && !hasOverview(space)) return null
-          if (key==='graph' && !space.graph) return null
+          if (groupPage(key) && !canBrowse(space,key)) return null
           const [Icon] = pages[key]
-          return <NavLink key={key} to={route(user,space,key)}><Icon size={18} aria-hidden/>{pageName(key)}</NavLink>
+          return <NavLink className={({isActive})=>[isActive?'active':'',key==='clients'||key==='access'?'secondary':''].join(' ')} key={key} to={route(user,space,key)}><Icon size={18} aria-hidden/>{pageName(key)}</NavLink>
         })}
         {privateLink}
       </nav>
       <details className="account-info">
-        <summary>{t('账号信息','Account details')}</summary>
+        <summary aria-label={t('账号信息','Account details')}><UserRound size={17} aria-hidden/>
+          <span>{t('账号信息','Account details')}</span></summary>
         <p>{t('工作区','Workspace')} · {user.workspace_id}</p>
         <p>{t('用户 ID','User ID')} · {user.sub}</p>
       </details>
@@ -264,9 +301,11 @@ function Workspace({t, refresh, join, privateSource, pair}: {pair?:boolean; t: T
     <main id="content">
       <div className="heading"><div><p className="meta">{space.name} / {space.kind==='shared'?t('小组空间','Shared'):t('私有空间','Private')}</p>
         <h1>{pageName(page)}</h1></div>
-        <span className="meta">{space.owner?t('空间所有者','Owner'):space.role==='write'?t('读写','Editor'):t('只读','Reader')}</span></div>
-      <Panel key={JSON.stringify([user.workspace_id,user.sub,space.space,page])}
-        user={user} space={space} page={page} t={t} invalidate={setFailure} denyGroup={denyGroup}/>
+        <span className="meta work-role">{space.owner?t('空间所有者','Owner'):space.role==='write'?t('读写','Editor'):t('只读','Reader')}</span></div>
+      <ReturnPosition key={JSON.stringify([user.workspace_id,user.sub,space.space,space.kind,space.role,space.owner,space.graph])}>
+        <Panel key={JSON.stringify([user.workspace_id,user.sub,space.space,page])}
+          user={user} space={space} page={page} t={t} invalidate={setFailure} refresh={refresh} denyGroup={denyGroup}/>
+      </ReturnPosition>
     </main>
   </div>
 }

@@ -900,7 +900,7 @@ class ScopedHandler(JsonHandler):
         page = self.read_snapshot(store, space, "publication", None, raw_query)
         return {**page, "mode": "keyword", **info} if text and group else page
 
-    def read_snapshot(self, store, space, kind, entry, raw_query):
+    def read_snapshot(self, store, space, kind, entry, raw_query, *, owner_list=False):
         now = time()
         leased = kind == "team" and self.server.catalog.bound_team(space)
         with store.connect() as db:
@@ -925,6 +925,15 @@ class ScopedHandler(JsonHandler):
             if kind == "publication":
                 criteria["published_only"] = True
             result = store.search(**criteria, limit=limit, offset=offset, fill=True)
+            # Browser owner only. Match version_number in the same snapshot
+            # without fetching bodies or starting a query per search hit.
+            if owner_list and result["items"]:
+                ids = [item["id"] for item in result["items"]]
+                versions = {row[0]: row[1] for row in db.execute("""
+                    SELECT entry, max(revision)+1 FROM versions
+                    WHERE entry IN (SELECT value FROM json_each(?)) GROUP BY entry""", (json.dumps(ids),))}
+                for item in result["items"]:
+                    item["version"] = versions.get(item["id"], 1)
             result["items"] = [self.entry_view(db, item, space, kind, now, leased) for item in result["items"]]
             return result
 
@@ -1071,8 +1080,18 @@ class ScopedHandler(JsonHandler):
             data = review(viewer, space, child, self.read_memory())
         elif resource == "entries" and self.command == "GET":
             with closing(catalog.connect()) as db:
-                kind = viewer.require_space(db, space)["kind"]
-            if kind == "shared" and not child and raw_query.startswith("published=1&"):
+                visible = viewer.require_space(db, space)
+                kind = visible["kind"]
+            if kind == "user" and visible["owns"] and not child:
+                data = self.read_snapshot(catalog.store(space), space, kind, None, raw_query, owner_list=True)
+                current = login.current(self.headers.get("Cookie", ""))
+                if (current["workspace_id"], current["sub"]) != viewer.owner[1:]:
+                    raise RequestError(412, "The active account has changed")
+                with closing(catalog.connect()) as db:
+                    final = viewer.require_space(db, space)
+                    if final["kind"] != "user" or not final["owns"]:
+                        raise KeyError(space)
+            elif kind == "shared" and not child and raw_query.startswith("published=1&"):
                 data = self.search_publications(catalog.store(space), space, raw_query.split("&", 1)[1],
                                                 reader=("user", *viewer.owner))
                 with closing(catalog.connect()) as db:

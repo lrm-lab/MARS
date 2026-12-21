@@ -4,11 +4,21 @@ const key = 'mars-portal-return'
 export const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i
 export type Invitation = {member:string; kind:'user'|'agent'; role:'read'|'write'}
 
-export function groupLogin(workspace?:string, space?:string, page?:string) {
+// Parse the exact fragment query. Never pass a search string, tracking data,
+// duplicate fields or untrusted routing instructions through a login.
+export function publicationHint(search:string) {
+  const match = /^\?entry=([0-9a-f-]{36})&revision=([1-9][0-9]{0,15})$/.exec(search)
+  if (match && uuid.test(match[1]) && Number.isSafeInteger(Number(match[2])))
+    return {id:match[1],revision:Number(match[2])}
+}
+
+export function groupLogin(workspace?:string, space?:string, page?:string, search='') {
   if (!workspace || !space || !uuid.test(workspace) || !uuid.test(space)) return
-  if (page && !['memory','overview','graph','access','clients'].includes(page)) return
+  const linked = !!page && ['memory','graph','timeline','library'].includes(page)
+  if (page && !linked && !['overview','access','clients'].includes(page)) return
+  if (search && (!linked || !publicationHint(search))) return
   const ids = workspace.toLowerCase()+'/'+space.toLowerCase()
-  const target = '/app/#/'+(page ? 'w/'+ids+'/'+page : 'join/'+ids)
+  const target = '/app/#/'+(page ? 'w/'+ids+'/'+page+search : 'join/'+ids)
   const path = encodeURIComponent(target)
   return {initial:'/coforge/login?return_to='+path, retry:'/coforge/login?retry_to='+path}
 }

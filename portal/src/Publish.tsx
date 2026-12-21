@@ -1,3 +1,4 @@
+import {localInstant} from './localInstant'
 import { useEffect, useRef, useState } from 'react'
 import type { PanelProps } from './api'
 
@@ -127,7 +128,7 @@ export default function Publish({ path, request, t, denied, close }: Props) {
           {withdraw ? <h3>{t('撤回当前结论，历史版本不会重新生效。','Withdraw this conclusion without restoring earlier versions.')}</h3>
             : <><h3>{preview.title}</h3><p className="mem-body">{preview.body}</p></>}
           {graph && !withdraw && <p>{t('发生时间','Event time')} · {preview.event_time
-            ? new Date(preview.event_time).toLocaleString(undefined,{timeZoneName:'shortOffset'})+' · '+zone
+            ? localInstant(preview.event_time,t)+' · '+zone
             : t('未确认，本版不保留之前的时间','Unconfirmed. This version clears any previous time.')}</p>}
           {action && <p>{reason}</p>}
           <strong>{preview.group} · v{preview.revision + 1}</strong>

@@ -108,6 +108,8 @@ async function check(width, colorScheme) {
   await search('empty')
   await show('未找到相关记忆')
   await search('例会')
+  await show('全组搜索，含相关结果')
+  if (mobile) await button("筛选").click()
   await row.waitFor()
   await button('本页仅标题匹配').click()
   assert.equal(await button('本页仅标题匹配').getAttribute('aria-pressed'),'true')
@@ -182,7 +184,8 @@ async function check(width, colorScheme) {
   await note.waitFor({state:'detached'})
   assert.equal(creates.length,2)
   await row.click()
-  await show(mobile?'coforge-dm':'Notes')
+  await show(mobile?'个人私信':'Notes')
+  await absent('coforge-dm')
   if (mobile) {
     await button('更正个人记忆').click()
     await note.getByLabel('正文').waitFor()
@@ -225,6 +228,92 @@ async function check(width, colorScheme) {
   await page.close()
   console.log(width,colorScheme,'published version, pagination, revocation, late responses and reconfirmation passed')
 }
+
+// Only the current publication may satisfy an entry hint. Keep membership
+// live on error pages even if the selected publication has disappeared.
+async function versionLink() {
+  const page=await browser.newPage({viewport:{width:390,height:850},locale:'en-US',timezoneId:'America/Los_Angeles'})
+  page.setDefaultTimeout(5000)
+  const ws='aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'
+  const space='bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb'
+  const id='cccccccc-cccc-cccc-cccc-cccccccccccc'
+  const entry={space,id,title:'Archived field plan',excerpt:'Excerpt',provenance:{space,entry:id,revision:2}}
+  const group={name:'Garden lab',space,kind:'shared',role:'read',owner:false,graph:true}
+  const prefix=site+'/app/#/w/'+ws+'/'+space+'/'
+  const ref='?entry='+id+'&revision=2'
+  let signed=false,revoked=false,missing=false,reads=0
+  const errors=[]
+  await page.route('**/*',async route=>{
+    const req=route.request()
+    const {pathname,search}=new URL(req.url())
+    if(assets.has(pathname)) return route.fulfill({path:resolve(assets.get(pathname))})
+    const send=(json,status=200)=>route.fulfill({json,status})
+    if(pathname==='/coforge/session')return send({user:{workspace_id:ws,sub:'visitor'}},signed?200:401)
+    assert.equal(req.headers()['x-mars-workspace'],ws)
+    assert.equal(req.headers()['x-mars-member'],'visitor')
+    if(pathname===root)return send({items:revoked?[]:[group]})
+    const path=pathname.slice((root+'/'+space).length)
+    if(path==='/entries' && search.startsWith('?published=1&'))return send({items:[entry],next_offset:null})
+    if(path==='/overview')return send({space,graph:'limited',source:'mars-publication',total:1,
+      items:[{id,title:entry.title,revision:2,effective_at:'2026-04-12T00:00:00Z'}],entities:null,edges:null})
+    if(path==='/graph/'+id && search==='?revision=2') {
+      reads++
+      return send({space,id,title:entry.title,revision:2,body:'Published version'},missing?404:200)
+    }
+    errors.push(path)
+    return send({},404)
+  })
+  for(const name of ['memory','graph','timeline','library']) {
+    const target=prefix+name+ref
+    await page.goto(target)
+    assert.equal(await page.locator('main a').getAttribute('href'),'/coforge/login?return_to='+encodeURIComponent(target.slice(site.length)))
+  }
+  signed=true
+  await page.goto(prefix+'memory'+ref+'&body=x')
+  await page.getByText('Invalid link').waitFor()
+  assert.equal(reads,0)
+  await page.goto(prefix+'memory'+ref)
+  await page.reload()
+  await page.locator('.mem-body').filter({hasText:'Published version'}).waitFor()
+  const detail=page.locator('.mem-detail time')
+  assert.equal(await detail.innerText(),'4/11/2026 · 17:00:00 · GMT-7')
+  await page.getByRole('button',{name:'Switch to Chinese'}).click()
+  assert.equal(await detail.innerText(),'2026/4/11 · 17:00:00 · GMT-7')
+  await page.getByRole('button',{name:'切换为英文'}).click()
+  const changeHash=value=>page.evaluate(value=>{location.hash=value},new URL(prefix+'memory'+ref.slice(0,-1)+value).hash)
+  const stale=async()=>{
+    await page.getByRole('alert').waitFor()
+    assert.equal(await page.locator('.mem-body').count(),0)
+    assert.ok(page.url().endsWith('revision=1'))
+  }
+  await changeHash(1)
+  await stale()
+  await changeHash(2)
+  await detail.waitFor()
+  await page.goBack()
+  await stale()
+  await page.goForward()
+  await detail.waitFor()
+  await page.keyboard.press('Escape')
+  await page.locator('.mem-list li button').waitFor()
+  missing=true
+  await page.locator('.mem-list li button').click()
+  await page.getByRole('alert').waitFor()
+  assert.equal(await page.locator('#space').inputValue(),space)
+  assert.equal(await page.locator('.mem-body').count(),0)
+  const finishes=reads
+  revoked=true
+  await page.evaluate(()=>window.dispatchEvent(new Event('focus')))
+  await page.locator('.heading').waitFor({state:'detached'})
+  await page.getByRole('alert').waitFor()
+  assert.doesNotMatch(await page.locator('body').textContent(),/Garden lab|Archived field plan|Published version/)
+  assert.equal(reads,finishes)
+  assert.deepEqual(errors,[])
+  await page.close()
+  console.log('Four login hints, invalid parameters, limited graph body, single 404 then group revoke passed')
+}
+
 try {
+  await versionLink()
   for (const width of [390,1440]) for (const theme of ['light','dark']) await check(width,theme)
 } finally { await browser.close() }

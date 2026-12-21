@@ -1,0 +1,18 @@
+.pub-review,.pub-draft,.pub-picker,.pub-source {display:grid;gap:.55rem;min-width:0;overflow-wrap:anywhere}
+.pub-review {margin-block:1rem}
+.pub-review p,.pub-review h3 {margin:0}
+.pub-review a {color:var(--accent);text-decoration:underline;text-underline-offset:3px}
+.pub-source {padding:.65rem 0;border-top:1px solid var(--line);gap:.25rem}
+.pub-alert {background:var(--accent-quiet);border-inline-start:3px solid var(--accent);padding:.85rem;border-radius:.3rem .75rem .75rem .3rem}
+.pub-alert strong {display:flex;align-items:center;gap:.5rem;color:var(--accent);margin-bottom:.4rem}
+.pub-draft textarea {width:100%;resize:vertical}
+.pub-picker {padding:.7rem;border:1px solid var(--line);border-radius:.65rem}
+.pub-picker button {max-width:100%;white-space:normal;overflow-wrap:anywhere;text-align:start}
+.pub-picker section {max-height:14rem;overflow:auto}
+.mem-list li small em {font-style:normal;color:var(--accent);font-weight:600}
+
+.mem-dialog.publication {margin:auto;overflow-wrap:anywhere}
+.mem-dialog.publication :is(select,input,textarea) {width:100%;min-width:0}
+.mem-dialog.publication .mem-actions {flex-wrap:wrap}
+.pub-picker section button {width:100%;margin-block:.4rem;display:block}
+.pub-picker strong {display:block;color:var(--accent)}

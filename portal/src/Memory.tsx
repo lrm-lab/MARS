@@ -1,3 +1,5 @@
+import {PublicationReview,warning} from './PublicationReview'
+import {findings} from './disagreements'
 import {ReferenceLink} from './ReferenceLink'
 import {localInstant} from './localInstant'
 import {NoteAccess} from './NoteAccess'
@@ -54,6 +56,7 @@ function Browser(props:Props) {
     return row?.id===hint.id && row.revision===hint.revision ? row : hint
   },[location.key,location.search,chosen])
   const page=data?.page
+  const alerts=useMemo(()=>findings(space.space,data?.evidence??[],!!filter.q),[space.space,data?.evidence,filter.q])
   const summary=data?.summary
   const detail=data?.detail && data.detail.id===selection?.id &&
     (!shared || data.detail.provenance?.revision===selection.revision) ? data.detail : undefined
@@ -209,7 +212,9 @@ function Browser(props:Props) {
   const source=detail?.source==='coforge-dm' ? sourceLabel(detail,t) : agentSource || detail?.source || t('个人记忆','Private memory')
   const revision=detail?.provenance?.revision ?? detail?.version
   const date=detail && stamp(detail,summary)
-  const dateLabel=shared?t('当前版生效','Effective'):t('更新','Updated')
+  // Graph overview dates come from updated_at, not the declared effective time.
+  const dateLabel=(entry:Entry)=>entry.change_kind?t('本版记录于','Recorded'):
+    shared?t('当前版生效','Effective'):t('更新','Updated')
   const filters=options && <MemoryFilters options={options} summary={summary} shared={shared} t={t} q={filter.q}
     filter={facet} change={change} search={q=>search(q)}/>
   const controls=!error && !!page?.items.length && !!(filter.q || !shared || summary)
@@ -244,6 +249,7 @@ function Browser(props:Props) {
             :page.mode==='deep6'?t('六路检索','Six-way search'):page.mode}
             {page.fallback && t(' · 已回退',' · Fallback')}</span>}
           {filter.q && <button onClick={()=>search('')}><X size={14}/>{filter.q}</button>}
+          {shared && data?.limited && <span>{t('仅比对近期与本页短规则','Recent and on-page short rules only')}</span>}
           {controls && !selection && <button className="filter-toggle" aria-expanded={expanded} onClick={()=>expand(!expanded)}>
             <ListFilter size={16}/>{hasFilter?t('已筛选','Filtered'):t('筛选','Filter')}</button>}
         </div>
@@ -260,7 +266,8 @@ function Browser(props:Props) {
                <strong>{row.title}</strong>
                <span>{row.excerpt}</span>
                <small>{sourceLabel(row,t)}{version!=null && <b>v{version}</b>}
-                 {when && <time dateTime={when}>{dateLabel} · {day(when)}</time>}
+                 {when && <time dateTime={when}>{dateLabel(row)} · {day(when)}</time>}
+                 {shared && <em>{warning(row,alerts.get(row.id),t)}</em>}
                  {shared && <code>{row.id.slice(0,8)}</code>}</small>
                <ChevronRight size={16} aria-hidden/>
              </button>
@@ -287,11 +294,13 @@ function Browser(props:Props) {
           {shared && detail.body==null && <div className="mem-warning">
             {t('以上为发布摘录，当前版本全文不可用。','Published excerpt only. Full text unavailable for this version.')}{retry}
           </div>}
+          {shared && <PublicationReview key={JSON.stringify([detail.id,revision,detail.references,alerts.get(detail.id)?.map(a=>[a.peer.id,a.peer.provenance?.revision])])}
+            row={detail} matches={alerts.get(detail.id)} entries={data?.evidence??[]} t={t}/>}
           <h3>{t('来源与版本','Source and version')}</h3>
           <dl>
             <dt>{t('范围','Scope')}</dt><dd>{space.name} · {shared?t('获授权的小组读者','Authorized readers'):label}</dd>
             <dt>{t('出处','Source')}</dt><dd>{shared?t('小组发布记录','Group publication'):source}</dd>
-            {date && <><dt>{dateLabel}</dt><dd><time dateTime={date}>{localInstant(date,t)}</time></dd></>}
+            {date && <><dt>{dateLabel(detail)}</dt><dd><time dateTime={date}>{localInstant(date,t)}</time></dd></>}
             {shared && <><dt>{t('空间 ID','Space ID')}</dt><dd>{detail.provenance?.space}</dd></>}
             <dt>{t('记录','Entry')}</dt><dd>{detail.id}</dd>
             {!shared && detail.origin && <><dt>{t('原文','Origin')}</dt><dd>{detail.origin} {detail.origin_message}</dd></>}
@@ -318,7 +327,7 @@ function Browser(props:Props) {
             <button className="mem-primary" onClick={() => setPublishing(true)}><Send size={16} />{t('向小组发布结论', 'Publish a conclusion')}</button>}
           {notice && <p role="status">{notice}</p>}
           {publishing && <Publish path={root + '/' + encodeURIComponent(space.space) + '/publications/' + encodeURIComponent(detail.id)}
-            request={request} t={t} denied={fail} close={message => { setPublishing(false); setNotice(message ?? '') }} />}
+            request={request} t={t} denied={e=>{fail(e);props.refresh()}} close={message => { setPublishing(false); setNotice(message ?? '') }} />}
         </>}
       </section>}
     </div>}

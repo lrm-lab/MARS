@@ -206,6 +206,12 @@ class Handler(JsonHandler):
                 result = knowledge.timeline(space, entry=query.get("entry", ""), axis=query.get("axis", "event"),
                                             until=query.get("until", ""), query=query.get("q", ""),
                                             offset=query.get("offset", 0))
+            case "GET", ["search"] if query.get("order") == "recent":
+                if query.get("q") or query.get("include_history") in ("true", "1"):
+                    raise ValueError("Recent records require an unranked current list")
+                result = db.search(space, query.get("collection", ""), source=query.get("source", ""),
+                                   limit=query.get("limit", 8), offset=query.get("offset", 0), recent=True)
+                result["relaxed"] = False
             case "GET", ["search"] if query.get("include_history") in ("true", "1"):
                 if query.get("collection") not in (None, "", "memories"):
                     raise ValueError("Version search is for memories only")

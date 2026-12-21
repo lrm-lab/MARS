@@ -451,7 +451,7 @@ class Store:
 
     def search(self, space="default", collection="", query="", source="", limit=50, offset=0, relaxed=False,
                *, connection=None, team_visible_at=None, require_lease=False, fill=False, exclude_ids=(),
-               published_only=False, personal_only=False, dm_source=None, shared=()):
+               published_only=False, personal_only=False, dm_source=None, shared=(), recent=False):
         if collection and collection not in COLLECTIONS:
             raise ValueError("Unknown collection")
         query = string(query, "search", 400)
@@ -487,14 +487,14 @@ class Store:
         with self.connect() if connection is None else nullcontext(connection) as db:
             if query and fill and connection is None:
                 db.execute("BEGIN")
-            hits = self._search_hits(db, query, where, args, limit + 1, offset, relaxed)
+            hits = self._search_hits(db, query, where, args, limit + 1, offset, relaxed, recent=recent)
             if query and fill and not relaxed and len(hits) <= limit:
                 # Fetch one extra even on an exact page boundary to discover a relaxed next page.
                 hits.extend(self._search_hits(db, query, where, args, limit + 1 - len(hits), offset,
                                               relaxed=True, exclude_strict=bool(hits or offset)))
         return {"items": hits[:limit], "next_offset": offset + limit if len(hits) > limit else None}
 
-    def _search_hits(self, db, query, where, args, count, offset, relaxed, exclude_strict=False):
+    def _search_hits(self, db, query, where, args, count, offset, relaxed, exclude_strict=False, *, recent=False):
         where, args = list(where), list(args)
         prefix, skip = "", "?"
         if query:
@@ -527,7 +527,7 @@ class Store:
                 (SELECT substr(m.text,1,350) FROM messages m WHERE m.thread=e.id ORDER BY ordinal LIMIT 1)
                 ELSE substr(e.body,1,350) END AS excerpt"""
             from_table = "entries e"
-            order = "e.pinned DESC, e.updated_at DESC"
+            order = "e.updated_at DESC" if recent else "e.pinned DESC, e.updated_at DESC"
         cursor = db.execute(f"""{prefix} SELECT {select}, (SELECT state FROM topic_reviews WHERE topic=e.id) AS topic_state
             , (SELECT count(*) FROM topic_sources s WHERE s.topic=e.id) AS topic_source_count
             FROM {from_table} WHERE {' AND '.join(where)}

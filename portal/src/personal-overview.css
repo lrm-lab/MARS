@@ -1,0 +1,21 @@
+.po .ov-metrics button:disabled {opacity:1}
+.po .ov-metrics small {font-size:1rem;line-height:2.2;font-weight:500}
+.po .ov-top select {width:auto;max-width:65%;appearance:auto;padding:6px 9px}
+.po .ov-top h2 {margin:0}
+.po-side {display:grid;align-content:start;gap:16px}
+.po-source {display:grid;grid-template-columns:minmax(0,1fr);justify-content:stretch;width:100%;padding:12px 4px;gap:6px}
+.po-source span,.po-pages {display:flex;justify-content:space-between;align-items:center;gap:6px}
+.po-source i {height:6px;border-radius:4px;display:block;background:var(--line)}
+.po-source i i {background:var(--success)}
+.po-source[aria-pressed=true] {background:var(--accent-quiet);color:var(--accent)}
+.po .ov-row svg {display:inline;vertical-align:middle}
+.po-pages {min-height:38px}
+.po .ov-list small {overflow-wrap:anywhere}
+.po .ov-box {min-width:0}
+@media(max-width:740px){
+  .po .ov-top {flex-wrap:wrap}
+  .po .ov-top select {max-width:100%;padding-inline:3px}
+  .po-side {grid-row:1}
+  .po .ov-list:has(article) {grid-row:1}
+  .po .ov-list:has(article)+.po-side {grid-row:2}
+}

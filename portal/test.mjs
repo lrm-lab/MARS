@@ -34,7 +34,8 @@ async function check(width, colorScheme) {
   page.setDefaultTimeout(6000)
   const errors = [], writes = [], reads = []
   let status = 401, user = 'Morgan', items = [group, other], entryStatus = 200
-  let delay, deniedReads=0, denied=false
+  const mine = {...group,kind:'user',name:'My notes',space:'10000000-0000-4000-8000-000000000003'}
+  let delay, deniedReads=0, denied=false, personalReads=0, conflicts=0
   page.on('pageerror', e => errors.push(e.message))
   await page.route('**/*', async route => {
     const req = route.request()
@@ -60,6 +61,16 @@ async function check(width, colorScheme) {
         return route.fulfill({json:writes.at(-1).data})
       }
       if (path === root) return route.fulfill({json:{items}})
+      if (path === root+'/'+mine.space+'/personal-overview') {
+        personalReads++
+        if (conflicts>0) {
+          conflicts--
+          return route.fulfill({status:409,json:{}})
+        }
+        if (new URL(req.url()).searchParams.get('order')!=='recent') errors.push('wrong recent order')
+        return route.fulfill({json:{space:mine.space,counts:{memories:0,topics:null,threads:null,library:null},
+          items:[],sources:[],next_offset:null}})
+      }
       if (path === root+'/'+group.space+'/overview' && denied) {
         deniedReads++
         return route.fulfill({status:404,json:{}})
@@ -135,6 +146,40 @@ async function check(width, colorScheme) {
   assert.equal(deniedReads,1)
   assert.equal(reads.length,previous)
   denied=false
+  items=[mine,other]
+  await page.reload()
+  await page.selectOption('#space',mine.space)
+  await show('No records')
+  assert.deepEqual(await page.locator('.po .ov-metrics strong').allTextContents(),['0'])
+  assert.equal(await page.locator('.po .ov-metrics button:disabled').count(),3)
+  const connectors=page.locator('.po-side').getByRole('heading',{name:'Connectors'}).locator('..')
+  assert.match(await connectors.innerText(),/last activity time.*unavailable/)
+  assert.match(await connectors.innerText(),/permissions show what a device can access/)
+  assert.match(await connectors.innerText(),/do not show whether it is online/)
+  const baseline=personalReads
+  conflicts=1
+  await page.evaluate(()=>window.dispatchEvent(new Event('focus')))
+  await show('Records changed. The first page of recent updates has been reloaded.')
+  assert.equal(personalReads,baseline+2)
+  conflicts=2
+  await page.evaluate(()=>window.dispatchEvent(new Event('focus')))
+  await show('Records have changed. Refresh to check the current version.')
+  assert.equal(await page.locator('.po').count(),0)
+  assert.equal(personalReads,baseline+4)
+  await page.getByRole('button',{name:'Retry',exact:true}).click()
+  await show('No records')
+  await fits()
+  await page.selectOption('#space',other.space)
+  await show('No visible publications in this group yet.')
+  items=[{...mine,owner:false},other]
+  const previousPersonal=personalReads
+  await page.reload()
+  await page.selectOption('#space',mine.space)
+  await show('My notes · Morgan')
+  assert.equal(await page.locator('nav a[href$="/overview"]').count(),0)
+  assert.equal(personalReads,previousPersonal)
+  items=[group,other]
+  console.log(width,colorScheme,'personal counts, unavailable collections and non-owner path passed')
   console.log(width,colorScheme,'overview 404, stale picker excluded, other group passed')
   await page.getByRole('button',{name:'Sign out'}).click()
   await show('Sign in to view your spaces')

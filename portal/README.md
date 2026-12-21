@@ -63,3 +63,22 @@ A trusted server adapter on `browser_login.team_sources` provides four operation
 The group must be available to both the human and the ordinary Agent. App reader grants alone do not qualify. Selecting a source never triggers automatic recall. Keep using explicit Space queries for published content when the full audience cannot be verified. Runtime readers must recheck authorization for each query.
 
 After building the portal, run `python3 tests/team_source_smoke.py` and `python3 tests/team_source_browser.py` from the repository root. Set LEDGER_PLAYWRIGHT to the installed Playwright module path. These tests use synthetic identities, temporary SQLite databases and loopback HTTP.
+
+## Personal overview
+
+Open the overview in a hosted user space you own at `/app/#/w/{workspace}/{space}/overview`.
+It uses the owner-only `personal-overview` endpoint. The shared overview uses the
+separate group projection. Only current memories have a hosted personal count.
+The three unavailable collections and missing connector activity are shown
+separately from an empty collection. Follow a source to filter the list or
+open a record to check its current ID and version. Device grants show authorization only.
+
+The local workbench at `/app/local.html?space=default#/overview` keeps all four
+collection links. Source counts are conversations in this space. Last activity is the latest
+connector report or successful conversation import across the local database.
+It cannot establish whether a device is online. Both workbenches use `order=recent` by default.
+Pinned order is an explicit choice. Searches and existing collection views
+keep their original order. Build with the matching server support for
+`personal-overview` and local `search?order=recent`. Run `npm test` from this
+directory after building. It includes `overview.test.mjs`, which uses a
+temporary local database and synthetic records.

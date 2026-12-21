@@ -101,8 +101,13 @@ async function api(path, options = {}) {
     settings.body = JSON.stringify(options.data);
   }
   const reply = await fetch("/api/" + path, settings);
+  if (window.marsLocalPanel && view==="overview" && [401,403,412].includes(reply.status)) {
+    throw new Error(t("访问权限已变化，请重新加载。", "Access changed. Reload to verify."));
+  }
   const payload = await reply.json();
   if (window.marsLocalPanel && space !== owner) throw new Error(t("工作空间已变化，请重新打开。", "The space changed. Reopen this page."));
+  if (window.marsLocalPanel && view==="overview" && !reply.ok)
+    throw new Error(t("本机总览加载失败，请重试。","Could not load the local overview. Try again."));
   if (!reply.ok) throw new Error(payload.error || t("请求失败", "Request failed"));
   return payload;
 }
@@ -216,27 +221,86 @@ function appendItems(list, items, route) {
 
 function sourceRows(stats) {
   const rows = h("div", "");
+  if (window.marsLocalPanel) rows.append(h("p", "description", t(
+    "对话数只统计当前空间。最近活动涵盖本机库的所有空间，显示连接器上报或成功导入对话的最新时间。无法据此判断设备当前是否在线。",
+    "Conversation counts are for this space. Last activity is the latest connector report or successful conversation import across all spaces in this local database. It does not show whether a device is online.")));
   const keys = [...new Set(["pi", "codex", ...stats.sources.map(item => item.source), ...stats.connectors.map(item => item.source)])];
   for (const key of keys) {
     const c = stats.connectors.find(item => item.source === key);
     const n = stats.sources.find(item => item.source === key)?.count || 0;
+    if (window.marsLocalPanel) {
+      const name = key === "pi" ? "Pi" : key === "codex" ? "Codex" : key;
+      const count = n + t(" 条对话", " conversations");
+      const seen = timestamp(c?.last_seen);
+      const status = seen ? t("最近活动 · ", "Last activity · ") + seen :
+        c ? t("最近活动时间未知", "Last activity time unknown") :
+          t("暂无活动记录", "No activity recorded");
+      const line = h("div", "source-row", h("strong", "", name), h("small", "", count));
+      rows.append(h("div", "local-source", n ? anchor(line, overviewLink(key)) : line, h("small", "", status)));
+      continue;
+    }
     rows.append(h("div", "source-row", h("strong", "", labels[key] || key),
-      h("small", "", c ? n + t(" 条对话 · ", " conversations · ") + timestamp(c.last_seen) : n ? n + t(" 条已导入对话", " imported conversations") : t("等待接入", "Not connected"))));
+      h("small", "", c ? n + t(" 条对话 · ", " conversations · ") + timestamp(c.last_seen) : n ? n + t(" 条已导入对话", " imported conversations") : t("暂无活动记录", "No activity recorded"))));
   }
   return rows;
 }
 
+function overviewLink(source = "", offset = 0, pinned = false) {
+  const params = new URLSearchParams();
+  if (source) params.set("source", source);
+  if (offset) params.set("offset", offset);
+  if (pinned) params.set("order", "pinned");
+  return "#overview" + (params.size ? "?" + params : "");
+}
+
 async function overview() {
-  const [stats, feed, ctx, directory] = await Promise.all([request("stats"), request("search", { limit: 8 }), request("context"), api("spaces")]);
+  const local = Boolean(window.marsLocalPanel);
+  const options = new URLSearchParams(local ? location.hash.split("?")[1] : "");
+  const source = options.get("source") || "";
+  const offset = Number(options.get("offset") || 0);
+  const pinned = options.get("order") === "pinned";
+  if ((source && !/^[a-z0-9][a-z0-9_-]{0,39}$/.test(source)) || !Number.isSafeInteger(offset) || offset<0 || offset%8) {
+    return empty(t("总览链接无效", "Invalid overview link"), anchor(labels.overview, "#overview"));
+  }
+  const params = {limit:8};
+  if (local) {
+    params.offset = offset;
+    if (!pinned) params.order = "recent";
+    if (source) Object.assign(params, {collection:"threads", source});
+  }
+  const [stats, feed, ctx, directory] = await Promise.all([request("stats"), request("search", params), request("context"), api("spaces")]);
+  if (local && (feed.items.some(item=>item.space!==space || !collections.includes(item.collection) ||
+      (source && (item.collection!=="threads" || item.source!==source))) ||
+      collections.some(key=>!Number.isSafeInteger(stats.counts[key]) || stats.counts[key]<0) ||
+      stats.sources.reduce((sum,row)=>sum+row.count,0)!==stats.counts.threads)) {
+    throw new Error(t("记录范围已变化，请重试。","Records changed. Try again."));
+  }
   const metrics = h("div", "metrics");
   for (const collection of collections) {
     metrics.append(anchor(h("span", "", labels[collection]), "#" + collection, "metric"));
     metrics.lastChild.append(h("strong", "", stats.counts[collection].toLocaleString(english ? "en" : "zh-CN")));
   }
-  const stream = h("section", "card", h("div", "panel-head", h("h2", "", t("近期记录", "Recent records")),
-    button(t("刷新", "Refresh"), () => render(), "ghost")), feed.items.length ? itemList(feed.items) :
+  const stream = h("section", "card", h("div", "panel-head", h("h2", "", source ?
+    (source==="pi" ? "Pi" : source==="codex" ? "Codex" : source) + t(" · 对话", " · Conversations") : local && pinned ? t("全部记录", "All records") : t("近期记录", "Recent records")),
+    button(t("刷新", "Refresh"), () => render(), "ghost")));
+  if (local) {
+    const count = source ? stats.sources.find(row=>row.source===source)?.count || 0 :
+      collections.reduce((sum,key)=>sum+stats.counts[key],0);
+    const sort = optionsList([["recent",t("最近更新","Recently updated")],["pinned",t("置顶优先","Pinned first")]],
+      pinned ? "pinned" : "recent", t("排序","Sort"));
+    sort.onchange = () => { location.hash = overviewLink(source,0,sort.value==="pinned"); };
+    const range = feed.items.length ? (offset+1) + "–" + (offset+feed.items.length) + " / " + count : "";
+    stream.append(h("div", "overview-controls", sort, source ? anchor(t("全部记录","All records"),"#overview") : null, h("small","",range)));
+    if (offset && !feed.items.length) stream.append(empty(t("此页已变化","Page changed"),anchor(t("返回首页","First page"), overviewLink(source,0,pinned))));
+    else if (feed.items.length !== Math.min(8,count-offset) || feed.next_offset !== (offset+8<count ? offset+8 : null)) {
+      throw new Error(t("记录数量已变化，请重试。","Record count changed. Try again."));
+    } else stream.append(feed.items.length ? itemList(feed.items) : empty(t("暂无记录。","No records yet.")));
+    if (feed.items.length && (offset || feed.next_offset!==null)) stream.append(h("div","overview-controls",
+      offset ? anchor(t("上一页","Previous"),overviewLink(source,offset-8,pinned)) : null,
+      feed.next_offset!==null ? anchor(t("下一页","Next"),overviewLink(source,feed.next_offset,pinned)) : null));
+  } else stream.append(feed.items.length ? itemList(feed.items) :
     empty(t("接入 Pi 或 Codex 后，会话会出现在这里。", "Connect Pi or Codex to see conversations here."), anchor(t("查看接入方式", "Connection guide"), "#settings")));
-  const status = h("section", "card", h("div", "panel-head", h("h2", "", t("连接器", "Connectors")), anchor(t("管理", "Manage"), "#settings")),
+  const status = h("section", "card", h("div", "panel-head", h("h2", "", local ? t("对话来源与连接器","Conversation sources & connectors") : t("连接器", "Connectors")), anchor(t("管理", "Manage"), "#settings")),
     sourceRows(stats));
   const briefing = h("section", "card", h("div", "panel-head", h("h2", "", t("启动简报", "Session brief")), anchor(t("编辑", "Edit"), "#context")),
     ctx.briefing ? h("p", "prose clip", ctx.briefing.slice(0, 370)) : empty(t("为这个空间记录当前目标和偏好。", "Add your current goals and preferences for this space.")));
@@ -1373,6 +1437,10 @@ async function render(keepSelection = false) {
     const page = await renderer();
     if (run !== generation) return;
     content.replaceChildren(page);
+    if (window.marsLocalPanel && view==="overview" && next.startsWith("overview?")) {
+      const controls = page.querySelector(".overview-controls");
+      if (controls) controls.closest(".card")?.scrollIntoView({block:"start"});
+    }
     if (selected) await showDetail(selected, decodeURIComponent(messageId));
   } catch (error) {
     if (run === generation) content.replaceChildren(heading(t("服务暂不可用", "Service unavailable")), empty(error.message, button(t("重试", "Retry"), () => render())));
@@ -1403,6 +1471,15 @@ spacePicker.addEventListener("change", () => {
   showRoute(view);
 });
 window.addEventListener("hashchange", () => render());
+if (window.marsLocalPanel) {
+  const recheck = () => {
+    if (view!=="overview" || !spaces.length) return;
+    if (document.hidden) { ++generation; content.replaceChildren(); }
+    else render();
+  };
+  window.addEventListener("focus", recheck);
+  document.addEventListener("visibilitychange", recheck);
+}
 window.addEventListener("keydown", event => {
   if (editor.open || document.querySelector(".kg-dialog[open]") || /INPUT|TEXTAREA|SELECT/.test(event.target.tagName)) return;
   if (event.key === "/") { event.preventDefault(); searchInput.focus(); }

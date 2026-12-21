@@ -122,9 +122,9 @@ class SpaceStore(Store):
 
     unindex = index
 
-    def _search_hits(self, db, query, where, args, count, offset, relaxed, exclude_strict=False):
+    def _search_hits(self, db, query, where, args, count, offset, relaxed, exclude_strict=False, *, recent=False):
         if not query:
-            return super()._search_hits(db, query, where, args, count, offset, relaxed, exclude_strict)
+            return super()._search_hits(db, query, where, args, count, offset, relaxed, exclude_strict, recent=recent)
         from .pg_search import hits
         return hits(self, db, query, where, args, count, offset, relaxed, exclude_strict)
 

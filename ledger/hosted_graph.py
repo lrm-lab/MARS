@@ -78,7 +78,7 @@ def page(store, space, raw_query, entry=None):
         return project(rows, space, q, offset, clocks=bool(axis))
 
 
-def project(rows, space, q, offset, *, clocks=False):
+def project(rows, space, q, offset, *, clocks=False, size=PAGE):
     # Page by evidence, keeping both endpoints and their source together.
     nodes, edges, sources = {}, [], {}
     seen = set()
@@ -109,7 +109,7 @@ def project(rows, space, q, offset, *, clocks=False):
             matched += 1
             if matched <= offset:
                 continue
-            if matched > offset + PAGE:
+            if matched > offset + size:
                 break
             sources[key] = {"space": space, "id": key, "revision": row["revision"]}
             if clocks:
@@ -119,7 +119,51 @@ def project(rows, space, q, offset, *, clocks=False):
             if triple:
                 a, label, b = triple
                 edge(entity(a, key), entity(b, key), label, key)
-        if matched > offset + PAGE:
+        if matched > offset + size:
             break
     return {"space": space, "nodes": list(nodes.values()), "edges": edges, "sources": list(sources.values()),
-            "next_offset": offset + PAGE if matched > offset + PAGE else None}
+            "next_offset": offset + size if matched > offset + size else None}
+
+
+# Count every current publication once (publications.entry is unique). Never
+# turn a truncated graph or a partial date series into a group-wide total.
+OVERVIEW_LIMIT = 200
+PROFILE_CHARS = 120_000
+EVIDENCE_LIMIT = 512
+
+
+def overview(store, space, graph):
+    scope = """ FROM publications p JOIN entries e ON p.entry=e.id
+                WHERE e.space='default' AND e.collection='memories'"""
+    with store.connect() as db:
+        db.execute("BEGIN")
+        total = db.execute("SELECT count(*)" + scope).fetchone()[0]
+        # Match the unfiltered published list so a reader without graph access
+        # can verify the corresponding excerpt via that same endpoint.
+        fields = ",e.updated_at AS effective_at" if graph else ""
+        rows = db.execute("SELECT e.id,e.title,p.revision" + fields + scope +
+                          " ORDER BY e.pinned DESC,e.updated_at DESC,e.id LIMIT ?", (OVERVIEW_LIMIT,))
+        items = [dict(row) for row in rows]
+        if len(items) != min(total, OVERVIEW_LIMIT):
+            raise Conflict("Publications changed")
+        result = dict(space=space, total=total, items=items, source="mars-publication",
+                      graph="disabled", entities=None, edges=None)
+        if not graph:
+            return result
+        result["graph"] = "limited"
+        if total > OVERVIEW_LIMIT:
+            return result
+        # At most one bounded current snapshot. No personal source, history,
+        # embeddings, model calls, or bodies in the response.
+        lengths = db.execute("SELECT length(e.body) AS n" + scope + " LIMIT ?", (OVERVIEW_LIMIT + 1,))
+        if sum(row["n"] for row in lengths) > PROFILE_CHARS:
+            return result
+        rows = db.execute("SELECT e.id,e.title,e.body,p.revision" + scope +
+                          " ORDER BY e.id LIMIT ?", (OVERVIEW_LIMIT + 1,))
+        graph_page = project(rows, space, "", 0, size=EVIDENCE_LIMIT)
+        if graph_page["next_offset"] is not None:
+            return result
+        if {s["id"]: s["revision"] for s in graph_page["sources"]} != {s["id"]: s["revision"] for s in items}:
+            raise Conflict("Graph sources changed")
+        entities = [node for node in graph_page["nodes"] if node["collection"] == "entity"]
+        return dict(result, graph="ready", entities=entities, edges=graph_page["edges"])

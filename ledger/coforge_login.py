@@ -26,7 +26,7 @@ OPAQUE = re.compile(r"[a-zA-Z0-9_-]{43}")
 # fragments (notably device codes), or arbitrary provider parameters.
 _ROUTE_ID = r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"
 GROUP_RETURN = re.compile(
-    rf"/app/#/(?:w/(?P<space_ws>{_ROUTE_ID})/{_ROUTE_ID}/(?:memory|graph|access|clients)"
+    rf"/app/#/(?:w/(?P<space_ws>{_ROUTE_ID})/{_ROUTE_ID}/(?:memory|overview|graph|access|clients)"
     rf"|join/(?P<join_ws>{_ROUTE_ID})/{_ROUTE_ID})"
 )
 FLOW_SECONDS = 300

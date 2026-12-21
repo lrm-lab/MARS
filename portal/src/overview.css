@@ -1,0 +1,57 @@
+.ov {display:grid;gap:18px;grid-template-columns:minmax(0,1fr)}
+.ov .ov-top,.ov .ov-row,.ov-metrics span,.ov-source button {display:flex;align-items:center}
+.ov .ov-top {justify-content:space-between;gap:10px;font-size:.875rem;color:var(--muted)}
+.ov .ov-top h2 {color:var(--text);margin:0}
+.ov .ov-top button {flex:none}
+.ov-metrics,.ov-grid {display:grid;gap:14px;grid-template-columns:repeat(4,minmax(0,1fr))}
+.ov-metrics button,.ov-box {border:1px solid var(--line);border-radius:14px;padding:18px 20px;min-width:0}
+.ov-metrics button {background:var(--panel);flex-direction:column;align-items:start;position:relative}
+.ov-metrics span {gap:8px;color:var(--muted)}
+.ov-metrics svg {color:var(--accent)}
+.ov-metrics button>svg {position:absolute;bottom:20px;right:18px}
+.ov-metrics strong {font-size:2rem;line-height:1.1;letter-spacing:-.04em;font-variant-numeric:tabular-nums}
+.ov-metrics button:hover:not(:disabled),.ov-metrics button[aria-pressed=true] {border-color:var(--accent);background:var(--accent-quiet)}
+.ov-note,.ov-box p,.ov small {font-size:.83rem;color:var(--muted);font-weight:400}
+.ov .ov-note {margin-top:-6px}
+.ov-grid {grid-template-columns:minmax(0,2fr) minmax(16rem,1fr)}
+.ov-source:only-child {grid-column:1/-1}
+.ov-source button {width:100%;padding:12px 0;justify-content:start;position:relative;margin:0 0 16px}
+.ov-source b {margin-left:auto;font-variant-numeric:tabular-nums}
+.ov-source button:after {content:"";position:absolute;bottom:0;left:0;right:0;border-radius:6px;height:6px;background:var(--success)}
+.ov-chart .ov-top>div {flex:none;display:flex;border-radius:9px;background:var(--surface)}
+.ov-chart .ov-top button {padding:4px 9px;min-height:36px}
+.ov-chart button[aria-pressed=true] {color:var(--accent);background:var(--accent-quiet)}
+.ov-bars {display:flex;overflow-x:auto;gap:1px;margin:8px 0 12px;background:repeating-linear-gradient(0deg,transparent,transparent 35px,var(--line) 36px)}
+.ov-bars button {flex:1 0 40px;height:144px;padding:6px 0;flex-direction:column;justify-content:end;gap:4px;font-size:12px;font-variant-numeric:tabular-nums}
+.ov-bars button:focus-visible {outline-offset:-2px}
+.ov-bars span {color:var(--muted);font-size:11px}
+.ov-bars i {width:min(64%,36px);background:var(--accent);border-radius:5px 5px 1px 1px}
+.ov-list {scroll-margin-top:12px}
+.ov-list:focus {outline:none}
+.ov-list .ov-top {min-height:44px}
+.ov .ov-row {width:100%;padding:13px 4px;justify-content:start;border-radius:0;border-top:1px solid var(--line);text-align:left}
+.ov-row span {min-width:0;flex:1}
+.ov-row svg {color:var(--muted);flex:none}
+.ov-row strong,.ov-row small {display:block}
+.ov-row strong {font-size:1rem;font-weight:550}
+.ov-list article h2 {margin:12px 0 8px}
+.ov-body {white-space:pre-wrap;margin-top:16px;border-top:1px solid var(--line);padding:16px 0}
+@media(max-width:1080px){
+  .ov-grid {grid-template-columns:minmax(0,1fr)}
+  .ov-metrics {grid-template-columns:repeat(2,minmax(0,1fr))}
+}
+@media(max-width:740px){
+  nav:has(a[href$="/overview"]) {display:grid;grid-template-columns:repeat(3,minmax(0,1fr))}
+  nav:has(a[href$="/overview"]) a {white-space:normal;line-height:1.2;text-align:center}
+  nav:has(a[href$="/overview"]) svg {flex:none}
+  .ov {gap:14px}
+  .ov .ov-top {font-size:.81rem}
+  .ov .ov-top h2 {font-size:1rem}
+  .ov-metrics,.ov-grid {gap:10px}
+  .ov-metrics button,.ov-box {padding:14px}
+  .ov-metrics strong {font-size:1.65rem}
+  .ov-chart .ov-top button {min-height:44px}
+}
+.ov-period {color:var(--accent);padding-inline:0}
+nav:has(a[href$="/overview"]) a.private-nav {display:inline-flex}
+@media(max-width:420px){nav:has(a[href$="/overview"]) a.private-nav svg {display:none}}

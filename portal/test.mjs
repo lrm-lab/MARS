@@ -60,6 +60,8 @@ async function check(width, colorScheme) {
         return route.fulfill({json:writes.at(-1).data})
       }
       if (path === root) return route.fulfill({json:{items}})
+      if (path === root+'/'+group.space+'/overview') return route.fulfill({json:{
+        space:group.space,total:0,items:[],source:'mars-publication',graph:'disabled',entities:null,edges:null}})
       if (path.endsWith('/entries')) {
         const selected = items.find(s => path === root+'/'+s.space+'/entries')
         if (!selected) throw Error('Unexpected scope')
@@ -97,6 +99,24 @@ async function check(width, colorScheme) {
   await show('Engineering · Morgan')
   await page.getByRole('button',{name:'Sign out'}).click()
   await show('Sign in to view your spaces')
+  const overview=deep.replace(/memory$/, 'overview')
+  items=[other]
+  await page.goto(overview)
+  await show('Sign in to view your spaces')
+  const initial=page.getByRole('link',{name:'Sign in with CoForge'})
+  assert.equal(await initial.getAttribute('href'),'/coforge/login?return_to='+encodeURIComponent(overview.slice(site.length)))
+  await initial.click()
+  await show('Page missing or access denied')
+  const choose=page.getByRole('link',{name:'Choose workspace or switch account'})
+  assert.equal(await choose.getAttribute('href'),'/coforge/login?retry_to='+encodeURIComponent(overview.slice(site.length)))
+  items=[group,other]
+  await choose.click()
+  await show('No visible publications in this group yet.')
+  assert.equal(page.url(),overview)
+  assert.equal(await page.locator('#space').inputValue(),group.space)
+  await page.getByRole('button',{name:'Sign out'}).click()
+  await show('Sign in to view your spaces')
+  console.log(width,colorScheme,'overview return_to, retry_to and original group passed')
   reads.length=0
   await page.goto(deep)
   await show('Sign in to view your spaces')

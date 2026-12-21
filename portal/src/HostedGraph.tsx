@@ -141,6 +141,10 @@ export default function HostedGraph({space,request,t}:PanelProps) {
           <p className="kg-body">{detail.body}</p>
         </> : <p>{t('正在核对出处…','Checking source…')}</p>}
       </article> : <>
+        <p className="meta">{t('本页计数','Page counts')} · {filter.q ? t('筛选','Filter')+' “'+filter.q+'”' : t('全部关键词','All keywords')}
+          {' · '}{filter.day ? t('截至 ','Through ')+filter.day : t('不限日期','All dates')}
+          {' · '}{page.edges.filter(e=>e.b!==e.entry).length}{t(' 条实体间关系，',' fact relations, ')}
+          {page.edges.filter(e=>e.b===e.entry).length}{t(' 条引用。发布可跨页。',' mentions. Publications can span pages.')}</p>
         <MapView graph={page} inspect={inspect} t={t}/>
         {!!page.sources.length && <section className="group-timeline">
           <h2>{t('本页时间线','Timeline for this page')}</h2>

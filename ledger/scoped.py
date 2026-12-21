@@ -49,7 +49,7 @@ PRIVATE_MANIFEST_ROUTE = re.compile(r"/v1/spaces/([a-f0-9-]{36})/private-memory/
 MCP_ROUTE = re.compile(r"/v1/spaces/([a-f0-9-]{36})/mcp")
 GRAPH_ROUTE = re.compile(r"/spaces/([a-f0-9-]{36})/graph")
 BROWSER_SPACES_ROUTE = re.compile(PERSONAL_SPACES
-                                  + r"(?:/([a-f0-9-]{36})/(default|dm-agents|clients|entries|members|publications|applications|agent-invites|graph)(?:/([a-f0-9-]{36}))?)?")
+                                  + r"(?:/([a-f0-9-]{36})/(default|dm-agents|clients|entries|members|publications|applications|agent-invites|graph|overview)(?:/([a-f0-9-]{36}))?)?")
 ENTRY_FIELDS = {"title", "body", "kind", "tags", "pinned"}
 SPACE_ROLES = {
     "user": {"read", "write"},
@@ -1028,7 +1028,24 @@ class ScopedHandler(JsonHandler):
                 raise ValueError("Expected device confirmation")
             self.result(200, login.connections.browser(viewer, payload))
             return
-        if resource == "graph" and self.command == "GET":
+        if resource == "overview" and self.command == "GET" and not child and not raw_query:
+            if not expected or not member:
+                raise RequestError(412, "Expected the current user and workspace")
+
+            def enabled():
+                with closing(catalog.connect()) as db:
+                    if viewer.require_space(db, space)["kind"] != "shared":
+                        raise KeyError(space)
+                return space in getattr(catalog, "graph_groups", ())
+
+            graph = enabled()
+            store = catalog.store(space)
+            data = hosted_graph.overview(store, space, graph)
+            if enabled() != graph or data != hosted_graph.overview(store, space, graph):
+                raise revisions.Conflict("Group overview changed")
+            if enabled() != graph:
+                raise revisions.Conflict("Graph availability changed")
+        elif resource == "graph" and self.command == "GET":
             if not expected or not member:
                 raise RequestError(412, "Expected the current user and workspace")
             def check():

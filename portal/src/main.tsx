@@ -3,12 +3,13 @@ import { createRoot } from 'react-dom/client'
 import { HashRouter, Link, NavLink, Navigate, Route, Routes, useNavigate, useParams } from 'react-router'
 import { QueryClient, QueryClientProvider, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Button } from 'react-aria-components'
-import { Network, HardDrive, BookOpen, ChevronDown, CircleAlert, Languages, LogOut, MonitorSmartphone, Moon, Sun, Users } from 'lucide-react'
+import { ChartNoAxesCombined, Network, HardDrive, BookOpen, ChevronDown, CircleAlert, Languages, LogOut, MonitorSmartphone, Moon, Sun, Users } from 'lucide-react'
 import { ApiError, getJSON, spacesPath } from './api'
 import type { User, Space, Translate, PanelProps } from './api'
 import {DefaultSpace,PersonalAccess} from './PersonalAccess'
 import {PrivateSource} from './PrivateSource'
 import Memory from './Memory'
+import Overview from './Overview'
 import HostedGraph from './HostedGraph'
 import Management, {Join, DeviceReview} from './Management'
 import CreateSpace from './CreateSpace'
@@ -17,6 +18,7 @@ import {connection,FirstConnection,prepareConnection} from './FirstConnection'
 import './style.css'
 
 const pages = {
+  overview: [ChartNoAxesCombined, '空间总览', 'Overview'],
   memory: [BookOpen, '记忆', 'Memory'],
   graph: [Network, '知识图谱', 'Knowledge graph'],
   access: [Users, '成员与权限', 'Members'],
@@ -44,6 +46,7 @@ function Panel({ user, space, t, page, invalidate, invite }: Omit<PanelProps, 'r
   const props = { user, space, request, t }
   if (page==='access' && space.kind==='user' && space.owner && space.dm_agents===true)
     return <PersonalAccess {...props}/>
+  if (page === 'overview') return <Overview {...props}/>
   if (page === 'graph') return <HostedGraph {...props}/>
   return page === 'memory' ? <Memory {...props}/> : <Management {...props} page={page} invite={invite}/>
 }
@@ -183,7 +186,7 @@ function Workspace({t, refresh, join, privateSource, pair}: {pair?:boolean; t: T
       <Button onPress={refresh}>{t('重新加载','Reload')}</Button></main>
     return <Navigate replace to={route(user,home,'memory')}/>
   }
-  if (!space || (params.page==='graph' && !space.graph) || !Object.hasOwn(pages, params.page ?? ''))
+  if (!space || (params.page==='overview' && space.kind!=='shared') || (params.page==='graph' && !space.graph) || !Object.hasOwn(pages, params.page ?? ''))
     return <main className="notice" role="alert"><h1>{t('页面不存在或无权访问','Page missing or access denied')}</h1>{back}</main>
   const page = params.page as Page
   const personal=space.kind==='user' && space.owner && space.dm_agents===true
@@ -201,7 +204,7 @@ function Workspace({t, refresh, join, privateSource, pair}: {pair?:boolean; t: T
         <div className="select-wrap">
           <select id="space" value={space.space} onChange={e => {
             const next = items.find(s => s.space === e.target.value)
-            if (next) navigate(route(user,next,page==='graph' && !next.graph?'memory':page))
+            if (next) navigate(route(user,next,(page==='graph' && !next.graph) || (page==='overview' && next.kind!=='shared')?'memory':page))
           }}>
             {items.map(item => <option key={item.space} value={item.space}>{item.name}
               {duplicates.has(item.name) ? ' · ' + item.space : ''}</option>)}
@@ -210,6 +213,7 @@ function Workspace({t, refresh, join, privateSource, pair}: {pair?:boolean; t: T
       </div>
       <nav aria-label={t('空间页面','Space pages')}>
         {(Object.keys(pages) as Page[]).map(key => {
+          if (key==='overview' && space.kind!=='shared') return null
           if (key==='graph' && !space.graph) return null
           const [Icon] = pages[key]
           return <NavLink key={key} to={route(user,space,key)}><Icon size={18} aria-hidden/>{pageName(key)}</NavLink>

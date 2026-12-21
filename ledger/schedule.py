@@ -232,16 +232,55 @@ def _tag_evidence(text):
     return clocks, rates
 
 
+# A different slot elsewhere in the record cannot prove a replacement.
+# Limit implicit cleanup to the same statement with its schedule changed,
+# or an unambiguous cancellation naming the previous clock.
+_TENTATIVE = re.compile(
+    r"也许|或许|假如|若|建议|提议|考虑|打算|拟|候选|待定|待确认|暂定|尚未|未定|没定|未确认|待批|未通过|未获|未批准|没有|否定|驳回|撤销|未决定"
+    r"|能否|不|拒绝|否决|取消|停止|别改|勿改|并非|\b(?:not|never|maybe|might|if|proposed|pending|cancelled)\b", re.I)
+_TAG_WHEN = re.compile(
+    rf"{_RATE}|(?:仅在|只在|仅限|仅|只)?(?:本|这|下)?(?:{_DAY.pattern})|{_ONCE.pattern}"
+    r"|单次|每个?(?:早|晚)|\b(?:daily|weekly|monthly)\b", re.I)
+
+
+def _statement_shape(text):
+    # Keep other text and clause boundaries, including non-clock time
+    # expressions. A paraphrase we cannot align is not permission to drop tags.
+    # A rate moving into a different clause is a different schedule.
+    shape = []
+    for clause in _CLAUSES.split(text):
+        if not clause.strip():
+            continue
+        timed = _TAG_CLOCK.sub(":", clause)
+        words = _TAG_WHEN.sub("", timed)
+        words = re.sub(r"[ \t]+|(?:明确)?(?:调整为|改为|改到)|(?:执行|一次)(?=\s*[.]?$)", "", words)
+        shape.append((words, bool(_RATE_MENTION.search(clause) or _ONCE.search(clause)
+                                  or _count_once(clause) or "单次" in clause)))
+    return shape
+
+
 def inherited_tags(labels, previous, current):
     """Drop only whole schedule labels contradicted by a replacement schedule."""
     if previous == current or not any(_TAG_CLOCK.fullmatch(t) or _RATE_TAG.fullmatch(t) for t in labels):
         return labels
     old_times, old_rates = _tag_evidence(previous)
     new_times, new_rates = _tag_evidence(current)
+    active, ended = _ENDED_CLOCK.subn("", current)
+    if (_TENTATIVE.search(active) or _UNCLEAR.search(active)
+            or len(old_times) > 1 or len(old_rates) > 1 or len(new_rates) > 1):
+        return labels
+    if ended:
+        if ended != 1 or not old_times:
+            return labels
+        note = _ENDED_CLOCK.search(current)[0]
+        if _tag_evidence(note.strip().removeprefix("原")) != (old_times, old_rates):
+            return labels
+    elif _statement_shape(previous) != _statement_shape(current):
+        return labels
     kept = []
     for tag in labels:
         clock = _TAG_CLOCK.fullmatch(tag)
-        if clock and new_times and (int(clock[1]), clock[2]) in old_times - new_times:
+        if clock and len(new_times) == 1 and (int(clock[1]), clock[2]) in old_times - new_times:
             continue
         if new_rates and _RATE_TAG.fullmatch(tag):
             rates = {"once"} if tag.startswith("单次") else frequencies(tag)

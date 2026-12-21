@@ -105,10 +105,37 @@ class RevisionTest(unittest.TestCase):
         self.revise(1, "每日 9：10 点名，每周二 11:00 巡检")
         self.assertEqual(self.store.get(self.key)["tags"], labels)
         self.assertEqual(self.store.search(query="10:10 组")["items"][0]["tags"], labels)
+        # Dropping the inspection clause gives no replacement for its weekly rate.
         self.revise(2, "每天 09:10 点名，另有一次性纸杯")
-        self.assertEqual(self.store.get(self.key)["tags"], [t for t in labels if t != "每周"])
+        self.assertEqual(self.store.get(self.key)["tags"], labels)
         self.revise(3, "时间待定，是否取消尚未确定")
-        self.assertEqual(self.store.get(self.key)["tags"], [t for t in labels if t != "每周"])
+        self.assertEqual(self.store.get(self.key)["tags"], labels)
+
+    def test_only_confirmed_schedule_replacements_drop_tags(self):
+        tags = ["点名", "09:30", "每日任务"]
+        daily = "每日 09:30 点名"
+        both = daily + "，11:00 开会"
+        for before, after, keep in (
+            (both, "每日 9点30分点名，11:00 开会", tags),
+            (both, "每日九点半点名，11:00 开会", tags),
+            (daily + "，另每周一开会", "一天一次 09:30 点名，另每周一开会", tags),
+            (daily + "，另每周一开会", "一天一次九点半点名，另每月 12:00 开会", tags),
+            (daily, "点名时间还没定，可能改为每周一 11:00。", tags),
+            (daily, "不要改为每周一 11:00 点名", tags),
+            (daily, "建议改为每周一 11:00 点名，待确认", tags),
+            (daily, "若通过审批，改为每周一 11:00 点名", tags),
+            (daily + "，另有培训", "09:30 点名，另有每周培训", tags),
+            (daily, "原每日 09:30 点名已取消。每周一 11:00 点名的方案未通过。", tags),
+            (daily, "仅在本周一 11:00 点名一次。", ["点名"]),
+            (daily, "每日 11:00 点名", ["点名", "每日任务"]),
+            (daily, "每周三 09:30 点名", ["点名", "09:30"]),
+            (daily, "每周三 11:00 点名", ["点名"]),
+        ):
+            with self.subTest(before=before, after=after):
+                self.key = self.store.save(dict(title="点名", body=before, tags=tags))["id"]
+                self.revise(1, after)
+                self.assertEqual(self.store.get(self.key)["tags"], keep)
+                self.assertEqual(revisions.read_version(self.store, "default", self.key, 1)["tags"], tags)
 
     def test_old_clock_also_used_by_a_current_event(self):
         self.key = self.store.save(dict(title="交班", body="每日 08:11 交班", tags=["每日提醒", "08:11"]))["id"]

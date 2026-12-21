@@ -1,6 +1,7 @@
 import {useEffect,useImperativeHandle,useRef,useState,type Ref} from 'react'
 import {ApiError, type PanelProps} from './api'
 import {root, type Document, type Key, type Target} from './documents-data'
+import DocumentFile,{type Preview} from './DocumentFile'
 import {uuid} from './launch'
 import {ArrowRight,Trash2} from 'lucide-react'
 
@@ -19,6 +20,9 @@ export default function DocumentAction({ref,space,t,request,doc,cite,withdraw,do
   }))
   const [title,setTitle]=useState(original.title)
   const [body,setBody]=useState(original.body)
+  const [preview,show]=useState<Preview>()
+  const priorTitle=useRef(original.title)
+  const [reading,read]=useState(false)
   const [confirmation,confirm]=useState<string>()
   const [state,change]=useState<'busy'|'unknown'|'invalid'>()
   const [retry,setRetry]=useState(false)
@@ -26,15 +30,16 @@ export default function DocumentAction({ref,space,t,request,doc,cite,withdraw,do
   const pending=useRef<AbortController>(null)
   const action=withdraw?'withdraw':cite?'cite':doc?'correct':'create'
   const edit=!cite && !withdraw
-  const locked=state==='busy' || state==='unknown'
+  const locked=reading || state==='busy' || state==='unknown'
   const bytes=new TextEncoder().encode(body).length
-  const ready=!edit || (title.trim() && body.trim() && bytes<=262144)
+  const ready=!reading && (!edit || ((!doc?.pdf || preview) && title.trim() && body.trim() && bytes<=262144))
+  const missing=preview?.pdf_proof?body.split('\n').flatMap((line,i)=>line?[]:[i+1]):[]
   const button=useRef<HTMLButtonElement>(null)
   useEffect(()=>()=>pending.current?.abort(),[])
   useEffect(()=>{if (confirmation)button.current?.focus()},[confirmation])
 
   const prompt=useRef<HTMLDialogElement>(null)
-  const dirty=edit && !retry && (title!==original.title || body!==original.body)
+  const dirty=edit && !retry && (!!preview || title!==original.title || body!==original.body)
   // Guard only explicit exits. Losing access or hiding the tab unmounts
   // the editor and its dialog immediately, without a navigation blocker.
   function requestCancel() {
@@ -53,6 +58,7 @@ export default function DocumentAction({ref,space,t,request,doc,cite,withdraw,do
       request_id:requestId,
       ...(doc && {action,expected_version:doc.version}),
       ...(edit && {title:title.trim(),body}),
+      ...(preview?.pdf_proof && {pdf_proof:preview.pdf_proof}),
       ...(cite && {paragraph:cite.target.paragraph,memory:cite.memory.id,memory_version:cite.memory.version}),
       ...(confirmation && {confirmation})
     }
@@ -96,11 +102,24 @@ export default function DocumentAction({ref,space,t,request,doc,cite,withdraw,do
   <form className="doc-action" onSubmit={e=>{e.preventDefault(); void submit()}}>
     {edit && !retry && <>
       <p className="doc-draft">{t('切换标签页或刷新会清除未保存的内容。','Switching tabs or refreshing clears unsaved changes.')}</p>
+      <DocumentFile {...{space,request,t,fail}} disabled={locked || !!preview || body!==original.body} change={read} load={(name,value)=>{
+        priorTitle.current=title
+        show(value);setTitle(title===original.title?name.slice(0,240):title);setBody(value.body)
+      }}/>
+      {preview && <button type="button" disabled={locked} onClick={()=>{
+        show(undefined);setTitle(priorTitle.current);setBody(original.body)
+      }}>{t('放弃此次导入','Discard import')}</button>}
+      {reading && <p role="status">{t('正在读取文件…','Reading file…')}</p>}
+      {doc?.pdf && !preview && <p>{t('请重新选择文件以更正此版本。','Choose a replacement file to revise this version.')}</p>}
+      {preview?.pdf_proof && <p>{t('PDF 提取文本，共 '+preview.pages+' 页，'+preview.empty+' 页未提取到文字。',
+        'Extracted PDF text · '+preview.pages+' pages · '+preview.empty+' without text.')}</p>}
+      {missing.length>0 && <p role="status">{t('未提取到文字的页码为 '+missing.join('、')+'。扫描页请先做文字识别。',
+        'No text on pages '+missing.join(', ')+'. Run OCR on scanned pages.')}</p>}
       <label>{t('资料标题','Document title')}
         <input autoFocus required maxLength={240} readOnly={locked} value={title} onChange={e=>setTitle(e.target.value)}/></label>
-      <label>{t('粘贴纯文本','Paste plain text')}
-        <textarea required rows={10} readOnly={locked} value={body} onChange={e=>setBody(e.target.value)}/></label>
-      <div className="doc-meta"><span>{t('每行一段，空行也计入段号。','One paragraph per line, including blank lines.')}</span>
+      <label>{preview?.pdf_proof || doc?.pdf && !preview?t('核对提取文本','Review extracted text'):t('粘贴纯文本','Paste plain text')}
+        <textarea required rows={10} readOnly={locked || !!preview?.pdf_proof || !!doc?.pdf && !preview} value={body} onChange={e=>setBody(e.target.value)}/></label>
+      <div className="doc-meta"><span>{preview?.pdf_proof || doc?.pdf && !preview?t('每行对应原文件一页。','One line per page.'):t('每行一段，空行也计入段号。','One paragraph per line, including blank lines.')}</span>
         <span role={bytes>262144?'alert':undefined}>{bytes.toLocaleString()} / 262,144 {t('字节','bytes')}</span></div>
       {doc && <p>{t('保存新版本后，指向旧版本的引用将失效。','Saving a new version invalidates earlier references.')}</p>}
     </>}

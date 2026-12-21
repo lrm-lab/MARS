@@ -1,3 +1,4 @@
+import {versionRecorded} from './localInstant'
 import {useEffect, useRef, useState} from 'react'
 import {ArrowLeft, ArrowUpRight, BookOpen, ChevronRight, CircleDot, GitFork, Link2, RefreshCw} from 'lucide-react'
 import {ApiError, spacesPath, type PanelProps, type Translate} from './api'
@@ -150,7 +151,7 @@ export default function Overview({user,space,request,t,denyGroup}:PanelProps & {
   function publication(r:Row, context?:string) {
     return <button className="ov-row" key={r.id} onClick={()=>{setBody(undefined); select(r); focus()}}>
       <span>{context && <small>{context}</small>}<strong>{r.title}</strong>
-        <small>{r.id.slice(0,8)} · v{r.revision}{r.effective_at && Number.isFinite(Date.parse(r.effective_at)) && ' · '+time(r.effective_at)}</small></span>
+        <small>{r.id.slice(0,8)} · v{r.revision}{r.effective_at && Number.isFinite(Date.parse(r.effective_at)) && ' · '+versionRecorded(t)+' · '+time(r.effective_at)}</small></span>
       <ChevronRight size={17}/></button>
   }
   return <section className="ov">
@@ -162,7 +163,7 @@ export default function Overview({user,space,request,t,denyGroup}:PanelProps & {
         {value!=null && <ArrowUpRight size={16}/>}</button>)}</div>
     {graph==='ready' ? <p className="ov-note">{t('共 ','Total ')}{total+names.size}{t(' 个节点，',' nodes · ')}
       {edges!.length}{t(' 条连线。引用连接实体与发布记录，同一事实有多条出处时分别计数。',' links. Mentions connect entities to records. Each source counts separately.')}</p>
-      : <p className="ov-note">{graph==='disabled' ? t('本组未启用图谱，无法查看生效日期、实体及关系。','Graph disabled for this group. Effective dates, entities and links are unavailable.')
+      : <p className="ov-note">{graph==='disabled' ? t('本组未启用图谱，无法查看本版记录时间、实体及关系。','Graph disabled for this group. Version timestamps, entities and links are unavailable.')
         : t('超出图谱汇总上限，未显示全组实体和连线数。','Graph limit reached. Group entity and link counts unavailable.')}</p>}
     {total===0 ? <p className="ov-box">{t('本组还没有可见的已发布记忆。','No visible publications in this group yet.')}</p> : <>
       <div className="ov-grid">
@@ -172,7 +173,7 @@ export default function Overview({user,space,request,t,denyGroup}:PanelProps & {
           <p>{t('可追溯到本组发布版。未提供原始连接器、作者或频道。','Only group publications are verified. Original connectors, authors and channels are unavailable.')}</p>
         </section>
       </div>
-      {!dated && graph!=='disabled' && <p className="ov-note">{t('生效时间不完整，暂不展示日期分布。','Effective dates incomplete. Distribution unavailable.')}</p>}
+      {!dated && graph!=='disabled' && <p className="ov-note">{t('本版记录时间不完整，暂不展示日期分布。','Version timestamps incomplete. Distribution unavailable.')}</p>}
       {more && <p className="ov-note">{t('总数覆盖全组。此处仅列前 200 条，不展示不完整的日期分布。更多记录请到「记忆」查询。','Total covers the group. Only 200 records listed. Date distribution omitted. Search Memory for more.')}</p>}
       <section className="ov-box ov-list" ref={listing} tabIndex={-1} aria-label={t('核对记录','Inspect records')}>
         {selected ? <article>
@@ -180,7 +181,7 @@ export default function Overview({user,space,request,t,denyGroup}:PanelProps & {
           <h2>{selected.title}</h2>
           <p>{labels.source} · v{selected.revision} · {selected.id}</p>
           <p>{t('小组','Group')} · {space.name} · {space.space}</p>
-          {selected.effective_at && Number.isFinite(Date.parse(selected.effective_at)) && <p>{t('当前版生效','Effective')} · {time(selected.effective_at)}</p>}
+          {selected.effective_at && Number.isFinite(Date.parse(selected.effective_at)) && <p>{versionRecorded(t)} · {time(selected.effective_at)}</p>}
           {graph==='disabled' && <p>{t('仅显示发布摘要','Publication excerpt only')}</p>}
           <div className="ov-body">{body??t('正在核对出处…','Checking source…')}</div>
         </article> : <>
@@ -217,7 +218,7 @@ function Distribution({items,t,day,pick}:{items:Row[]; t:Translate; day:string; 
   const heights=dates.map(d=>buckets.filter(b=>b===d).length)
   const max=Math.max(1,...heights)
   return <section className="ov-box ov-chart">
-    <div className="ov-top"><h2>{t('当前版生效分布','Current versions by effective date')}</h2>
+    <div className="ov-top"><h2>{t('本版记录时间分布','Current versions by date recorded')}</h2>
       <div>{[7,30].map(n=><button key={n} aria-pressed={days===n} onClick={()=>{range(n); if(day) pick(String(n))}}>{n}{t(' 天','d')}</button>)}</div></div>
     <div className="ov-bars" ref={end}>{dates.map((d,i)=>
       <button key={d} aria-label={d+' · '+heights[i]} aria-pressed={day===d} onClick={()=>pick(d)}>

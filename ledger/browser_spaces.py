@@ -8,6 +8,12 @@ from . import agent_invites, dm_grants, personal_devices, published_pairing
 from .store import string
 
 PERSONAL_SPACES = "/coforge/personal-spaces"
+WRITER_SCHEMA = """
+CREATE TABLE IF NOT EXISTS publication_writer_epochs (
+    space TEXT PRIMARY KEY REFERENCES browser_personal_spaces(space) ON DELETE CASCADE,
+    epoch INTEGER NOT NULL
+);
+"""
 DEFAULT_SCHEMA = """
 CREATE TABLE IF NOT EXISTS browser_personal_defaults (
     issuer TEXT NOT NULL, workspace TEXT NOT NULL, member TEXT NOT NULL,
@@ -72,7 +78,7 @@ CREATE TABLE IF NOT EXISTS browser_space_agents (
     role TEXT NOT NULL CHECK(role IN ('read', 'write')),
     PRIMARY KEY (space, member)
 );
-""" + agent_invites.SCHEMA + DEFAULT_SCHEMA + dm_grants.SCHEMA
+""" + agent_invites.SCHEMA + DEFAULT_SCHEMA + dm_grants.SCHEMA + WRITER_SCHEMA
 MAX_SPACES = 50
 MAX_CLIENTS = 30
 
@@ -363,6 +369,13 @@ class BrowserSpaces:
                 else:
                     db.execute("DELETE FROM browser_space_agents WHERE space=? AND member=?", (space, member))
                 return {"member": member, "role": role, "kind": kind}
+            # Only an actual loss of human write access invalidates pending
+            # publication previews, even if the same membership is restored.
+            if role != "write" and db.execute("""
+                    SELECT 1 FROM browser_space_members WHERE space=? AND member=? AND role='write'""",
+                    (space, member)).fetchone():
+                db.execute("""INSERT INTO publication_writer_epochs VALUES (?,1)
+                    ON CONFLICT(space) DO UPDATE SET epoch=publication_writer_epochs.epoch+1""", (space,))
             # Direct grants and removals invalidate any pending approval for that user.
             db.execute("DELETE FROM browser_join_requests WHERE space=? AND member=?", (space, member))
             if role:

@@ -1,3 +1,4 @@
+import {versionRecorded} from './localInstant'
 import { CalendarDays, ListFilter, Network, Tags } from 'lucide-react'
 import type { Translate } from './api'
 import type { Entry, Results } from './memory-data'
@@ -52,7 +53,7 @@ export function MemoryFilters({options:choices,summary,shared,t,filter,change,q,
       {active && <button onClick={()=>change(empty)}>{t('重置','Reset')}</button>}</div>}
     {q && <button className="match-only" aria-pressed={filter.titles}
       onClick={()=>change({...filter,titles:!filter.titles})}>{t('本页仅标题匹配','Title matches on this page')}</button>}
-    {dates.length>0 && <label><CalendarDays size={15}/>{shared?t('当前版生效日','Effective date'):t('更新日期','Updated')}
+    {dates.length>0 && <label><CalendarDays size={15}/>{shared?versionRecorded(t):t('更新日期','Updated')}
       <select value={filter.date} onChange={e=>change({...filter,date:e.target.value})}>
         <option value="">{t('全部日期','All dates')}</option>
         {dates.map(d=><option key={d}>{d}</option>)}

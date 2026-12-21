@@ -160,6 +160,12 @@ class PostgresCatalog(SpaceCatalog):
         with closing(self.connect()) as db:
             if [r[0] for r in db.execute("SELECT version FROM schema_version")] != [layout.VERSION]:
                 raise RuntimeError("Unsupported MARS database version")
+            if db.execute("""
+                    SELECT to_regclass('mars_catalog.publication_writer_epochs') IS NULL OR EXISTS (
+                        SELECT 1 FROM spaces s WHERE NOT EXISTS (
+                            SELECT 1 FROM pg_tables t WHERE t.tablename='publication_details'
+                            AND t.schemaname='mars_s_' || replace(s.id,'-','')))""").fetchone()[0]:
+                raise RuntimeError("Stop MARS and run offline add-references before serving")
             self.has_note_table = db.execute(
                 "SELECT to_regclass('mars_catalog.browser_dm_notes') IS NOT NULL").fetchone()[0]
             self.has_dm_table = db.execute(

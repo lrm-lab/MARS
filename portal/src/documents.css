@@ -48,3 +48,8 @@
 .docs .doc-discard {margin:auto}
 .docs .doc-discard h2 {margin-top:0}
 .doc-discard .doc-tools {justify-content:flex-end;margin:20px 0 0}
+.evidence {margin-top:1.5rem}
+.evidence h3 {margin-bottom:.65rem}
+.evidence .doc-row span span {display:block;white-space:pre-wrap;color:var(--text)}
+.evidence .doc-row small:first-of-type {color:var(--accent)}
+.doc-action input[type=file] {margin-bottom:1em}

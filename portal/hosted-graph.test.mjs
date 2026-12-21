@@ -95,13 +95,20 @@ async function checkClocks() {
     if(action!=='撤回'){
       await dialog.getByLabel('标题',{exact:true}).fill('同名记录')
       await dialog.getByLabel('共享结论').fill('Atlas -> reviews -> '+['','May','April','June'][version])
-      const field=dialog.locator('input[type=datetime-local]')
+      if(action==='更正'){
+        await dialog.getByLabel('变更类型').selectOption('update')
+        const effective=dialog.getByLabel(/^生效时间/)
+        assert.equal(await effective.inputValue(),'')
+        await effective.fill('2022-01-07T09:00')
+      }
+      const field=dialog.getByLabel(/^发生时间/)
       assert.equal(await field.inputValue(),'')
       if(version!==3) await field.fill('2022-01-06T00:30')
     }
     await button(dialog,action==='撤回'?'预览撤回':'预览发布').tap()
     if(action!=='撤回'){
-      await dialog.getByText(version===3?/未确认，本版/:/Asia\/Shanghai/).waitFor()
+      await dialog.getByText(version===3?/^发生时间 · 未确认，本版/:/^发生时间 · .*Asia\/Shanghai/).waitFor()
+      if(action==='更正')await dialog.getByText(/^后来发生变化 · 生效 .*09:00/).waitFor()
       await shot(writer,'preview-v'+version)
     }
     await button(dialog,action==='撤回'?'确认撤回':'确认发布').tap()
@@ -118,7 +125,7 @@ async function checkClocks() {
     await p.locator('.group-timeline').waitFor()
     assert.equal(await p.locator('.group-timeline li').count(),6)
     assert.equal(await p.getByText(/首次录入|First recorded/).count(),6)
-    assert.equal(await p.getByText(/当前版生效|Current version effective/).count(),6)
+    assert.equal(await p.locator('.group-timeline .group-clocks').getByText(/本版记录时间|Version recorded/).count(),6)
     assert.equal(await p.locator('.group-timeline li').filter({hasText:/未确认|Unconfirmed/}).count(),5)
     const titles=await p.locator('.group-timeline button').filter({hasText:'同名记录'}).allInnerTexts()
     assert.equal(new Set(titles).size,3)
@@ -173,7 +180,7 @@ async function checkClocks() {
   await refresh()
   await east.locator('.group-timeline button').tap()
   await east.locator('.kg-body').filter({hasText:'April'}).waitFor()
-  await east.locator('.kg-focus').getByText(/当前版生效/).waitFor()
+  await east.locator('.kg-focus').getByText(/本版记录时间/).waitFor()
   await shot(east,'east-v2')
   assert.ok((await east.locator('.kg-focus small').innerText()).includes(id+' · v2'))
   await update('更正',3)
@@ -188,6 +195,32 @@ async function checkClocks() {
   await east.locator('.kg-focus').getByText(/未确认/).waitFor()
   assert.ok((await east.locator('.kg-focus small').innerText()).includes(id+' · v3'))
   await shot(east,'east-v3')
+  // The graph timestamp is updated_at. Only the publication carries the
+  // declared effective instant. v3 cleared the event time independently.
+  const audit=await browser.newPage(mobile)
+  audit.setDefaultTimeout(7000)
+  try {
+    const root=base+'/app/#/w/workspace-a/'+group+'/'
+    const target='?entry='+id+'&revision=3'
+    const clock=await east.locator('.kg-focus .group-clocks').getByText(/^本版记录时间/).innerText()
+    const stamp=clock.split(' · ')[1]
+    assert.ok(stamp)
+    await audit.goto(root+'memory'+target)
+    await audit.locator('.pub-review').getByText(/生效 2022\/1\/7 .*09:00/).waitFor()
+    await audit.locator('.mem-detail').getByText('本版记录时间',{exact:true}).waitFor()
+    await audit.goto(root+'overview')
+    await audit.locator('.ov-row').filter({hasText:id.slice(0,8)+' · v3'}).click()
+    await audit.locator('.ov-list article').getByText(clock,{exact:true}).waitFor()
+    for(const view of ['timeline','library']){
+      await audit.goto(root+view+target)
+      const detail=audit.locator('.pub-detail')
+      await detail.getByText('本版记录时间',{exact:true}).waitFor()
+      assert.ok((await detail.innerText()).includes(stamp))
+      assert.match(await detail.innerText(),/未确认/)
+      assert.doesNotMatch(await detail.innerText(),/当前版生效/)
+    }
+    console.log('v3 version timestamp, effective time and unconfirmed event verified across five views')
+  } finally {await audit.close()}
   await update('撤回',4)
   await refresh()
   await east.locator('.group-timeline').waitFor()

@@ -11,3 +11,7 @@ export function localInstant(iso:string,t:Translate) {
     .formatToParts(value).find(part=>part.type==='timeZoneName')?.value
   return [date,time,offset].filter(Boolean).join(' · ')
 }
+
+// The graph and overview APIs expose updated_at as effective_at. Publication
+// declarations use the same field name for a separate, user-supplied instant.
+export const versionRecorded = (t:Translate) => t('本版记录时间','Version recorded')

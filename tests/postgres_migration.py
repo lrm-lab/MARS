@@ -93,6 +93,45 @@ class Migration(unittest.TestCase):
         self.assertEqual(len(ids),1)
         verify(set(records)|ids)
 
+    def test_reference_upgrade_guards_and_recovery(self):
+        from ledger import pg_schema
+        migrate(self.dsn, "init", self.root)
+        with closing(PostgresCatalog(self.root, self.dsn)) as pg:
+            private = owner(pg).create(dict(name="Private"))["space"]
+            group = owner(pg).create(dict(name="Team", kind="shared"))["space"]
+            key = pg.store(private).save(dict(title="Before", body="Private"))["id"]
+            entry = commit(pg, private, group, key, "Existing")["entry"]
+            with self.assertRaises(Mismatch):
+                migrate(self.dsn, "add-references", self.root)
+        wait_for_shutdown(self.dsn)
+        # A current catalog with one legacy space must also fail closed.
+        with psycopg.connect(self.dsn) as db:
+            pg_schema.select_schema(db, pg_schema.schema(group))
+            db.execute("DROP TABLE publication_details")
+        with self.assertRaisesRegex(RuntimeError, "add-references"):
+            PostgresCatalog(self.root, self.dsn)
+        wait_for_shutdown(self.dsn)
+        with psycopg.connect(self.dsn) as db:
+            db.execute("DROP TABLE mars_catalog.publication_writer_epochs")
+        before = self.root / "before"
+        baseline = migrate(self.dsn, "export", before)
+        for _ in range(2):
+            migrate(self.dsn, "add-references", self.root)
+        self.assertEqual(baseline, migrate(self.dsn, "verify", before))
+        with closing(PostgresCatalog(self.root, self.dsn)) as pg:
+            self.assertEqual(pg.store(group).get(entry)["body"], "Existing")
+            other = pg.store(private).save(dict(title="After", body="Private"))["id"]
+            data = dict(target=group, title="Review", body="Published", references=[dict(entry=entry, revision=1)])
+            preview = publish(owner(pg), private, other, data)
+            publish(owner(pg), private, other, dict(data, confirmation=preview["confirmation"]))
+        wait_for_shutdown(self.dsn)
+        after = self.root / "after"
+        report = migrate(self.dsn, "export", after)
+        self.assertEqual(report[group]["publication_details"][0], 1)
+        self.assertEqual(report, migrate(self.dsn, "verify", after))
+        with database() as fresh:
+            self.assertEqual(report, migrate(fresh, "import", after))
+
     def test_document_upgrade_and_roundtrip(self):
         from ledger import documents, personal_overview, pg_schema
         from ledger.pg_migrate import DOCUMENTS

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState, type ComponentType } from 'react'
+import Documents from './Documents'
 import { ReturnPosition } from './ReturnPosition'
 import { createRoot } from 'react-dom/client'
 import { HashRouter, Link, NavLink, Navigate, Route, Routes, useLocation, useNavigate, useParams } from 'react-router'
@@ -35,11 +36,13 @@ const pages = {
   timeline: [History, '时间线', 'Timeline'],
   graph: [Network, '知识图谱', 'Knowledge graph'],
   library: [Library, '资料库', 'Library'],
+  documents: [Library, '个人资料库', 'My library'],
   overview: [ChartNoAxesCombined, '空间总览', 'Overview'],
   access: [Users, '成员与权限', 'Members'],
   clients: [MonitorSmartphone, '客户端', 'Clients'],
 } as const
 type Page = keyof typeof pages
+const ownsDocuments = (space:Space) => space.kind==='user' && space.owner
 const hasOverview = (space:Space) => space.kind==='shared' || (space.kind==='user' && space.owner)
 const route = (user: User, space: Space, page: Page) =>
   '/w/' + encodeURIComponent(user.workspace_id) + '/' + encodeURIComponent(space.space) + '/' + page
@@ -62,6 +65,7 @@ function Panel({ user, space, t, page, invalidate, invite, denyGroup, refresh }:
   const props = { user, space, request, t }
   if (page==='access' && space.kind==='user' && space.owner && space.dm_agents===true)
     return <PersonalAccess {...props}/>
+  if (page==='documents') return ownsDocuments(space) && denyGroup ? <Documents {...props} denySpace={denyGroup}/> : null
   if (page === 'overview') {
     if (!denyGroup || !hasOverview(space)) return null
     return space.kind==='shared' ? <Overview {...props} denyGroup={denyGroup}/>
@@ -80,11 +84,17 @@ function Panel({ user, space, t, page, invalidate, invite, denyGroup, refresh }:
 }
 
 type Identity = {user: User; items: Space[]; teamSources?:boolean; default_space?:string|null; default_revision?:string; needs_default?:boolean}
-async function loadIdentity(signal: AbortSignal, workspace?: string, expected?: User): Promise<Identity> {
+async function loadIdentity(signal: AbortSignal, workspace?: string, expected?: User, library?:string): Promise<Identity> {
   const {user} = await getJSON<{user: User}>('/coforge/session', {signal})
   if (!user?.workspace_id || !user.sub) throw new ApiError(401)
   if (expected && (user.workspace_id!==expected.workspace_id || user.sub!==expected.sub)) throw new ApiError(412)
   if (workspace && workspace !== user.workspace_id) return {user, items:[]}
+  // Listing spaces can bootstrap a default. Reject a stale or foreign
+  // personal link before that happens, including after an account switch.
+  if (library) {
+    const info=await getJSON<{space:string}>(spacesPath+'/'+encodeURIComponent(library)+'/documents?capability=1',{signal},user)
+    if (info.space!==library) throw new ApiError(403)
+  }
   const {items,teamSources,default_space,default_revision,needs_default} = await getJSON<Omit<Identity,"user">>(spacesPath, {signal}, user)
   if (!Array.isArray(items)) throw new ApiError(503)
   return {user, items, teamSources,default_space,default_revision,needs_default}
@@ -121,7 +131,10 @@ function Workspace({t, refresh, join, privateSource, pair}: {pair?:boolean; t: T
   // Logged-in workspaces can use opaque IDs. Only canonical UUID routes
   // qualify for an identity-provider return, checked separately by groupLogin.
   const acceptsHint = params.page==='memory' || groupPage(params.page || '')
-  const invalidHint = (join || !!params.page) && (!!hash || (!!search && (!acceptsHint || !publicationHint(search))))
+  const library=params.page==='documents' ? params.space : undefined
+  const invalidLibrary=library && (!uuid.test(library) || window.location.search ||
+    window.location.hash!=='#/w/'+params.workspace+'/'+library+'/documents')
+  const invalidHint = !!invalidLibrary || (join || !!params.page) && (!!hash || (!!search && (!acceptsHint || !publicationHint(search))))
   // A denied space invalidates the entire picker. Don't reopen a rejected
   // group from a lagging list, or navigate to the account's default space.
   const [denied,setDenied] = useState<{user:User; ids:string[]}>()
@@ -129,18 +142,20 @@ function Workspace({t, refresh, join, privateSource, pair}: {pair?:boolean; t: T
     setDenied(old=>({user,ids:[...(old?.user.workspace_id===user.workspace_id ? old.ids : []),id]}))
   },[])
   const blocked = denied && denied.user.workspace_id===params.workspace ? denied : undefined
-  const identityKey = ['identity',params.workspace,blocked?.ids]
-  const session = useQuery({queryKey:identityKey, queryFn:({signal})=>loadIdentity(signal,params.workspace,blocked?.user), retry:false,
+  // A denied library preflight belongs only to the requested space.
+  const identityKey = ['identity',params.workspace,blocked?.ids,params.space]
+  const session = useQuery({queryKey:identityKey, queryFn:({signal})=>loadIdentity(signal,params.workspace,blocked?.user,library), enabled:!invalidHint, retry:false,
     gcTime:0, refetchOnWindowFocus:false, refetchOnReconnect:false, staleTime:Infinity})
   const [failure, setFailure] = useState<ApiError>()
   const [leaving, setLeaving] = useState(false)
-  if (invalidHint)
+  const error = failure || session.error
+  if (invalidHint || (library && !login && error instanceof ApiError && error.status===401))
     return <main className="notice" role="alert"><h1>{t('链接无效','Invalid link')}</h1>
       <Link to="/">{t('返回空间','Back to spaces')}</Link></main>
-  const error = failure || session.error
   if (error) {
     const status = error instanceof ApiError ? error.status : 0
-    const message = status === 401 ? t('登录后查看记忆空间','Sign in to view your spaces')
+    const message = library && status===404 ? t('个人资料库不可用或无权访问','Personal library unavailable or access denied')
+      : status === 401 ? t('登录后查看记忆空间','Sign in to view your spaces')
       : status === 403 ? t('没有访问权限','Access denied')
       : status === 412 ? t('账号或工作区已变化','Account or workspace changed')
       : status === 503 ? t('应用暂不可用','App unavailable')
@@ -211,6 +226,10 @@ function Workspace({t, refresh, join, privateSource, pair}: {pair?:boolean; t: T
       invalidate={setFailure} invite={{member,kind,role}}/>
   }
   const space = items.find(item => item.space === params.space)
+  if (library && (!space || !ownsDocuments(space)))
+    return <main className="notice" role="alert">
+      <h1>{t('个人资料库不可用或无权访问','Personal library unavailable or access denied')}</h1>
+      {retry}</main>
   if ((params.page==='overview' || blocked?.ids.includes(params.space || '')) && !space && !connection) {
     const groups = items.filter(s=>s.kind==='shared')
     return <main className="notice" role="alert">
@@ -248,7 +267,7 @@ function Workspace({t, refresh, join, privateSource, pair}: {pair?:boolean; t: T
       <Button onPress={refresh}>{t('重新加载','Reload')}</Button></main>
     return <Navigate replace to={route(user,home,'memory')}/>
   }
-  if (!space || (params.page==='overview' && !hasOverview(space)) || !Object.hasOwn(pages, params.page ?? ''))
+  if (!space || (params.page==='documents' && !ownsDocuments(space)) || (params.page==='overview' && !hasOverview(space)) || !Object.hasOwn(pages, params.page ?? ''))
     return <main className="notice" role="alert"><h1>{t('页面不存在或无权访问','Page missing or access denied')}</h1>{back}</main>
   const page = params.page as Page
   if ((search && space.kind!=='shared') || (groupPage(page) &&
@@ -272,7 +291,7 @@ function Workspace({t, refresh, join, privateSource, pair}: {pair?:boolean; t: T
         <div className="select-wrap">
           <select id="space" value={space.space} onChange={e => {
             const next = items.find(s => s.space === e.target.value)
-            if (next) navigate(route(user,next,(groupPage(page) && !canBrowse(next,page)) || (page==='overview' && !hasOverview(next))?'memory':page))
+            if (next) navigate(route(user,next,(page==='documents' && !ownsDocuments(next)) || (groupPage(page) && !canBrowse(next,page)) || (page==='overview' && !hasOverview(next))?'memory':page))
           }}>
             {items.map(item => <option key={item.space} value={item.space}>{item.name}
               {duplicates.has(item.name) ? ' · ' + item.space : ''}</option>)}
@@ -281,6 +300,7 @@ function Workspace({t, refresh, join, privateSource, pair}: {pair?:boolean; t: T
       </div>
       <nav className="work-nav" aria-label={t('空间页面','Space pages')}>
         {(Object.keys(pages) as Page[]).map(key => {
+          if (key==='documents' && !ownsDocuments(space)) return null
           if (key==='overview' && !hasOverview(space)) return null
           if (groupPage(key) && !canBrowse(space,key)) return null
           const [Icon] = pages[key]
@@ -349,6 +369,7 @@ function Session(props:{t:Translate;refresh:()=>void}) {
     <Route path="/private/:workspace" element={<Workspace {...props} privateSource/>}/>
     <Route path="/join/:workspace/:space" element={<Workspace {...props} join/>}/>
     <Route path="/w/:workspace/:space/:page" element={<Workspace {...props}/>}/>
+    <Route path="/w/*" element={<Navigate replace to="/invalid"/>}/>
     <Route path="*" element={<Navigate replace to="/"/>}/>
   </Routes></QueryClientProvider>
 }

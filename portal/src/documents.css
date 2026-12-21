@@ -1,0 +1,50 @@
+.docs {max-width:64rem;margin-inline:auto;overflow-wrap:anywhere}
+.docs h2 {font-size:1.25rem;line-height:1.4;letter-spacing:-.015em;margin:22px 0 12px}
+.docs h3 {font-weight:650}
+.doc-tools,.doc-find,.doc-find label,.doc-meta {display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.doc-tools {margin:12px 0}
+.doc-tools .doc-add {margin-inline-start:auto}
+.docs svg {flex:none}
+.docs button,.doc-link,.docs input,.docs textarea {min-height:44px;min-width:44px;border-radius:10px}
+.docs button:not(.primary),.doc-link,.doc-action :is(input,textarea),.doc-find label {border:1px solid var(--line)}
+.docs button:not(.primary):hover,.doc-link:hover,.doc-find label:focus-within {border-color:var(--accent)}
+.doc-link {color:var(--accent);margin:12px 0}
+.doc-find {margin:18px 0;flex-wrap:nowrap}
+.doc-find label {padding:0 12px;flex:1;min-width:0;flex-wrap:nowrap;border-radius:10px;color:var(--muted)}
+.doc-find input {flex:1;min-width:0;outline:none;color:var(--text);font-size:1rem}
+.docs button.doc-row {width:100%;justify-content:flex-start;text-align:start;gap:16px;padding:16px 12px;border:0;border-radius:0;border-top:1px solid var(--line)}
+.doc-row>span {flex:1;min-width:0;display:grid;gap:5px}
+.doc-row strong,.doc-line p {font-size:1rem}
+.doc-row span span,.doc-row strong {display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.docs small,.doc-meta,.docs code,.doc-line>span,.doc-row span span,.doc-empty {color:var(--muted);font-weight:400}
+.docs small,.docs code {font-size:.8rem}
+.doc-meta,.doc-line>span {font-size:.875rem}
+.doc-row>svg:first-child,.doc-line button {color:var(--accent)}
+.doc-empty {padding:40px 14px;display:grid;justify-items:center;gap:16px;text-align:center;background:var(--panel);border-radius:14px}
+.doc-action,.doc-note,.doc-line {margin-top:18px;padding:18px;border-radius:14px;border:1px solid var(--line)}
+.doc-action,.doc-note {background:var(--panel)}
+.doc-action label {display:block;margin-bottom:14px}
+.doc-action input,.doc-action textarea {display:block;width:100%;margin-top:6px;background:var(--canvas);color:var(--text);padding:10px 12px;font-size:1rem}
+.doc-action .doc-tools {justify-content:flex-end;margin-bottom:0}
+.doc-action .doc-meta {justify-content:space-between}
+.doc-line {display:grid;grid-template-columns:6.5rem minmax(0,1fr) auto;align-items:start;gap:14px}
+.doc-line>span {font-variant-numeric:tabular-nums}
+.doc-line[aria-current=true],.docs blockquote {border-color:var(--accent);background:var(--accent-quiet)}
+.doc-line p,.docs blockquote,.doc-note p {white-space:pre-wrap;line-height:1.7}
+.docs blockquote,.doc-note p {max-height:32vh;overflow:auto;margin-top:12px}
+.docs blockquote {padding:14px;border-radius:12px}
+.doc-success {color:var(--success)}
+.doc-expired,.docs [role=alert] {color:var(--notice)}
+@media(max-width:46rem){
+ .doc-line {grid-template-columns:1fr auto;padding:14px;align-items:center;gap:8px}
+ .doc-line p {grid-column:1/-1;grid-row:2}
+ .doc-find {gap:6px}
+ .docs button.doc-row {padding-inline:2px;gap:10px}
+ .doc-action {padding:12px}
+}
+.docs h2:focus-visible {outline:none;text-decoration:underline;text-decoration-color:var(--accent);text-underline-offset:5px}
+.docs .doc-line[aria-current=true]:focus-visible {outline:none;box-shadow:inset 3px 0 var(--accent)}
+.doc-draft {margin-bottom:14px;font-size:.9rem;color:var(--notice)}
+.docs .doc-discard {margin:auto}
+.docs .doc-discard h2 {margin-top:0}
+.doc-discard .doc-tools {justify-content:flex-end;margin:20px 0 0}

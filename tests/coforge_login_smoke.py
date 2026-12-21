@@ -190,6 +190,49 @@ class BrowserLoginSmoke(unittest.TestCase):
             self.assertEqual(self.fetch(SESSION, cookie=cookie)[2]["user"]["sub"], "human-a")
             self.assertEqual(self.fetch("/coforge/portal.js")[0], 404)
 
+    def test_personal_library_return_requires_current_owner(self):
+        from deploy.hosted import HostedHandler
+        from ledger.browser_spaces import BrowserSpaces
+        ws = str(uuid4())
+        owner = BrowserSpaces(self.catalog, ISSUER, dict(workspace_id=ws, sub="human-a"))
+        mine = owner.create(dict(name="Mine"))["space"]
+        shared = owner.create(dict(name="Group", kind="shared"))["space"]
+        other = BrowserSpaces(self.catalog, ISSUER, dict(workspace_id=ws, sub="human-b"))
+        foreign = other.create(dict(name="Other"))["space"]
+        self.provider.override_profile["workspace_id"] = ws
+        target = f"/app/#/w/{ws}/{mine}/documents"
+        with scoped_server(self.catalog, manifest(ORIGIN), browser_login=self.login, handler=HostedHandler) as endpoint:
+            self.endpoint = endpoint
+            for field in ("return_to", "retry_to"):
+                for bad in ("//elsewhere.test" + target, target + "/", target + "?",
+                            target + "?q=x", target + "?entry=" + mine + "&revision=1",
+                            target + "#nested", target + "%2F", target.replace(mine, "bad")):
+                    code, headers, _ = self.fetch(LOGIN + "?" + urlencode({field: bad}))
+                    self.assertEqual(code, 400)
+                    self.assertNotIn("Location", headers)
+                    self.assertNotIn("Set-Cookie", headers)
+                for wrong in (target.replace(ws, str(uuid4())), target.replace(mine, shared),
+                              target.replace(mine, foreign), target.replace(mine, str(uuid4()))):
+                    cookie, callback = self.begin(LOGIN + "?" + urlencode({field: wrong}))
+                    code, headers, _ = self.fetch(callback, cookie=cookie)
+                    self.assertEqual(code, 401)
+                    self.assertNotIn("Location", headers)
+                    self.assertNotIn("Set-Cookie", headers)
+                    self.assertFalse(self.login.sessions)
+                cookie, callback = self.begin(LOGIN + "?" + urlencode({field: target}))
+                self.assertEqual(self.provider.redirect["workspace_hint"], [ws])
+                self.assertNotIn(mine, str(self.provider.redirect))
+                self.assertEqual(self.provider.redirect.get("prompt"),
+                                 ["select_account"] if field == "retry_to" else None)
+                self.assertEqual(self.fetch(callback + "&return_to=x", cookie=cookie)[0], 401)
+                code, headers, _ = self.fetch(callback, cookie=cookie)
+                self.assertEqual((code, headers["Location"]), (303, target))
+                self.assertEqual(self.fetch(callback, cookie=cookie)[0], 401)
+                session = headers["Set-Cookie"].split(";", 1)[0]
+                self.assertEqual(self.fetch(SESSION, cookie=session)[2]["user"]["workspace_id"], ws)
+                self.assertEqual(self.fetch(LOGOUT, cookie=session, origin=ORIGIN, method="POST")[0], 200)
+                self.assertFalse(self.login.sessions)
+
     def test_hosted_login_binds_only_group_routes_to_one_flow(self):
         from deploy.hosted import HostedHandler
         workspace, group = str(uuid4()), str(uuid4())
@@ -451,7 +494,7 @@ class BrowserLoginSmoke(unittest.TestCase):
         space = owner("", {"name": "Synthetic"})["space"]
         path = f"/{space}/personal-overview"
         empty = owner(path)
-        self.assertEqual(empty, dict(space=space, counts=dict(memories=0, topics=None, threads=None, library=None),
+        self.assertEqual(empty, dict(space=space, counts=dict(memories=0, topics=None, threads=None, library=0),
                                      items=[], sources=[], next_offset=None))
         store = self.catalog.store(space)
         sources = [""] * 9 + ["coforge-dm", "dm-product-"+"a"*25, "dm-development-"+"b"*25, "unknown"]

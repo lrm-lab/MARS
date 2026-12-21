@@ -12,7 +12,7 @@ from tempfile import TemporaryDirectory
 import psycopg
 from psycopg import sql
 
-from . import agent_invites, dm_grants, pg_schema as layout
+from . import agent_invites, documents, dm_grants, pg_schema as layout
 from .browser_spaces import DEFAULT_SCHEMA
 from .postgres import read_config
 from .scoped import SpaceCatalog
@@ -30,7 +30,8 @@ def tables(ddl):
 CATALOG = tables(layout.CATALOG_DDL)
 SPACE = tables(layout.SPACE_DDL)
 # These tables are initialized lazily on the first open of a new SQLite space.
-LAZY = {"publications", "team_mirror", "team_mirror_receipts"}
+DOCUMENTS = set(tables(documents.SCHEMA))
+LAZY = DOCUMENTS | {"publications", "team_mirror", "team_mirror_receipts"}
 FTS = {"entry_fts", "entry_fts_config", "entry_fts_data", "entry_fts_idx",
        "entry_fts_content", "entry_fts_docsize"}
 
@@ -70,8 +71,8 @@ def compare(pg, local, schema, *, load=False, export=False):
         raise Mismatch("Unsupported SQLite tables or missing required tables")
     remote = {row[0] for row in pg.execute(
         "SELECT tablename FROM pg_tables WHERE schemaname=%s", (schema,))}
-    # Only known additive catalog tables can be absent before offline upgrade.
-    missing = optional - remote if catalog else set()
+    # Only known additive tables can be absent before offline upgrade.
+    missing = (optional if catalog else DOCUMENTS) - remote
     for table in missing:
         if table in present and local.execute(f"SELECT 1 FROM {table} LIMIT 1").fetchone():
             label = "invitation" if table == "browser_agent_invites" else table
@@ -177,6 +178,15 @@ def migrate(dsn, action, directory):
         elif layout.CATALOG not in existing or pg.execute(
                 "SELECT version FROM mars_catalog.schema_version").fetchall() != [(layout.VERSION,)]:
             raise Mismatch("Missing or unsupported catalog")
+        if action == "add-documents":
+            spaces = pg.execute("SELECT id FROM mars_catalog.spaces").fetchall()
+            schemas = {layout.schema(row[0]) for row in spaces}
+            if existing != schemas | {layout.CATALOG}:
+                raise Mismatch("Unexpected PostgreSQL space inventory")
+            for schema in sorted(schemas):
+                pg.execute(sql.SQL("SET LOCAL search_path TO {}, pg_temp").format(sql.Identifier(schema)))
+                pg.execute(documents.SCHEMA.replace(" INTEGER", " BIGINT"))
+            return {}
         if action == "add-personal":
             pg.execute("SET LOCAL search_path TO mars_catalog, pg_temp")
             pg.execute(DEFAULT_SCHEMA + dm_grants.SCHEMA.replace(" INTEGER", " BIGINT"))
@@ -202,7 +212,7 @@ def migrate(dsn, action, directory):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("init", "import", "export", "verify", "add-invites", "add-personal"))
+    parser.add_argument("action", choices=("init", "import", "export", "verify", "add-invites", "add-personal", "add-documents"))
     parser.add_argument("--offline", action="store_true", required=True)
     parser.add_argument("--directory", type=Path, default=Path("/data"))
     args = parser.parse_args()

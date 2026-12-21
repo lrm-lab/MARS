@@ -1,4 +1,4 @@
-// Only legacy launches use tab storage. Group routes travel with the login flow.
+// Only legacy launches use tab storage. Space routes travel with the login flow.
 // A launch link may suggest a recipient, never a group or a grant.
 const key = 'mars-portal-return'
 export const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i
@@ -15,7 +15,7 @@ export function publicationHint(search:string) {
 export function groupLogin(workspace?:string, space?:string, page?:string, search='') {
   if (!workspace || !space || !uuid.test(workspace) || !uuid.test(space)) return
   const linked = !!page && ['memory','graph','timeline','library'].includes(page)
-  if (page && !linked && !['overview','access','clients'].includes(page)) return
+  if (page && !linked && !['overview','access','clients','documents'].includes(page)) return
   if (search && (!linked || !publicationHint(search))) return
   const ids = workspace.toLowerCase()+'/'+space.toLowerCase()
   const target = '/app/#/'+(page ? 'w/'+ids+'/'+page+search : 'join/'+ids)

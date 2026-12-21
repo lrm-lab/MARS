@@ -93,6 +93,45 @@ class Migration(unittest.TestCase):
         self.assertEqual(len(ids),1)
         verify(set(records)|ids)
 
+    def test_document_upgrade_and_roundtrip(self):
+        from ledger import documents, personal_overview, pg_schema
+        from ledger.pg_migrate import DOCUMENTS
+        import sqlite3
+
+        source = SpaceCatalog(self.root)
+        space = owner(source).create(dict(name="Private"))["space"]
+        key = save_memory(source.store(space), dict(request_id=str(uuid4()),title="Note",body="Fact"))["id"]
+        # Exercise an existing schema without the four new relations.
+        with closing(sqlite3.connect(source.memory_path(space))) as db, db:
+            for table in DOCUMENTS:
+                db.execute(f"DROP TABLE {table}")
+        migrate(self.dsn, "import", self.root)
+        with psycopg.connect(self.dsn) as db:
+            pg_schema.select_schema(db, pg_schema.schema(space))
+            db.execute("DROP TABLE document_citations,document_heads,document_receipts,document_versions")
+        with closing(PostgresCatalog(self.root, self.dsn)) as pg:
+            self.assertIsNone(personal_overview.read(owner(pg),space,"",lambda:None)["counts"]["library"])
+            with self.assertRaises(Mismatch):
+                migrate(self.dsn, "add-documents", self.root)
+        wait_for_shutdown(self.dsn)
+        for _ in range(2):
+            migrate(self.dsn, "add-documents", self.root)
+        with closing(PostgresCatalog(self.root, self.dsn)) as pg:
+            viewer = owner(pg)
+            data = dict(title="Brief",body="First\nSecond",request_id=str(uuid4()))
+            receipt = documents.handle(viewer,space,None,"",data,lambda:None)
+            citation = dict(action="cite",memory=key,memory_version=1,paragraph=2,
+                            expected_version=1,request_id=str(uuid4()))
+            documents.handle(viewer,space,receipt["id"],"",citation,lambda:None)
+        wait_for_shutdown(self.dsn)
+        dest = self.root/"reverse"
+        report = migrate(self.dsn,"export",dest)
+        again = owner(SpaceCatalog(dest))
+        self.assertEqual(documents.handle(again,space,None,"",data,lambda:None), receipt)
+        refs = documents.handle(again,space,None,f"memory={key}&memory_version=1",None,lambda:None)
+        self.assertTrue(refs["items"][0]["available"])
+        self.assertEqual(report,migrate(self.dsn,"verify",dest))
+
     def test_import_after_failed_sqlite_creation(self):
         import sqlite3
         from space_creation_smoke import fail_at, inventory

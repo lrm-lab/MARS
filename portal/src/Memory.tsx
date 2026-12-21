@@ -1,3 +1,4 @@
+import {ReferenceLink} from './ReferenceLink'
 import {localInstant} from './localInstant'
 import {NoteAccess} from './NoteAccess'
 import {useEffect, useLayoutEffect, useMemo, useRef, useState} from 'react'
@@ -298,6 +299,7 @@ function Browser(props:Props) {
             {links.map(view=><Link key={view} relative="path" to={'../'+view+location.search}>
               {view==='graph'?t('在图谱中查看','View in graph'):view==='timeline'?t('在时间线中查看','View on timeline'):t('在资料库中查看','View in library')} ↗</Link>)}
           </div>}
+          {!shared && space.owner && detail.version!=null && <ReferenceLink id={detail.id} version={detail.version} t={t}/>}
           {!shared && space.owner && space.personal_clients && (!detail.source || detail.source === 'coforge-dm' || agentSource) && detail.version != null && detail.body != null && <>
             <OwnerHistory key={detail.id} path={path+"/"+encodeURIComponent(detail.id)} head={detail.version} request={request} t={t}
               denied={fail} saved={()=>{search("")}}/>

@@ -26,8 +26,8 @@ OPAQUE = re.compile(r"[a-zA-Z0-9_-]{43}")
 # fragments (notably device codes), or arbitrary provider parameters.
 _ROUTE_ID = r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"
 GROUP_RETURN = re.compile(
-    rf"/app/#/(?:w/(?P<space_ws>{_ROUTE_ID})/{_ROUTE_ID}/"
-    rf"(?:overview|access|clients|(?:memory|graph|timeline|library)"
+    rf"/app/#/(?:w/(?P<space_ws>{_ROUTE_ID})/(?P<space_id>{_ROUTE_ID})/"
+    rf"(?:(?P<documents>documents)|overview|access|clients|(?:memory|graph|timeline|library)"
     rf"(?:\?entry={_ROUTE_ID}&revision=(?P<revision>[1-9][0-9]{{0,15}}))?)"
     rf"|join/(?P<join_ws>{_ROUTE_ID})/{_ROUTE_ID})"
 )
@@ -131,7 +131,7 @@ class BrowserLogin:
             raise OSError("CoForge returned an invalid sign-in response")
         return response
 
-    def finish(self, cookie, state, code):
+    def finish(self, cookie, state, code, *, owns_documents=None):
         expected = cookie_value(cookie, FLOW_COOKIE)
         if not expected or not isinstance(state, str) or not compare_digest(state.encode(), expected.encode()):
             raise LoginDenied("Invalid CoForge sign-in state")
@@ -153,7 +153,14 @@ class BrowserLogin:
                 or type(expires) is not int or expires <= 0):
             raise LoginDenied("Invalid CoForge token response")
         subject = self.subject(data.get("id_token"), nonce, access)
-        self.profile(access, subject)
+        profile = self.profile(access, subject)
+        target = GROUP_RETURN.fullmatch(return_to) if return_to else None
+        # A document return must belong to this principal before issuing a
+        # session. The portal and document endpoints still verify it on use.
+        if target and target["documents"]:
+            if (profile["workspace_id"] != target["space_ws"] or owns_documents is None
+                    or not owns_documents(profile, target["space_id"])):
+                raise LoginDenied("Personal library unavailable")
         secret = token_urlsafe(32)
         lifetime = min(expires, SESSION_SECONDS)
         self.retain(self.sessions, secret, monotonic() + lifetime, (access, subject))

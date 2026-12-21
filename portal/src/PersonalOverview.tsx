@@ -1,5 +1,6 @@
 import {useEffect, useRef, useState} from 'react'
-import {Link} from 'react-router'
+import {ReferenceLink} from './ReferenceLink'
+import {Link,useNavigate} from 'react-router'
 import {ArrowLeft, ArrowUpRight, BookOpen, Boxes, ChevronRight, Library, MessagesSquare, Pin, RefreshCw} from 'lucide-react'
 import {ApiError, spacesPath, type PanelProps, type User} from './api'
 import './personal-overview.css'
@@ -8,7 +9,7 @@ const channels = ['personal','coforge-dm','product','development','other'] as co
 type Source = typeof channels[number]
 type Row = {id:string; title:string; version:number; updated_at:string; pinned:boolean; source:Source}
 type Summary = {
-  space:string; counts:{memories:number; topics:null; threads:null; library:null}
+  space:string; counts:{memories:number; topics:null; threads:null; library:number|null}
   sources:{source:Source; count:number}[]; items:Row[]; next_offset:number|null
 }
 type Filter = {source:Source|''; recent:boolean; offset:number}
@@ -21,7 +22,7 @@ const total = (page:Summary,source:Filter['source'])=>source
 
 function validate(page:Summary,id:string,{source,offset}:Filter) {
   const {counts,sources,items,next_offset}=page
-  if (page.space!==id || counts.topics!==null || counts.threads!==null || counts.library!==null ||
+  if (page.space!==id || counts.topics!==null || counts.threads!==null || (counts.library!==null && counts.library!==0 && !positive(counts.library)) ||
       !(counts.memories===0 || positive(counts.memories)) ||
       new Set(sources.map(s=>s.source)).size!==sources.length ||
       sources.some(s=>!channels.includes(s.source) || !(s.count===0 || positive(s.count))) ||
@@ -38,6 +39,7 @@ function validate(page:Summary,id:string,{source,offset}:Filter) {
 export default function PersonalOverview({user,space,request,t,denySpace}:PanelProps & {
   denySpace:(user:User,id:string)=>void
 }) {
+  const navigate=useNavigate()
   const path=spacesPath+'/'+encodeURIComponent(space.space)
   const [filter,change]=useState(initial)
   const [selection,select]=useState<Row>()
@@ -131,10 +133,12 @@ export default function PersonalOverview({user,space,request,t,denySpace}:PanelP
       <button onClick={()=>go(filter,undefined,false)}><RefreshCw size={16}/>{t('刷新','Refresh')}</button></div>
     {data.reloaded && <p role="status">{t('记录已变化，已重新加载最近更新的第一页。','Records changed. The first page of recent updates has been reloaded.')}</p>}
     <div className="ov-metrics">{cards.map(([Icon,label,value])=>
-      <button key={label} disabled={value===null} onClick={()=>go(initial)}>
+      <button key={label} disabled={value===null} onClick={()=>Icon===Library ? navigate('../documents',{relative:'path'}) : go(initial)}>
         <span><Icon size={18}/>{label}</span>{value===null ? <small>{t('未提供','Unavailable')}</small>
         : <><strong>{value}</strong><ArrowUpRight size={18}/></>}</button>)}</div>
-    <p className="ov-note">{t('当前仅统计长期记忆。托管个人空间尚未开放专题、对话和资料库的读取接口，也未提供历史活动统计。',
+    <p className="ov-note">{page.counts.library!==null ?
+      t('资料数按当前可读文档统计，同一份资料的多个段落只算一次。专题、对话和历史活动暂未提供。',
+        'Each readable document counts once, even when several paragraphs match. Topics, conversations and activity history are unavailable.') : t('当前仅统计长期记忆。托管个人空间尚未开放专题、对话和资料库的读取接口，也未提供历史活动统计。',
       'The hosted personal API counts current memories only. Topics, conversations, library and activity history are unavailable.')}</p>
     <div className="ov-grid">
       <section className="ov-box ov-list" ref={list} tabIndex={-1}>
@@ -143,6 +147,7 @@ export default function PersonalOverview({user,space,request,t,denySpace}:PanelP
           <h2>{current.title}</h2><p>{names[current.source]} · v{current.version} · {date(current.updated_at)}</p>
           <p>{space.name} · {current.id}</p>
           <div className="ov-body">{body}</div>
+          {page.counts.library!==null && <ReferenceLink id={current.id} version={current.version} t={t}/>}
         </article> : <>
           <div className="ov-top"><h2>{source ? names[source] : t('长期记忆','Memories')}</h2>
             <select aria-label={t('排序','Sort')} value={recent?'recent':'pinned'}

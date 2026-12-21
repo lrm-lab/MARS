@@ -5,6 +5,7 @@ export const limit = 10
 export type Entry = {
   id:string; space:string; title:string; excerpt?:string; body?:string
   source?:string; origin?:string; origin_message?:string; version?:number; updated_at?:string
+  expired_document_reference?:boolean
   provenance?:{space:string; entry:string; revision:number}
 }
 export type Page = {items:Entry[]; next_offset:number|null; mode?:string; fallback?:string}

@@ -91,25 +91,27 @@ def task_recall(catalog, authorization, space, data):
     issuer, workspace, agent, context = verified_context(catalog, authorization)
     if "purpose" in context:
         raise InvalidAgentToken("Wrong credential purpose")
-    with closing(catalog.connect()) as acl:
-        acl.execute("BEGIN")
-        target = acl.execute("""SELECT 1 FROM browser_personal_spaces p JOIN spaces s ON s.id=p.space
-            WHERE p.space=? AND p.issuer=? AND p.workspace=? AND s.kind='shared'""",
-                             (space, issuer, workspace)).fetchone()
-        if not target or not allowed(context, space, agent, query, recipients(acl, space)):
-            raise InvalidAgentToken("Audience denied")
-        store = catalog.store(space)
-        with store.connect() as db:
-            db.execute("BEGIN")
-            matches = store.search(collection="memories", query=query, connection=db, limit=5, fill=True)
-            items = []
-            for item in matches["items"]:
-                version = db.execute("SELECT revision FROM publications WHERE entry=?", (item["id"],)).fetchone()
-                items.append({"id": item["id"], "title": item["title"], "content": item["excerpt"][:350],
-                              "revision": version[0] if version else 1})
-        # Search runs on a separate database. Discard the old ACL snapshot
-        # before returning any text, including on a concurrent group removal.
-        acl.commit()
-        if not allowed(context, space, agent, query, recipients(acl, space)):
-            raise InvalidAgentToken("Audience changed during recall")
-        return {"items": items}
+
+    def check_access():
+        # A new checkout establishes the catalog schema and a fresh snapshot.
+        # Release it before opening the store, even with a single pool slot.
+        with closing(catalog.connect()) as acl:
+            acl.execute("BEGIN")
+            target = acl.execute("""SELECT 1 FROM browser_personal_spaces p JOIN spaces s ON s.id=p.space
+                WHERE p.space=? AND p.issuer=? AND p.workspace=? AND s.kind='shared'""",
+                                 (space, issuer, workspace)).fetchone()
+            if not target or not allowed(context, space, agent, query, recipients(acl, space)):
+                raise InvalidAgentToken("Audience denied")
+
+    check_access()
+    store = catalog.store(space)
+    with store.connect() as db:
+        db.execute("BEGIN")
+        matches = store.search(collection="memories", query=query, connection=db, limit=5, fill=True)
+        items = []
+        for item in matches["items"]:
+            version = db.execute("SELECT revision FROM publications WHERE entry=?", (item["id"],)).fetchone()
+            items.append({"id": item["id"], "title": item["title"], "content": item["excerpt"][:350],
+                          "revision": version[0] if version else 1})
+    check_access()
+    return {"items": items}

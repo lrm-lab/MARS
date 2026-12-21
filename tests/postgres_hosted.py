@@ -25,6 +25,7 @@ import documents_smoke
 import team_source_smoke
 import published_clients_smoke
 import personal_devices_smoke
+import personal_write_smoke
 from ledger import pg_schema
 from ledger.postgres import ConnectionPool, PostgresCatalog
 from ledger import delegated_dm
@@ -134,6 +135,46 @@ class Contracts(unittest.TestCase):
     def test_dm_one_slot_status_timeout(self):
         self.run_contract(self.PoolCase("test_dm_status_timeout_rolls_back"), size=1)
 
+    def test_recall_single_slot_reuse(self):
+        from ledger.postgres import Session
+        execute = Session.execute
+        seen = []
+
+        def observe(session, query, *args):
+            result = execute(session, query, *args)
+            if query == "BEGIN":
+                seen.append(tuple(session.conn.execute(
+                    "SELECT pg_backend_pid(), current_setting('search_path') AS path, "
+                    "current_setting('transaction_isolation')").fetchone().values()))
+            return result
+
+        from ledger.task_recall import task_recall
+
+        def observed_recall(*args):
+            with patch.object(Session, "execute", observe):
+                return task_recall(*args)
+
+        with patch("ledger.task_recall.task_recall", observed_recall):
+            self.run_contract(identity.IdentitySmoke("test_recall_reuse"), size=1)
+        self.assertEqual(len(seen), 9)
+        self.assertEqual(len({row[0] for row in seen}), 1)
+        self.assertEqual({row[2] for row in seen}, {"repeatable read"})
+        paths = [row[1] for row in seen]
+        catalog, a, b = paths[0], paths[1], paths[4]
+        self.assertIn(pg_schema.CATALOG, catalog)
+        self.assertEqual(len({catalog, a, b}), 3)
+        self.assertEqual(paths, [catalog, a, catalog, catalog, b, catalog, catalog, a, catalog])
+
+    def test_recall_single_slot_search_failure(self):
+        self.run_contract(identity.IdentitySmoke("test_recall_search_failure"), size=1)
+
+    def test_recall_single_slot_acl_failure(self):
+        self.run_contract(identity.IdentitySmoke("test_recall_final_acl_failure"), size=1)
+
+    def test_recall_revocation_during_search(self):
+        self.run_contract(identity.IdentitySmoke(
+            "test_task_recall_is_scoped_to_signed_audience_and_current_grants"), size=2)
+
     def run_contract(self, case, size=None):
         with database() as dsn:
             with psycopg.connect(dsn) as conn:
@@ -165,6 +206,11 @@ class Contracts(unittest.TestCase):
 
 
 def add_contracts():
+    # Prefix the shared suite so its names cannot replace existing contracts.
+    for method in unittest.defaultTestLoader.getTestCaseNames(personal_write_smoke.Writes):
+        setattr(Contracts, "test_personal_write_" + method.removeprefix("test_"),
+                lambda self, name=method: self.run_contract(personal_write_smoke.Writes(name), size=2))
+
     for suite in (documents_smoke.Documents, first_device_smoke.FirstDevice, delegated_dm_smoke.DelegatedDM, hosted_dm_smoke.HostedDM, group_pairing_smoke.GroupPairing,
                   agent_invites_smoke.Invitations, personal_devices_smoke.PersonalDevices,
                   staging_private_smoke.Trial, staging_qa_smoke.StagingQA, login.BrowserLoginSmoke, hosted_search_smoke.HostedSearch,

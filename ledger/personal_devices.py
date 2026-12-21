@@ -93,22 +93,49 @@ def writer(catalog, space, token):
 
 
 def write(catalog, space, key, grant, data):
-    from .scoped import save_memory
     owner, credential = grant
+
+    def authorize(acl, enabled):
+        require_writer(catalog, acl, owner, space, credential)
+        if enabled and key and isinstance(data, dict) and data.get("action") == "correct":
+            from .note_access import correction
+            return correction(catalog, acl, owner, space, credential, key, data.get("expected_version"))
+
+    return _commit(catalog, space, key, data, "personal-device", authorize)
+
+
+def write_browser(viewer, space, key, data):
+    catalog = viewer.catalog
+
+    def authorize(acl, enabled):
+        row = viewer.require_space(acl, space)
+        if (row["kind"] != "user" or not row["owns"]
+                or row["label"] != owner_label(viewer.owner, row["name"])
+                or (key and viewer.owner[1:] not in catalog.personal_accounts)):
+            raise KeyError(space)
+        if hasattr(acl, "conn"):
+            # Also serialize a direct change of the owner binding on PostgreSQL.
+            if not acl.execute("""SELECT 1 FROM browser_personal_spaces
+                    WHERE space=? AND issuer=? AND workspace=? AND member=? AND name=? FOR SHARE""",
+                    (space, *viewer.owner, row["name"])).fetchone():
+                raise KeyError(space)
+
+    result = _commit(catalog, space, key, data, "personal-web", authorize)
+    return result if key else {"id": result["id"]}
+
+
+def _commit(catalog, space, key, data, client, authorize):
+    """Recheck the authenticated channel before both receipt lookup and mutation."""
+    from .scoped import save_memory
     store = catalog.store(space)
-    # Lock in the same order as delegated DM. Keep the ACL lock through the
-    # record commit on SQLite and reuse the single PG session and transaction.
+    # Keep the ACL lock through the record commit on SQLite and reuse one PG session.
     with ExitStack() as locks, store.connect(write=True) as records:
         with catalog.dm_commit_view(space, records, locks) as acl:
-            enabled = catalog.note_access and catalog.dm_pair
+            enabled = client == "personal-device" and catalog.note_access and catalog.dm_pair
             catalog.begin_write(acl, space, *([("dm-grant", space)] if enabled else []))
-            require_writer(catalog, acl, owner, space, credential)
-            source = None
-            if enabled and key and isinstance(data, dict) and data.get("action") == "correct":
-                from .note_access import correction
-                source = correction(catalog, acl, owner, space, credential, key, data.get("expected_version"))
+            source = authorize(acl, enabled)
         if key:
-            result = revisions.revise(store, "default", key, data, client="personal-device",
+            result = revisions.revise(store, "default", key, data, client=client,
                                       scoped=True, connection=records, dm_source=source)
             if source:
                 from time import time

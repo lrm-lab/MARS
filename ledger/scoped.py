@@ -901,7 +901,7 @@ class ScopedHandler(JsonHandler):
         page = self.read_snapshot(store, space, "publication", None, raw_query)
         return {**page, "mode": "keyword", **info} if text and group else page
 
-    def read_snapshot(self, store, space, kind, entry, raw_query, *, owner_list=False):
+    def read_snapshot(self, store, space, kind, entry, raw_query, *, browser_owner=False):
         now = time()
         leased = kind == "team" and self.server.catalog.bound_team(space)
         with store.connect() as db:
@@ -912,6 +912,8 @@ class ScopedHandler(JsonHandler):
                 item = store.get(entry, connection=db)
                 if item["collection"] != "memories":
                     raise KeyError(entry)
+                if browser_owner and kind == "user" and documents.expired_reference(db, item):
+                    item["expired_document_reference"] = True
                 view = self.entry_view(db, item, space, kind, now, leased)
                 return view
             query = parse_qs(raw_query, max_num_fields=3)
@@ -928,7 +930,7 @@ class ScopedHandler(JsonHandler):
             result = store.search(**criteria, limit=limit, offset=offset, fill=True)
             # Browser owner only. Match version_number in the same snapshot
             # without fetching bodies or starting a query per search hit.
-            if owner_list and result["items"]:
+            if browser_owner and result["items"]:
                 ids = [item["id"] for item in result["items"]]
                 versions = {row[0]: row[1] for row in db.execute("""
                     SELECT entry, max(revision)+1 FROM versions
@@ -1106,11 +1108,15 @@ class ScopedHandler(JsonHandler):
             with closing(catalog.connect()) as db:
                 visible = viewer.require_space(db, space)
                 kind = visible["kind"]
-            if kind == "user" and visible["owns"] and not child:
-                data = self.read_snapshot(catalog.store(space), space, kind, None, raw_query, owner_list=True)
+            if kind == "user" and visible["owns"] and (not child or (expected and member)):
+                data = self.read_snapshot(catalog.store(space), space, kind, child, raw_query,
+                                          browser_owner=True)
                 current = login.current(self.headers.get("Cookie", ""))
                 if (current["workspace_id"], current["sub"]) != viewer.owner[1:]:
                     raise RequestError(412, "The active account has changed")
+                if child and data.get("expired_document_reference"):
+                    with catalog.store(space).connect() as records:
+                        documents.note(records, child, data["version"])
                 with closing(catalog.connect()) as db:
                     final = viewer.require_space(db, space)
                     if final["kind"] != "user" or not final["owns"]:
@@ -1155,26 +1161,20 @@ class ScopedHandler(JsonHandler):
                     item["published_search"] = True
         elif space is None and self.command == "POST":
             data = viewer.create(self.read_memory())
-        elif resource == "entries" and child is None and self.command == "POST":
-            # Only the signed-in owner can draft a private note. Group writes
-            # still go through the separate audience-bound publication preview.
-            with closing(catalog.connect()) as db:
-                personal = viewer.require_space(db, space)
-                if personal["kind"] != "user" or not personal["owns"]:
-                    raise KeyError(space)
-            payload = self.read_memory()
-            if not isinstance(payload, dict) or payload.keys() != {"request_id", "title", "body"}:
-                raise ValueError("Expected private note title and body")
-            data = {"id": save_memory(catalog.store(space), payload)["id"]}
-        elif resource == "entries" and child and self.command == "POST" and viewer.owner[1:] in catalog.personal_accounts:
-            if not expected or not member:
+        elif resource == "entries" and self.command == "POST" and (
+                child is None or viewer.owner[1:] in catalog.personal_accounts):
+            if child and (not expected or not member):
                 raise RequestError(412, "Confirm the current account and workspace")
             with closing(catalog.connect()) as db:
                 personal = viewer.require_space(db, space)
                 if personal["kind"] != "user" or not personal["owns"]:
                     raise KeyError(space)
-            data = revisions.revise(catalog.store(space), "default", child, self.read_memory(),
-                                    client="personal-web", scoped=True)
+            payload = self.read_memory()
+            # Read the request and refresh the remote identity outside database locks.
+            current = login.current(self.headers.get("Cookie", ""))
+            if (current["workspace_id"], current["sub"]) != viewer.owner[1:]:
+                raise RequestError(412, "The active account has changed")
+            data = personal_devices.write_browser(viewer, space, child, payload)
         elif resource == "publications" and child and self.command == "POST":
             payload = self.read_memory()
             if isinstance(payload, dict) and "event_time" in payload and (not expected or not member):

@@ -279,6 +279,10 @@ function Browser(props:Props) {
         <h2 ref={heading} tabIndex={-1}>{detail?.title ?? t('正在核对版本…','Checking version…')}</h2>
         {detail && <>
           <div className="mem-meta"><b>{label}</b>{revision!=null && <span>v{revision}</span>}</div>
+          {!shared && space.owner && detail.version!=null && detail.expired_document_reference===true &&
+            <p className="doc-expired" role="status">
+              {t('有资料引用已失效，请复核。','A document reference has expired. Please review it.')}
+            </p>}
           <p className="mem-body">{detail.body ?? detail.excerpt}</p>
           {shared && detail.body==null && <div className="mem-warning">
             {t('以上为发布摘录，当前版本全文不可用。','Published excerpt only. Full text unavailable for this version.')}{retry}

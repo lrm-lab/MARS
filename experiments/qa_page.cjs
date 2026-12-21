@@ -4,16 +4,11 @@ const {observe} = require('./ten_browser.cjs');
 
 async function run(spec) {
   if (spec.role === 'reviewer') {
-    // A provider-owned test-only browser, not a human's profile or exported state.
-    const owner = await require(spec.test_browser).openDedicatedReviewer();
-    try {
-      if (owner.identity !== spec.identity || owner.origin !== spec.origin ||
-          owner.syntheticOnly !== true || owner.normalLogin !== true)
-        throw Error('unconfirmed reviewer');
-      const result = spec.url ? await observe(owner.page, spec.url) : {status:200};
-      if (spec.url && result.url !== spec.url) throw Error("unexpected destination");
-      return {...result, normal_login:true};
-    } finally { await owner.close(); }
+    const {review} = require('./qa_reviewer.cjs');
+    const {chromium} = require(spec.playwright);
+    const {loginDedicatedReviewer} = require(spec.test_browser);
+    const result = await review(spec, chromium, loginDedicatedReviewer);
+    return {...result, browser_closed:true};
   }
   if (spec.role !== 'observer') throw Error('unexpected role');
   const {chromium} = require(spec.playwright);

@@ -10,6 +10,7 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 import qa_role as qa
+from qa_evidence import role_digest
 from qa_turn import parse_turn
 from ten_stage import EvidenceError
 
@@ -29,9 +30,29 @@ class Roles(unittest.TestCase):
             "workspace": "test",
         }
 
-    def missing(self, missing):
+    def deployment(self):
+        live = self.d / "deployment"
+        proof = dict(web_build="1" * 9, image_digest="sha256:" + "b" * 64,
+                     revision=self.base["commit"], health_status=200, expires=9999999999)
+        self.base.update(web_build=proof["web_build"], image_digest=proof["image_digest"])
+        live.write_text(json.dumps({**self.base, **proof, "roles": self.ids,
+                                   "ready":dict.fromkeys(self.ids, True),
+                                   "authorized":dict.fromkeys(self.ids, True),
+                                   "synthetic_only":True}))
+        live.chmod(0o600)
+        self.base["deployment"] = str(live)
+        return dict(proof, roles_sha256=role_digest(self.ids))
+
+    def missing(self, missing, change=None):
+        proof = self.deployment()
+        if change:
+            path = Path(self.base["deployment"])
+            doc = json.loads(path.read_text())
+            change(doc)
+            path.write_text(json.dumps(doc))
         roles = {}
         log = self.d / "ops"
+        log.write_text("")
         for role, identity in self.ids.items():
             path = self.d / role
             roles[role] = {"id": identity, "launcher": str(path), "model": "synthetic"}
@@ -40,6 +61,9 @@ class Roles(unittest.TestCase):
                 identity=identity,
                 status=200,
                 isolated=True,
+                deployment=proof, role=role, authorized=True, browser_closed=True,
+                server_confirmed=missing != "unconfirmed",
+                client_mode="external" if missing == "unmanaged" else "daemon-managed",
                 normal_login=missing != "reviewer",
                 model_ready=True,
                 model="synthetic",
@@ -72,6 +96,10 @@ print(json.dumps({result!r}))
             timeout=15,
         )
         summary = json.loads((dest / "report/summary.json").read_text())
+        error = "DeploymentUnavailable" if change else (
+            "ObserverUnavailable" if missing in ("unmanaged", "unconfirmed")
+            else missing.title() + "Unavailable"
+        )
         self.assertEqual(
             (
                 p.returncode,
@@ -79,19 +107,101 @@ print(json.dumps({result!r}))
                 summary["error"],
                 summary["calls"]["ended"],
             ),
-            (2, "not_run", missing.title() + "Unavailable", 0),
+            (2, "not_run", error, 0),
         )
         self.assertEqual(summary["cases"], ["not_run"] * 10)
+        print("synthetic", missing, summary["error"], "rc", p.returncode,
+              "not_run", summary["cases"].count("not_run"), "calls", summary["calls"]["ended"])
         self.assertEqual(
             log.read_text().splitlines(),
-            [
+            [] if change else [
                 r + " preflight"
                 for r in ["reviewer", "observer", "reader"][
-                    : 1 if missing == "reviewer" else 3
+                    : 1 if missing == "reviewer" else 3 if missing == "reader" else 2
                 ]
             ],
         )
         self.assertFalse(list(dest.glob("??/start.*")))
+
+    def test_no_managed_runtime(self):
+        self.missing("unmanaged")
+
+    def test_unconfirmed_server_identity(self):
+        self.missing("unconfirmed")
+
+    def test_deployment_blocks_before_launch(self):
+        for name, change in [
+            ("missing image", lambda x: x.pop("image_digest")),
+            ("wrong digest", lambda x: x.update(image_digest="sha256:" + "c"*64)),
+            ("missing revision", lambda x: x.pop("revision")),
+            ("wrong revision", lambda x: x.update(revision="c"*40)),
+            ("web build", lambda x: x.update(web_build="f"*9)),
+            ("health", lambda x: x.update(health_status=503)),
+            ("expired", lambda x: x.update(expires=1)),
+            ("no permissions", lambda x: x.pop("authorized")),
+            ("writer denied", lambda x: x["authorized"].update(writer=False)),
+            ("observer unready", lambda x: x["ready"].update(observer=False)),
+            ("mixed roles", lambda x: x["roles"].update(reader=str(uuid.uuid4()))),
+        ]:
+            with self.subTest(reason=name), tempfile.TemporaryDirectory() as tmp:
+                self.d = Path(tmp)
+                self.missing(name, change)
+
+    def test_worker_rejects_unmanaged_or_unconfirmed(self):
+        self.deployment()
+        for role in ("reader", "writer", "observer"):
+            cfg = dict(self.base, role=role, identity=self.ids[role],
+                       enabled=True, expires=9999999999, dedicated_test_role=True)
+            for mode, confirmed in (("external", True), ("daemon-managed", False)):
+                who = dict(ok=True, data=dict(clientMode=mode, serverConfirmed=confirmed))
+                with self.subTest(role=role, mode=mode), patch.object(
+                    qa, "execute", return_value=who
+                ) as execute:
+                    with self.assertRaises(EvidenceError):
+                        qa.handle(cfg, dict(cfg, op="preflight"))
+                    execute.assert_called_once_with(["coforge", "whoami", "--json"])
+
+    def test_worker_reviewer_evidence(self):
+        proof = self.deployment()
+        cfg = dict(self.base, role="reviewer", identity=self.ids["reviewer"],
+                   enabled=True, expires=9999999999, dedicated_test_role=True,
+                   playwright="/pw", chromium="/browser", test_browser="/login.cjs")
+        with patch.object(qa, "execute", return_value=dict(
+            normal_login=True, browser_closed=True
+        )) as execute:
+            receipt = qa.handle(cfg, dict(cfg, op="preflight"))
+            self.assertEqual(receipt["deployment"], proof)
+            self.assertEqual(execute.call_args.args[1]["workspace"], cfg["workspace"])
+            self.assertTrue(receipt["normal_login"] and receipt["browser_closed"])
+
+    def test_recheck_before_next_batch(self):
+        from ten_stage import Stage, DeploymentUnavailable
+        proof = self.deployment()
+        roles = {k: dict(id=v, model="synthetic") for k,v in self.ids.items()}
+        config = self.d / "roles"
+        config.write_text(json.dumps(dict(self.base, roles=roles, approved_synthetic_only=True)))
+        client = Stage(self.d, config)
+        def probe(role, op):
+            self.assertEqual(op, "preflight")
+            return dict(role=role, workspace="test", app="qa", deployment=proof,
+                        authorized=True, server_confirmed=True, client_mode="daemon-managed",
+                        isolated=True, status=200, model="synthetic", model_ready=True,
+                        actions=sorted(qa.ACTIONS[role]), normal_login=True, browser_closed=True)
+        client.invoke = lambda role, op: dict(probe(role, op), deployment=dict(proof, roles_sha256="x"))
+        from ten_stage import ReviewerUnavailable
+        with self.assertRaises(ReviewerUnavailable):
+            client.preflight()
+        client.invoke = Mock(side_effect=probe)
+        self.assertEqual(client.preflight()["deployment"], proof)
+        self.assertEqual(client.invoke.call_count, 4)
+        client.action = Mock()
+        path = Path(self.base["deployment"])
+        doc = json.loads(path.read_text())
+        doc["authorized"]["reader"] = False
+        path.write_text(json.dumps(doc))
+        with self.assertRaises(DeploymentUnavailable):
+            client.begin({"batch": self.batch})
+        client.action.assert_not_called()
 
     def test_no_reader(self):
         self.missing("reader")
@@ -262,6 +372,57 @@ print(json.dumps({result!r}))
                 )
             execute.assert_not_called()
 
+    def test_authorization_after_preflight(self):
+        self.deployment()
+        path = Path(self.base["deployment"])
+        live = json.loads(path.read_text())
+        cfg = dict(self.base, role="reviewer", identity=self.ids["reviewer"],
+                   enabled=True, expires=9999999999, dedicated_test_role=True)
+        url = cfg["origin"] + "/coforge/qa/results?batch=" + self.batch
+        with patch.object(qa, "browser", return_value=dict(
+            normal_login=True, browser_closed=True
+        )) as browser:
+            qa.handle(cfg, dict(cfg, op="preflight"))
+            for state in ("allow", "deny", "missing"):
+                with self.subTest(state=state):
+                    browser.reset_mock()
+                    if state == "missing":
+                        del live["authorized"]
+                    else:
+                        live["authorized"]["reviewer"] = state == "allow"
+                    path.write_text(json.dumps(live))
+                    req = dict(cfg, op="browser", url=url)
+                    if state == "allow":
+                        qa.handle(cfg, req)
+                    else:
+                        with self.assertRaises(EvidenceError):
+                            qa.handle(cfg, req)
+                    self.assertEqual(browser.call_count, int(state == "allow"))
+
+    def test_normal_operations_require_explicit_authorization(self):
+        self.deployment()
+        path = Path(self.base["deployment"])
+        live = json.loads(path.read_text())
+        for role, op, name in (
+            ("reader", "turn", None), ("writer", "turn", None),
+            ("reader", "action", "memory.search"), ("writer", "action", "qa.start"),
+            ("writer", "action", "qa.publish"), ("observer", "action", "qa.page"),
+            ("observer", "browser", None), ("reviewer", "browser", None),
+        ):
+            cfg = dict(self.base, role=role, identity=self.ids[role],
+                       enabled=True, expires=9999999999, dedicated_test_role=True)
+            for state in (None, {}, {role: False}, {role: 1}, {role: "true"}):
+                with self.subTest(role=role, op=op, name=name, state=state):
+                    doc = dict(live, authorized=state)
+                    if state is None:
+                        del doc["authorized"]
+                    path.write_text(json.dumps(doc))
+                    with patch.object(qa, "execute") as execute, patch.object(qa, "browser") as browser:
+                        with self.assertRaises(EvidenceError):
+                            qa.handle(cfg, dict(cfg, op=op, name=name, url="unused"))
+                        execute.assert_not_called()
+                        browser.assert_not_called()
+
     def test_cleanup_without_model(self):
         live = self.d / "live"
         live.touch(mode=0o600)
@@ -318,5 +479,23 @@ print(json.dumps({result!r}))
             with self.assertRaises(EvidenceError):
                 qa.verified(cfg, dict(cfg, op="preflight"))
             execute.assert_not_called()
-            qa.verified(cfg, dict(cfg, op="action", name="qa.close"))
-            self.assertEqual(execute.call_count, 2)
+        manifest["data"]["actions"].append(
+            {"name": "qa.status", "endpoint": {"path": "/qa/status", "method": "GET"}}
+        )
+        for state in (None, {"writer": False}):
+            if state is not None:
+                live.write_text(json.dumps(dict(json.loads(live.read_text()), authorized=state)))
+            for name in ("qa.close", "qa.status"):
+                req = dict(cfg, op="action", name=name, data={"batch": self.batch})
+                if name == "qa.close":
+                    req["idempotency_key"] = self.batch + "-close"
+                with patch.object(qa, "execute", side_effect=[who, manifest]) as execute, patch.object(
+                    qa, "app_invoke", return_value={"status": 200}
+                ) as invoke:
+                    self.assertEqual(qa.handle(cfg, req)["status"], 200)
+                    self.assertEqual(execute.call_count, 2)
+                    invoke.assert_called_once()
+                with self.assertRaises(EvidenceError):
+                    qa.handle(dict(cfg, enabled=False), req)
+                with self.assertRaises(EvidenceError):
+                    qa.handle(cfg, dict(req, identity=self.ids["reader"]))

@@ -10,7 +10,8 @@ import re
 from unicodedata import normalize
 
 from .mcp_rpc import BODY_PAGE_SIZE
-from .store import keyword_terms, matching_excerpt, string
+from .schedule import inherited_tags
+from .store import keyword_terms, matching_excerpt, string, tags
 
 
 class Conflict(ValueError):
@@ -21,10 +22,12 @@ def version_number(db, entry):
     return db.execute("SELECT coalesce(max(revision),0)+1 FROM versions WHERE entry=?", (entry,)).fetchone()[0]
 
 
-def revision_input(data, *, sources=False, private=False):
+def revision_input(data, *, sources=False, private=False, allow_tags=False):
     allowed = {"action", "expected_version", "reason", "title", "body"}
     if sources:
         allowed.update(("origin", "origin_message"))
+    if allow_tags:
+        allowed.add("tags")
     if not isinstance(data, dict) or data.keys() - allowed:
         raise ValueError("Invalid revision fields")
     action = data.get("action")
@@ -45,6 +48,8 @@ def revision_input(data, *, sources=False, private=False):
         edit["body"] = string(data.get("body"), "body", 400000, True)
         if "title" in data:
             edit["title"] = string(data["title"], "title", 240, True)
+        if "tags" in data:
+            edit["tags"] = tags(data["tags"])
         for name in ("origin", "origin_message"):
             if name in data:
                 edit[name] = string(data[name], name, 300, True)
@@ -81,7 +86,7 @@ def revise(store, space, key, data, *, client, scoped=False, connection=None, dm
         length = data.pop("expected_body_length")
         if data.get("action") != "correct" or type(length) is not int or length < 1:
             raise ValueError("Invalid expected_body_length")
-    expected, event, edit = revision_input(data, sources=not scoped)
+    expected, event, edit = revision_input(data, sources=not scoped, allow_tags=not scoped)
     with store.connect(write=True) if connection is None else nullcontext(connection) as db:
         row = store.need_entry(db, key)
         if row["space"] != space or row["collection"] != "memories":
@@ -107,6 +112,9 @@ def revise(store, space, key, data, *, client, scoped=False, connection=None, dm
             raise Conflict("Read all body pages before shortening a long memory and supply expected_body_length")
         if edit and row["title"] == row["body"]:
             edit.setdefault("title", edit["body"][:240])
+        if edit and not scoped and "tags" not in edit:
+            edit["tags"] = inherited_tags(json.loads(row["tags"]), row["title"] + "\n" + row["body"],
+                                         edit.get("title", row["title"]) + "\n" + edit["body"])
         change(db, store, key, edit, {**event, "client": client})
         return {"id": key, "version": expected + 1, "state": "withdrawn" if not edit else "current"}
 

@@ -174,6 +174,14 @@ def search(db, q, offset):
     return items
 
 
+def pdf_version(db, key, version):
+    # Only a verified import can mark this immutable version. Neither the
+    # title nor an in-band text marker is evidence of a page boundary.
+    return db.execute("""SELECT 1 FROM document_receipts WHERE document=? AND version=?
+                      AND action IN ('pdf_create','pdf_correct') LIMIT 1""",
+                      (key, version)).fetchone() is not None
+
+
 def read(db, key, query, total):
     fields = parse_qs(query, keep_blank_values=True, strict_parsing=True, max_num_fields=2, errors="strict")
     require(all(len(v) == 1 for v in fields.values()))
@@ -191,7 +199,8 @@ def read(db, key, query, total):
         if selected and selected > len(lines):
             raise KeyError(key)
         paragraphs = [dict(paragraph=i, text=s) for i, s in enumerate(lines, 1) if not selected or selected == i]
-        return dict(id=key, title=doc["title"], version=version, paragraphs=paragraphs)
+        return dict(id=key, title=doc["title"], version=version, paragraphs=paragraphs,
+                    **({"pdf": True} if pdf_version(db, key, version) else {}))
     if "memory" in fields:
         return citations(db, fields["memory"][0], integer("memory_version"))
     require(set(fields) <= {"q", "offset"})
@@ -216,6 +225,8 @@ def write(db, key, data, viewer, space):
         version = number(data.get("expected_version"))
     if action in ("create", "correct"):
         fields.update(("title", "body"))
+        if "pdf_proof" in data:
+            fields.add("pdf_proof")
     elif action == "cite":
         fields.update(("memory", "memory_version", "paragraph"))
     elif "confirmation" in data:
@@ -227,13 +238,17 @@ def write(db, key, data, viewer, space):
     if receipt:
         if fingerprint != receipt["fingerprint"]:
             raise revisions.Conflict("Request already used")
-        return dict(id=receipt["document"], version=receipt["version"], action=receipt["action"])
+        return dict(id=receipt["document"], version=receipt["version"], action=receipt["action"].removeprefix("pdf_"))
     if key:
         row = current(db, key, version)
     if action in ("create", "correct"):
         title = text(data["title"], 240).strip()
         body = text(data["body"], 262144).replace("\r\n", "\n").replace("\r", "\n")
         require(len(body.encode()) <= 262144)
+        if "pdf_proof" in data:
+            from .document_lookup import proof
+            if not hmac.compare_digest(text(data["pdf_proof"], 64).encode(), proof(viewer, space, body).encode()):
+                raise revisions.Conflict("PDF preview changed")
         version = version+1 if key else 1
         key = key or str(uuid4())
         db.execute("INSERT INTO document_versions VALUES (?,?,?,?)", (key, version, title, body))
@@ -252,10 +267,13 @@ def write(db, key, data, viewer, space):
         index = number(data["paragraph"])
         lines = row["body"].split("\n")
         require(index <= len(lines))
+        if not lines[index-1].strip() and pdf_version(db, key, version):
+            raise ValueError("No extracted text on this page")
         db.execute("""INSERT INTO document_citations VALUES (?,?,?,?,?,?) ON CONFLICT DO NOTHING""",
                    (data["memory"], data["memory_version"], key, version, index, checksum(lines[index-1])))
+    recorded = "pdf_"+action if "pdf_proof" in data else action
     db.execute("INSERT INTO document_receipts VALUES (?,?,?,?,?,?)",
-               (request, fingerprint, action, key, version, now()))
+               (request, fingerprint, recorded, key, version, now()))
     return dict(id=key, version=version, action=action)
 
 
@@ -272,9 +290,20 @@ def handle(viewer, space, key, query, payload, recheck):
 
     with closing(catalog.connect()) as acl:
         owner(acl)
+    action = payload.get("action") if payload is not None else None
+    lookup = action in ("lookup", "passage")
+    if lookup or action == "extract_pdf":
+        from . import document_lookup
+        require(not key and not query)
+        if not lookup:
+            result = document_lookup.extract(viewer, space, payload)
+            recheck()
+            with closing(catalog.connect()) as acl:
+                owner(acl)
+            return result
     preview = (payload is not None and payload.get("action") == "withdraw"
                and "confirmation" not in payload)
-    if payload is None or preview:
+    if payload is None or preview or lookup:
         store = catalog.store(space)
 
         def snapshot():
@@ -285,6 +314,8 @@ def handle(viewer, space, key, query, payload, recheck):
                     return dict(space=space, counts=dict(library=total))
                 if total is None:
                     raise KeyError(space)
+                if lookup:
+                    return document_lookup.lookup(db, space, payload)
                 if preview:
                     require(not query)
                     return write(db, key, payload, viewer, space)

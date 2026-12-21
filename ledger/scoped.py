@@ -471,9 +471,9 @@ def save_memory(store, data, *, source="", connection=None):
 class ScopedHandler(JsonHandler):
     login_destination = "/"
 
-    def read_memory(self):
+    def read_memory(self, limit=MAX_BODY):
         size = int(self.headers.get("Content-Length", "0"))
-        if size > MAX_BODY:
+        if size > limit:
             raise RequestError(413, "Request exceeds the size limit")
         if size <= 0 or self.headers.get_content_type() != "application/json":
             raise ValueError("Expected an application/json body")
@@ -1059,9 +1059,13 @@ class ScopedHandler(JsonHandler):
                 raise RequestError(412, "Expected the current user and workspace")
             payload = None
             if self.command == "POST":
-                payload = self.read_memory()
-                if not isinstance(payload, dict):
+                # Larger JSON allowance only for an authenticated PDF preview.
+                pdf = raw_query == "extract_pdf" and not child
+                payload = self.read_memory(3 * MAX_BODY if pdf else MAX_BODY)
+                if not isinstance(payload, dict) or pdf != (payload.get("action") == "extract_pdf"):
                     raise ValueError("Invalid document request")
+                if pdf:
+                    raw_query = ""
 
             def verify_owner():
                 current = login.current(self.headers.get("Cookie", ""))

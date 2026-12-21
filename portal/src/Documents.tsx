@@ -5,6 +5,7 @@ import {useReturnPosition} from './ReturnPosition'
 import {citationKey} from './ReferenceLink'
 import {capability,readView,start,type Key,type Target,type Snapshot,type View} from './documents-data'
 import DocumentAction,{type ActionHandle} from './DocumentAction'
+import DocumentLookup from './DocumentLookup'
 import './documents.css'
 
 const home:View={kind:'list',...start}
@@ -146,17 +147,29 @@ export default function Documents(props:Props) {
     view.kind==='pick'?t('引用到私人记忆','Reference in a memory'):
     view.kind==='refs'?t('资料引用','Document references'):
     view.kind==='withdraw'?t('撤回资料','Withdraw document'):doc?.title
-  const part=(n:number)=>t('第 '+n+' 段','Paragraph '+n)
+  const part=(n:number)=>doc?.pdf?t('第 '+n+' 页','Page '+n):t('第 '+n+' 段','Paragraph '+n)
   return <section className="docs" ref={panel}>
     {!uncertain && <>
     <div className="doc-tools">
       {view.kind!=='list' && <button onClick={requestBack} disabled={locked}><ArrowLeft size={16}/>{t('返回','Back')}</button>}
       <span className="doc-meta">{t('仅本人可见','Only you')} {page && ' · '+t(page.total_documents+' 份资料',page.total_documents+(page.total_documents===1?' document':' documents'))}</span>
+      {view.kind==='list' && <button data-return="lookup" onClick={()=>go({kind:'lookup',q:view.q.length<=160?view.q:''})}>
+        <Search size={17}/>{t('联查资料与记忆','Search documents and memories')}</button>}
       {view.kind==='list' && canWrite && <button className="primary doc-add" data-return="add" onClick={()=>go({kind:'edit'})}>
         <Plus size={17}/>{t('添加资料','Add document')}</button>}
     </div>
     {message && <p role="status" className="doc-success">{message==='saved'?t('已保存资料','Document saved'):
       message==='cited'?t('已添加引用','Reference added'):t('已撤回资料','Document withdrawn')}</p>}
+    {view.kind==='lookup' && <DocumentLookup t={t} result={view.q===input.trim()?data.evidence:undefined} input={input} edit={edit}
+      search={q=>go({kind:'lookup',q},'replace')} open={go}/>}
+    {view.kind==='passage' && data.passage && <>
+      <h2>{data.passage.title}</h2>
+      <div className="doc-meta">{t('私人记忆','Private memory')} · v{data.passage.version} <code>{data.passage.id}</code></div>
+      <article className="doc-line" aria-current="true" tabIndex={-1}>
+        <span>{part(view.note.paragraph)}</span><p>{data.passage.text}</p>
+      </article>
+    </>}
+    {doc?.pdf && <p className="doc-meta">{t('PDF 提取文本，按原页码排列。未保存原件。','Extracted PDF text in page order. Original file not retained.')}</p>}
     {title && <h2 tabIndex={-1}>{title}</h2>}
     {doc && <div className="doc-meta">{title!==doc.title && <strong>{doc.title}</strong>}<span>v{doc.version}</span>
       <code>{doc.id}</code></div>}
@@ -203,8 +216,8 @@ export default function Documents(props:Props) {
       </div>}
       {doc.paragraphs.slice(original?0:chunk*50,original?1:(chunk+1)*50).map(r=><article className="doc-line" tabIndex={-1}
         key={r.paragraph} aria-current={target.paragraph===r.paragraph}>
-        <span>{part(r.paragraph)}</span><p>{r.text || <em>{t('空行','Blank line')}</em>}</p>
-        {!original && canWrite && <button data-return={'cite-'+r.paragraph} onClick={()=>go({kind:'pick',...start,target:{...target,paragraph:r.paragraph}})}>
+        <span>{part(r.paragraph)}</span><p>{r.text || <em>{doc.pdf?t('此页未提取到文字','No text extracted on this page'):t('空行','Blank line')}</em>}</p>
+        {!original && canWrite && (!doc.pdf || !!r.text.trim()) && <button data-return={'cite-'+r.paragraph} onClick={()=>go({kind:'pick',...start,target:{...target,paragraph:r.paragraph}})}>
           <BookMarked size={16}/>{t('引用','Cite')}</button>}
       </article>)}
     </>}

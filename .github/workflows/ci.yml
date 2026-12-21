@@ -70,6 +70,7 @@ jobs:
           node ../tests/deep_web.mjs
           node graph.test.mjs
           python3 ../tests/hosted_graph_browser.py
+          python3 ../tests/document_lookup_browser.py
           node records.test.mjs
           node locale.test.mjs
       - name: Test Pi and Codex with local inference fixtures

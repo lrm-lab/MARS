@@ -87,6 +87,52 @@ and space, without bodies or grant values.
    publication conflicts, new writes and revocations. Keep writes drained
    until the release owner accepts the checks. Record any validation writes.
 
+## Upgrade publication references from 854339e5
+
+Plan a maintenance window. The catalog version stays at 1. A new image refuses
+an existing PostgreSQL database until the catalog has
+`publication_writer_epochs` and **every** space has `publication_details`.
+SQLite creates these tables on demand. Preserve a stopped copy of the whole
+SQLite tree including WAL files before opening it with a new image.
+
+1. Drain traffic and stop all replicas, jobs and independent SQL writers. Keep
+   the old image and configuration. Back up the stopped PostgreSQL database
+   with `pg_dump -Fc`, retain role definitions securely and test
+   `pg_restore --single-transaction` in an empty isolated database with matching
+   roles and ownership. Verify each connection target before mounting its file.
+2. Use the one-shot containers described above. With the old image, export the
+   original to an empty directory and verify against the restored database.
+   Repeat with the new image and another empty directory, e.g.
+   `python -m ledger.pg_migrate export --offline --directory /data/before` on
+   the original, then `python -m ledger.pg_migrate verify --offline --directory /data/before`
+   on the restore. Compare reports within each tool version. The new inventory
+   counts missing additive tables as empty, so the two versions can hash the
+   same records differently.
+3. On the stopped original run
+   `python -m ledger.pg_migrate add-references --offline` with the new image.
+   This idempotent transaction checks the space inventory and adds the tables
+   under the maintenance lock. Its empty report does not verify the records.
+   Run the new verify command against /data/before again. Stop on any mismatch,
+   lock error or unexpected schema. Start the candidate alone, check health,
+   old publications and grants, then test an approved change to a cited source,
+   downstream review flags, revocation and PDF page citations after restart.
+4. After any writes, drain again before recovery. Back up and independently
+   restore the latest state. Export to a fresh directory with the **new** tool
+   and verify the restore. Keep both new tables. Legacy export and verify can
+   reject them. The old image can inspect existing rows in isolation but cannot
+   enforce the new reference rules or present all review and PDF metadata.
+   Keep traffic closed and block writes externally. A read-only transaction
+   default alone can be overridden. Never run mixed writers. Recheck the latest
+   snapshot with the new tool and resume only with a compatible, verified image.
+   Restoring the earlier backup after writes loses subsequent changes.
+
+The hosted image needs the pinned pypdf dependency and the POSIX
+`ledger/source_reader.py` worker. Allow up to two PDF workers per process,
+each limited to 512 MiB address space, four CPU seconds and a six-second
+parent timeout. Test under the deployment limits. A PDF can be at most 2 MiB
+and 80 pages with 256 KiB of extracted text. Only confirmed page text is saved.
+Empty or image-only pages keep their page numbers and provide no text evidence.
+
 ## Rollback after the first PostgreSQL write
 
 Stop the candidate and drain all writers. Retain a PostgreSQL backup including
@@ -105,6 +151,7 @@ it can be recovered and reconciled.
 ## Isolated verification
 
 Install requirements-coforge.txt, requirements-deep6.txt and requirements-postgres.txt.
+The PDF test fixtures also require `reportlab==4.5.1` on the test host.
 Build the image as in the [hosted guide](README.md). From the checkout root run
 `bash deploy/check-postgres.sh mars-hosted:local`. The script runs PostgreSQL 18.6
 on a temporary Unix socket with no TCP listener. It creates disposable databases,

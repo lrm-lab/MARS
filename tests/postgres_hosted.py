@@ -22,6 +22,7 @@ import hosted_search_smoke
 import staging_private_smoke
 import staging_qa_smoke
 import documents_smoke
+import document_lookup_smoke
 import team_source_smoke
 import published_clients_smoke
 import personal_devices_smoke
@@ -210,6 +211,10 @@ def add_contracts():
     for method in unittest.defaultTestLoader.getTestCaseNames(personal_write_smoke.Writes):
         setattr(Contracts, "test_personal_write_" + method.removeprefix("test_"),
                 lambda self, name=method: self.run_contract(personal_write_smoke.Writes(name), size=2))
+
+    for method in unittest.defaultTestLoader.getTestCaseNames(document_lookup_smoke.Evidence):
+        setattr(Contracts, "test_document_lookup_" + method.removeprefix("test_"),
+                lambda self, name=method: self.run_contract(document_lookup_smoke.Evidence(name)))
 
     for suite in (documents_smoke.Documents, first_device_smoke.FirstDevice, delegated_dm_smoke.DelegatedDM, hosted_dm_smoke.HostedDM, group_pairing_smoke.GroupPairing,
                   agent_invites_smoke.Invitations, personal_devices_smoke.PersonalDevices,

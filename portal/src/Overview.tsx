@@ -31,7 +31,7 @@ function validate(s:Summary, space:string) {
     (e.b===e.entry ? e.relation!=='mentions' : !entities.has(e.b)))) throw Error()
 }
 
-export default function Overview({space,request,t}:PanelProps) {
+export default function Overview({user,space,request,t,denyGroup}:PanelProps & {denyGroup:(user:PanelProps['user'],id:string)=>void}) {
   const url=spacesPath+'/'+encodeURIComponent(space.space)
   const [tick,setTick]=useState(0)
   const [data,setData]=useState<Summary>()
@@ -71,17 +71,28 @@ export default function Overview({space,request,t}:PanelProps) {
         if (selected) {
           const i=summary.items.findIndex(row=>row.id===selected.id && row.revision===selected.revision)
           if (i<0) throw new ApiError(409)
+          // A missing publication need not mean the group was revoked. Check
+          // the overview once, under the same timeout, before dropping the group.
+          const detail=async <T,>(path:string)=>{
+            try {return await request<T>(path,{signal})}
+            catch (e) {
+              if (signal.aborted || !(e instanceof ApiError) || e.status!==404) throw e
+              setData(undefined); setBody(undefined)
+              validate(await request<Summary>(url+'/overview',{signal}),space.space)
+              throw new ApiError(409)
+            }
+          }
           if (summary.graph==='disabled') {
             // The normal published list grants an excerpt only. Never use
             // the group's unversioned entry route as a fallback.
             type Hit={id:string;space:string;excerpt:string;provenance:{entry:string;space:string;revision:number}}
-            const result=await request<{items:Hit[]}>(url+'/entries?published=1&limit=1&offset='+i,{signal})
+            const result=await detail<{items:Hit[]}>(url+'/entries?published=1&limit=1&offset='+i)
             const hit=result.items[0]
             if (hit?.id!==selected.id || hit.space!==summary.space || hit.provenance?.space!==summary.space ||
                 hit.provenance.entry!==hit.id || hit.provenance.revision!==selected.revision) throw new ApiError(409)
             content=hit.excerpt
           } else {
-            const hit=await request<Detail>(url+'/graph/'+encodeURIComponent(selected.id)+'?revision='+selected.revision,{signal})
+            const hit=await detail<Detail>(url+'/graph/'+encodeURIComponent(selected.id)+'?revision='+selected.revision)
             if (hit.id!==selected.id || hit.space!==summary.space || hit.revision!==selected.revision) throw new ApiError(409)
             content=hit.body
           }
@@ -91,6 +102,7 @@ export default function Overview({space,request,t}:PanelProps) {
       } catch (e) {
         if (!previous.aborted) {
           setData(undefined); setBody(undefined); select(undefined); setDay(''); setEntity('')
+          if (e instanceof ApiError && e.status===404) denyGroup(user,space.space)
           setError(e instanceof ApiError ? e.status : 0)
         }
       }
@@ -104,7 +116,7 @@ export default function Overview({space,request,t}:PanelProps) {
     const timer=setInterval(refresh,30000)
     window.addEventListener('focus',refresh)
     return ()=>{pending?.abort(); clearInterval(timer); window.removeEventListener('focus',refresh); window.removeEventListener('offline',offline)}
-  },[tick,url,space.space,request,selected,error])
+  },[tick,url,space.space,request,selected,error,denyGroup,user])
   if (error!==undefined) return <section role="alert">
     <p>{error===404 ? t('小组不可用或已无权访问。','This group is unavailable or access was removed.')
       : error===409 ? t('发布版或权限已变化，请刷新核对。','Publication or access changed. Refresh to check.')

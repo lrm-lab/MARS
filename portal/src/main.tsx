@@ -28,8 +28,8 @@ type Page = keyof typeof pages
 const route = (user: User, space: Space, page: Page) =>
   '/w/' + encodeURIComponent(user.workspace_id) + '/' + encodeURIComponent(space.space) + '/' + page
 
-function Panel({ user, space, t, page, invalidate, invite }: Omit<PanelProps, 'request'> &
-  {page: Page; invite?:Invitation; invalidate: (error: ApiError) => void}) {
+function Panel({ user, space, t, page, invalidate, invite, denyGroup }: Omit<PanelProps, 'request'> &
+  {page: Page; invite?:Invitation; denyGroup?:(user:User,id:string)=>void; invalidate: (error: ApiError) => void}) {
   const [scope] = useState(() => new AbortController())
   useEffect(() => () => scope.abort(), [scope])
   const request = useCallback<PanelProps['request']>(async <T,>(path: string, init: RequestInit = {}) => {
@@ -46,15 +46,16 @@ function Panel({ user, space, t, page, invalidate, invite }: Omit<PanelProps, 'r
   const props = { user, space, request, t }
   if (page==='access' && space.kind==='user' && space.owner && space.dm_agents===true)
     return <PersonalAccess {...props}/>
-  if (page === 'overview') return <Overview {...props}/>
+  if (page === 'overview') return denyGroup ? <Overview {...props} denyGroup={denyGroup}/> : null
   if (page === 'graph') return <HostedGraph {...props}/>
   return page === 'memory' ? <Memory {...props}/> : <Management {...props} page={page} invite={invite}/>
 }
 
 type Identity = {user: User; items: Space[]; teamSources?:boolean; default_space?:string|null; default_revision?:string; needs_default?:boolean}
-async function loadIdentity(signal: AbortSignal, workspace?: string): Promise<Identity> {
+async function loadIdentity(signal: AbortSignal, workspace?: string, expected?: User): Promise<Identity> {
   const {user} = await getJSON<{user: User}>('/coforge/session', {signal})
   if (!user?.workspace_id || !user.sub) throw new ApiError(401)
+  if (expected && (user.workspace_id!==expected.workspace_id || user.sub!==expected.sub)) throw new ApiError(412)
   if (workspace && workspace !== user.workspace_id) return {user, items:[]}
   const {items,teamSources,default_space,default_revision,needs_default} = await getJSON<Omit<Identity,"user">>(spacesPath, {signal}, user)
   if (!Array.isArray(items)) throw new ApiError(503)
@@ -88,8 +89,15 @@ function Workspace({t, refresh, join, privateSource, pair}: {pair?:boolean; t: T
   const client = useQueryClient()
   const navigate = useNavigate()
   const login = groupLogin(params.workspace, params.space, params.page)
-  const identityKey = ['identity',params.workspace]
-  const session = useQuery({queryKey:identityKey, queryFn:({signal})=>loadIdentity(signal,params.workspace), retry:false,
+  // A denied overview invalidates the entire picker. Don't reopen a rejected
+  // group from a lagging list, or navigate to the account's default space.
+  const [denied,setDenied] = useState<{user:User; ids:string[]}>()
+  const denyGroup = useCallback((user:User,id:string) => {
+    setDenied(old=>({user,ids:[...(old?.user.workspace_id===user.workspace_id ? old.ids : []),id]}))
+  },[])
+  const blocked = denied && denied.user.workspace_id===params.workspace ? denied : undefined
+  const identityKey = ['identity',params.workspace,blocked?.ids]
+  const session = useQuery({queryKey:identityKey, queryFn:({signal})=>loadIdentity(signal,params.workspace,blocked?.user), retry:false,
     gcTime:0, refetchOnWindowFocus:false, refetchOnReconnect:false, staleTime:Infinity})
   const [failure, setFailure] = useState<ApiError>()
   const [leaving, setLeaving] = useState(false)
@@ -112,7 +120,8 @@ function Workspace({t, refresh, join, privateSource, pair}: {pair?:boolean; t: T
         : <Button className="primary" onPress={refresh}>{t('重新加载','Reload')}</Button>}</main>
   }
   if (!session.data || leaving) return <main className="notice" role="status">{t('正在核对身份…','Checking account…')}</main>
-  const {user, items} = session.data
+  const {user} = session.data
+  const items = blocked ? session.data.items.filter(s=>!blocked.ids.includes(s.space)) : session.data.items
   const back = <Link to="/" className={login?'legacy':'primary'}>{t('查看可用空间','Show available spaces')}</Link>
   if (pair) {
     const target=items.find(item=>item.space===localDevice?.space && item.kind==='shared' && item.published_clients)
@@ -166,6 +175,22 @@ function Workspace({t, refresh, join, privateSource, pair}: {pair?:boolean; t: T
       invalidate={setFailure} invite={{member,kind,role}}/>
   }
   const space = items.find(item => item.space === params.space)
+  if (params.page==='overview' && !space && !connection) {
+    const groups = items.filter(s=>s.kind==='shared')
+    return <main className="notice" role="alert">
+      <h1>{t('页面不存在或无权访问','Page missing or access denied')}</h1>
+      {groups.length>0 && <label style={{maxWidth:'100%'}}>{t('选择其他小组','Choose another group')}
+        <select id="space" value="" onChange={e=>{
+          const next = groups.find(s=>s.space===e.target.value)
+          if (next) navigate(route(user,next,'overview'))
+        }}>
+          <option disabled value="">{t('请选择小组','Choose a group')}</option>
+          {groups.map(g=><option key={g.space} value={g.space}>{g.name} · {g.space}</option>)}
+        </select>
+      </label>}
+      <Button onPress={refresh}>{t('重新加载','Reload')}</Button>{retry}
+    </main>
+  }
   if (login && !space && !connection)
     return <main className="notice" role="alert">
       <h1>{t('页面不存在或无权访问','Page missing or access denied')}</h1>
@@ -234,7 +259,7 @@ function Workspace({t, refresh, join, privateSource, pair}: {pair?:boolean; t: T
         <h1>{pageName(page)}</h1></div>
         <span className="meta">{space.owner?t('空间所有者','Owner'):space.role==='write'?t('读写','Editor'):t('只读','Reader')}</span></div>
       <Panel key={JSON.stringify([user.workspace_id,user.sub,space.space,page])}
-        user={user} space={space} page={page} t={t} invalidate={setFailure}/>
+        user={user} space={space} page={page} t={t} invalidate={setFailure} denyGroup={denyGroup}/>
     </main>
   </div>
 }
